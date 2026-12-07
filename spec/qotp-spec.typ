@@ -16,7 +16,7 @@
 
 #place(top + center, scope: "parent", float: true, clearance: 1.4em)[
   #text(size: 15pt, weight: "bold")[
-    QOTP -- Quite OK Transport Protocol, version 0
+    QOTP -- Quite OK Transport Protocol, version 1
   ]
 ]
 
@@ -33,10 +33,10 @@ reasoning behind each mechanism; references of the form
 
 = 1. Packet
 
-Every packet is one UDP datagram:
+Every packet is one UDP datagram. A sealed one:
 
 ```
-plaintext header   type byte + 0..72   <- AAD
+plaintext header   9 or 1097 bytes      <- AAD
 encrypted sn       6
 encrypted payload  variable
 MAC                16
@@ -49,133 +49,127 @@ bit  7 6 5 | 4 3 2 1 0
      type  |  version
 ```
 
-`version` is 0. `type` selects one of five messages:
+`version` is 1. `type` selects one of eight messages:
 
 #table(
   columns: (auto, auto, 1fr),
-  [*t*], [*name*], [*meaning*],
-  [0], [InitSnd], [handshake, unencrypted],
-  [1], [InitRcv], [reply to InitSnd],
-  [2], [InitCryptoSnd], [handshake, 0-RTT],
-  [3], [InitCryptoRcv], [reply to InitCryptoSnd],
-  [4], [Data], [after the handshake],
+  [*t*], [*name*], [*carries*],
+  [0], [InitKeyEp], [`pubKeyEp`],
+  [1], [InitKeyIdSnd], [`identitySnd`],
+  [2], [InitReqIdRcv], [nothing: asks for `identityRcv`],
+  [3], [InitCtEp], [`ctEp`],
+  [4], [InitCtIdSnd], [`ctIdSnd`],
+  [5], [InitKeyIdRcv], [`identityRcv`],
+  [6], [InitCtIdRcv], [`ctIdRcv`, then sealed like Data],
+  [7], [Data], [everything after the handshake],
 )
 
-The whole plaintext header is the AEAD's additional
-data: readable by anyone, modifiable by no one.
+Types 0..5 are not encrypted. In the two sealed
+messages the whole plaintext header is the AEAD's
+additional data: readable by anyone, modifiable by no
+one.
 
 = 2. Handshake
 
-Two flows. Both derive a shared secret from an X25519
-exchange of ephemeral keys, and both reach forward
-secrecy after one round trip.
-
-*In-band (1-RTT).* The initiator knows only the
-address.
-
-```
-i -> r  InitSnd  [ep_pub_i, id_pub_i,
-                  maxPayload]  pad to 1232
-r -> i  InitRcv  [ep_pub_r, id_pub_r] + payload
-i -> r  Data     ...
-```
-
-*0-RTT.* The initiator already knows the responder's
-identity public key, so it can encrypt application
-data in the first packet.
+_Snd_ dials, _Rcv_ is dialed. Three ML-KEM-768 key
+pairs make the session key, each the same way: the
+public key (1184 bytes) travels one way, a ciphertext
+made from it (1088) comes back, and both sides hold
+the 32-byte secret inside. `Ep`, Snd's ephemeral key,
+gives forward secrecy; `IdSnd` and `IdRcv`, the
+long-lived identity keys, prove their owners.
 
 ```
-i -> r  InitCryptoSnd  [ep_pub_i, id_pub_i]
-                       + payload, pad to 1232
-r -> i  InitCryptoRcv  [ep_pub_r] + payload
-i -> r  Data           ...
+Snd -> Rcv  InitKeyEp     [pubKeyEp]     pad to 1232
+Snd -> Rcv  InitKeyIdSnd  [identitySnd]  pad to 1232
+Snd -> Rcv  InitReqIdRcv  []             pad to 1232
+Rcv -> Snd  InitCtEp      [ctEp]
+Rcv -> Snd  InitCtIdSnd   [ctIdSnd]
+Rcv -> Snd  InitKeyIdRcv  [identityRcv]
+Snd -> Rcv  InitCtIdRcv   [ctIdRcv], sealed; one Data
+Rcv -> Snd  Data          ...
 ```
 
-InitCryptoSnd is encrypted to `ECDH(ep_priv_i,
-id_pub_r)`, a long-lived key, so *that one message has
-no forward secrecy*. Every later message uses
-`ECDH(ep_priv, ep_pub)` and does.
+Each request draws one reply, in any order; a repeat
+draws a new ciphertext. Snd re-sends the requests still
+unanswered. InitReqIdRcv is answered without state.
 
-Both initiating messages are padded to 1232 bytes so a
-small packet cannot elicit a large reply. A responder
-MUST reject a shorter one.
+*Identity.* A peer shows `identity = pubKeyId |
+hashSig`: its identity key and the hash of its ML-DSA-65
+signing key, which protocols on top sign with; `part`
+is taken over it. The peer's ID, which fits a DNS record,
+is `H("qotp1 id" | H(pubKeyId) | hashSig)`. A Snd that
+dialed an ID MUST ignore an InitKeyIdRcv without it.
 
-The *connection ID* is the first 8 bytes of the
-initiator's ephemeral public key. It is in the clear on
-every packet after InitSnd, so a receiver can select
-the connection, and therefore the key, before
-decrypting.
+*Key.* `H` is SHA3-256. Each pair gives one part of
+`K`, which seals InitCtIdRcv and Data:
 
-The handshake completes when the initiator receives a
-reply, or the responder receives its first Data packet.
+```
+part = H("qotp1 part" | secret | pubKey | ct)
+K = H("qotp1 session" |
+      partEp | partIdSnd | partIdRcv)
+```
+
+Rcv keeps only its parts, one per reply, and tries them
+on InitCtIdRcv. A forged reply makes the handshake fail.
+
+*Completion.* InitCtIdRcv carries a stream header and
+no data. When it opens, Rcv knows Snd's address and
+identity and answers on that stream with a Data packet,
+without acknowledging the header. When that opens, Snd
+knows Rcv's identity. Until then Snd sends at most one
+Data packet, behind InitCtIdRcv, and on a timeout
+InitCtIdRcv first: Rcv keeps one Data packet without key.
+What Snd sends before the answer has forward secrecy
+against a passive attacker only (Why, A.2).
+
+*Reflection.* A forged source address must not draw
+more than was sent to Rcv. Requests are exactly 1232
+bytes; Rcv MUST ignore a shorter one. Until InitCtIdRcv
+opens, Rcv sends only replies, each smaller than its
+request, and none on a timer. A connection belongs to
+the source address of the request that created it: Rcv
+MUST ignore requests for it from any other, and sends
+to no other.
+
+The *connection ID* is the first 8 bytes of
+`pubKeyEp`, in the clear on every packet, so a receiver
+can select the connection, and therefore the key,
+before decrypting.
 
 = 3. Message layouts
 
-Offsets are from the start of the datagram. `sn` is the
-encrypted sequence number (§4).
-
-*InitSnd* -- exactly 1232 bytes, no encryption.
-
-```
-0       type
-1..32   ephemeral pubkey (initiator)
-33..64  identity pubkey (initiator)
-65..66  maxPayload (u16)
-67..    zero padding
-```
-
-*InitCryptoSnd* -- exactly 1232 bytes.
+Offsets are from the start of the datagram. Bytes 1..8
+are the connection ID in every message; in InitKeyEp
+they are also the start of the key. Requests are zero
+padded.
 
 ```
-0       type
-1..32   ephemeral pubkey (initiator)
-33..64  identity pubkey (initiator)
-65..70  sn
-71..    [fillLen u16][filler][payload][MAC]
+InitKeyEp     0 type  1..1184 pubKeyEp
+InitKeyIdSnd  0 type  1..8 ID  9..1224 identitySnd
+InitReqIdRcv  0 type  1..8 ID
+InitCtEp      0 type  1..8 ID  9..1096 ctEp
+InitCtIdSnd   0 type  1..8 ID  9..1096 ctIdSnd
+InitKeyIdRcv  0 type  1..8 ID  9..1224 identityRcv
+InitCtIdRcv   0 type  1..8 ID  9..1096 ctIdRcv
+              1097..1102 sn   1103.. payload + MAC
+Data          0 type  1..8 ID
+              9..14 sn        15.. payload + MAC
 ```
 
-*InitRcv* -- at least 105 bytes.
-
-```
-0       type
-1..8    connection ID
-9..40   ephemeral pubkey (responder)
-41..72  identity pubkey (responder)
-73..78  sn
-79..    payload + MAC
-```
-
-*InitCryptoRcv* -- at least 73 bytes.
-
-```
-0       type
-1..8    connection ID
-9..40   ephemeral pubkey (responder)
-41..46  sn
-47..    payload + MAC
-```
-
-*Data* -- at least 42 bytes.
-
-```
-0       type
-1..8    connection ID
-9..14   sn
-15..    payload + MAC
-```
-
-A receiver MUST reject a packet shorter than its
-minimum, which is `header + 6 (sn) + 16 (MAC) +
-11 (smallest payload, §5)`.
+`sn` is the encrypted sequence number (§4). A receiver
+MUST drop a packet shorter than its minimum: 1128
+bytes for InitCtIdRcv, 40 for Data, that is `header +
+6 (sn) + 16 (MAC) + 9 (smallest payload, §5)`.
 
 = 4. Encryption
 
-One suite: X25519, ChaCha20-Poly1305 and
+One suite: ML-KEM-768, SHA3-256, ChaCha20-Poly1305 and
 XChaCha20-Poly1305. No negotiation.
 
 The payload is sealed with ChaCha20-Poly1305 under the
-shared secret, with the plaintext header as additional
-data, using a deterministic 12-byte nonce:
+key, with the plaintext header as additional data,
+using a deterministic 12-byte nonce:
 
 ```
 byte   0      1..5         6..11
@@ -188,7 +182,7 @@ never share a nonce under one key.
 
 The sequence number is then encrypted separately, so it
 is not a plaintext correlator. It is sealed with
-XChaCha20-Poly1305 under the same secret, taking its
+XChaCha20-Poly1305 under the same key, taking its
 24-byte nonce from the first 24 bytes of the
 already-sealed payload; only the first 6 bytes of the
 result go on the wire. A packet must therefore carry at
@@ -196,18 +190,15 @@ least 24 bytes of sealed payload, which the minimum
 sizes in §3 guarantee.
 
 To decrypt: recover `sn` (ChaCha20 keystream, counter
-1), rebuild the nonce, open the payload. A receiver
-holding several secrets during a key change tries each;
-a wrong secret fails the MAC.
+1), rebuild the nonce, open the payload.
 
-*Key rotation.* At sequence number `2^46` the sender
-generates a fresh ephemeral key and attaches it to a
-packet (`isKeyUpdate`, §5); the peer replies with its
-own (`isKeyUpdateAck`). At `2^47` both switch to the
-new secret and reset the sequence number to 0. The
-previous and next secrets stay accepted across the
-change, so packets in flight are not lost. Both sides
-may rotate at once, so one packet may carry both.
+*Key ratchet.* At sequence number `2^47` a sender
+replaces its key with `H("qotp1 ratchet" | key)` and
+restarts at 0, unannounced. A receiver that cannot
+open a Data packet under the peer's current or
+previous key tries the next; if that opens it, it is
+the current key from then on. Each direction ratchets
+on its own.
 
 = 5. Payload
 
@@ -216,38 +207,38 @@ header. Sizes in bytes, in wire order:
 
 ```
 flags        1  always
-maxPayload   2  always
 rcvWnd       1  always
-ack          9  if hasAck    (12 if extend)
-keyUpdate   32  if isKeyUpdate
-keyUpdAck   32  if isKeyUpdateAck
-streamHdr    7  if hasStream (10 if extend)
+maxPayload   2  if kind 3
+ack          9  if kind 0 or ack (12 if extend)
+streamHdr    7  if kind > 0      (10 if extend)
 data        ..
 ```
 
 ```
 flags bit
-0  hasAck         ACK block present
-1  hasStream      stream header present
-2  extend         48-bit offsets, not 24
-3  isClose        final byte (FIN)
-4  isKeyUpdate    32-byte pubkey follows
-5  isKeyUpdateAck 32-byte pubkey follows
-6  reserved       MUST be 0
-7  reserved       MUST be 0
+0..1  kind      0 ACK only     1 stream header
+                2 and FIN      3 and maxPayload
+2     ack       ACK block too    (kind > 0)
+3     unreliable  best-effort, §6 (kind > 0)
+4     extend    48-bit offsets, not 24
+5..7  reserved  MUST be 0
 ```
 
-`maxPayload` (u16) is the sender's largest acceptable
-UDP payload, on every packet so an MTU change needs no
-"already announced" state. The connection MTU is
-`max(min(local, remote), 1232)`: a bound the endpoints
-agree on, not a property of the path, which may drop
-larger packets silently. A sender MUST be able to fall
-back to 1232 (Why, A.3).
+Only a packet with a stream header is acknowledged.
+With kind 0, bits 2 and 3 are ignored.
 
-`rcvWnd` (u8, §7) is on every packet for the same
-reason, and because it describes the connection, not
-one stream.
+`maxPayload` (u16) is the sender's largest acceptable
+UDP payload, sent until the peer has acknowledged a
+packet that carried it. The connection MTU is
+`max(min(local, remote), 1232)`, and 1232 until the
+peer's is known: a bound the endpoints agree on, not a
+property of the path, which may drop larger packets
+silently. A sender MUST be able to fall back to 1232
+(Why, A.3).
+
+`rcvWnd` (u8, §7) is on every packet: it changes all
+the time, and it describes the connection, not one
+stream.
 
 *ACK block* -- one packet acknowledged per block.
 
@@ -260,39 +251,36 @@ one stream.
 *Stream header.*
 
 ```
-0..3  stream ID (u32)  bit 31 = best-effort
+0..3  stream ID (u32)
 4..6  offset (u24; u48 if extend)
 7..   data
 ```
 
-A packet with `hasStream` and no data is a probe: it is
+A stream header with no data is a probe: it is
 acknowledged like any other, and is how a side that
 only receives obtains an RTT sample. A packet without
-`hasStream` MUST have no trailing bytes.
+a stream header MUST have no trailing bytes.
 
-The smallest payload is 11 bytes: flags, `maxPayload`,
-`rcvWnd`, and a stream header with a 24-bit offset.
+The smallest payload is 9 bytes: flags, `rcvWnd`, and
+a stream header with a 24-bit offset.
 
 = 6. Streams
 
 A stream is an independent byte stream inside a
-connection, identified by an application-chosen `u32`
-in `0..2^31-1`. Bit 31 of the wire stream ID is
-reserved.
+connection, identified by an application-chosen `u32`.
 
 *Reliability is a property of the stream, not of the
-packet.* Bit 31 set means best-effort: the sender never
+packet.* Best-effort means: the sender never
 retransmits that stream's data, and the receiver, once
 a head-of-line gap has been open longer than a gap
-timeout, skips it and continues. It travels in the ID
-so every packet of the stream carries it -- a flag
-announced once could be lost, and a best-effort stream
-never retransmits the announcement.
+timeout, skips it and continues. Every packet with a
+stream header says so -- a marker announced once could
+be lost, and a best-effort stream never retransmits
+the announcement.
 
-Close and key updates are retransmitted even on a
-best-effort stream.
+A close is retransmitted even on a best-effort stream.
 
-Each direction closes independently. `isClose` marks
+Each direction closes independently. A FIN marks
 the last byte; a stream is gone once both directions
 have closed and no acknowledgements are outstanding.
 
@@ -358,34 +346,33 @@ scheduled send time run unboundedly ahead of the clock.
 #table(
   columns: (auto, 1fr),
   [*value*], [*meaning*],
-  [0], [protocol version],
-  [1232], [MTU floor; padded size of initiating packets],
-  [32], [X25519 public key],
+  [1], [protocol version],
+  [1232], [MTU floor; size of a handshake request],
+  [1184], [ML-KEM-768 public key],
+  [1088], [ML-KEM-768 ciphertext],
+  [32], [SHA3-256 hash; every key],
   [8], [connection ID],
   [6], [sequence number (48-bit)],
   [16], [Poly1305 MAC],
-  [11], [smallest payload],
-  [42], [smallest Data packet],
-  [`2^31-1`], [largest stream ID],
-  [`2^46`], [sn that begins a key change],
-  [`2^47`], [sn that completes it],
+  [9], [smallest payload],
+  [40], [smallest Data packet],
+  [`2^47`], [sn at which a sender ratchets its key],
 )
 
 = 9. Security notes
 
-- InitCryptoSnd is encrypted to a *public* identity
-  key, so anyone who can dial chooses its plaintext.
-  Parse it as hostile input; bound every length in it.
+- The replies are not authenticated. Whoever can
+  read a request and answer first can make a handshake
+  fail, never read or join it.
 
-- The connection ID and packet type are readable on the
-  wire. Everything else -- stream IDs, offsets, the
-  sequence number -- is not.
+- A peer is authenticated as holding the identity key
+  it presented. Whose key that is, only an ID known
+  beforehand can tell.
 
-- InitSnd carries `maxPayload` unencrypted and cannot
-  authenticate it, so an on-path attacker can alter it.
-  The authenticated `maxPayload` in every later packet
-  corrects it.
+- The connection ID, the packet type and the keys and
+  ciphertexts of the handshake, the identities among
+  them, are readable on the wire. Stream IDs, offsets
+  and the sequence number are not.
 
-- Nonce reuse is prevented by rotating keys before the
-  48-bit sequence number can wrap, and by the direction
-  bit.
+- Nonce reuse is prevented by the key ratchet and the
+  direction bit.

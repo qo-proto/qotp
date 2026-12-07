@@ -28,9 +28,12 @@ const (
 // Tunables are vars so tests can override them.
 var (
 	defaultRTO = uint64(200 * msNano)
-	minRTO     = uint64(100 * msNano)
-	maxRTO     = uint64(2000 * msNano)
-	maxRetry   = uint(5)
+	// Until the first reply the path is unknown, and a handshake flight
+	// re-sent too early costs three full packets and three replies
+	handshakeRTO = uint64(1000 * msNano)
+	minRTO       = uint64(100 * msNano)
+	maxRTO       = uint64(2000 * msNano)
+	maxRetry     = uint(4) // five sends in all: 10s at maxRTO
 
 	// Declare an original packet lost once this many later packets are
 	// ACKed: QUIC's kPacketThreshold (RFC 9002), TCP's three dup-ACKs.
@@ -86,6 +89,9 @@ var (
 
 	minDeadline  = uint64(100 * msNano)
 	readDeadline = uint64(30 * secondNano)
+	// A dialed peer keeps an unfinished handshake for as long as the dialing
+	// peer may still finish it: five sends at maxRTO
+	halfOpenDeadline = uint64(10 * secondNano)
 
 	rttMinTTLNano = uint64(10 * secondNano)
 )

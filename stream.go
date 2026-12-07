@@ -171,6 +171,13 @@ func (s *Stream) ConnID() uint64 {
 	return s.conn.connId
 }
 
+// PeerPubKeyHash is the ID of the peer at the other end, see
+// Conn.PeerPubKeyHash. A stream that the peer opened only exists once the
+// peer's identity is proven.
+func (s *Stream) PeerPubKeyHash() ([hashSize]byte, bool) {
+	return s.conn.PeerPubKeyHash()
+}
+
 // Ping queues a best-effort ping, e.g. for an RTT sample
 func (s *Stream) Ping() {
 	s.conn.snd.queuePing(s.streamID)

@@ -57,16 +57,20 @@ func main() {
 
 ## Key Design Choices
 
-- **Single crypto suite**: curve25519/chacha20poly1305
+- **Single crypto suite**: ML-KEM-768/chacha20poly1305, post-quantum key exchange
 - **Always encrypted**: No plaintext option
-- **In-band key rotation**: Forward secrecy preserved via periodic ECDH rekeying
-- **0-RTT option**: User chooses between 0-RTT (no perfect forward secrecy) or 1-RTT (with perfect forward secrecy)
+- **Key ratchet**: keys are replaced by a one-way hash before the sequence number can wrap; nothing is exchanged for it
+- **Mutual authentication**: both peers prove the identity key they present; a peer's ID is a 32-byte hash over that key and its signing key
+- **Identity by hash**: the 1184-byte identity keys are exchanged in band; only the ID needs publishing, in DNS for instance
+- **Signatures anyone can check**: the ID also names an ML-DSA-65 signing key, so a protocol on top can sign what it sends and anyone can trace the signature to the ID, long after the connection
+- **One handshake**: three requests, three replies, and data flows one round trip after the dial. No 0-RTT, no packet that can be replayed
+- **No reflection**: until an address is proven, a peer sends one reply, smaller than the request, for each request it receives
 - **BBR congestion control**: Estimates network capacity via bottleneck bandwidth and RTT
 - **Connection-level flow control**: Congestion control at connection level, not per-stream
 - **Simple teardown**: FIN/ACK with timeout
 - **Compact**: ~3k LoC source code (find . -maxdepth 1 -type f ! -name '*_test.go' -print0 | xargs -0 tokei)
 
-In QOTP, there is 1 supported crypto algorithm (curve25519/chacha20-poly1305) as in contrast to TLS with
+In QOTP, there is 1 supported crypto algorithm (ML-KEM-768/chacha20-poly1305) as in contrast to TLS with
 many options. It is mentioned [here](https://www.cs.auckland.ac.nz/~pgut001/pubs/bollocks.pdf) that there
 are 60 RFCs for TLS. However, the [Wikipedia](https://en.wikipedia.org/wiki/Transport_Layer_Security) site
 only mentions 9 primary RFCs and 48 extensions and informational RFCs, totalling 57 RFC.
@@ -86,12 +90,12 @@ only mentions 9 primary RFCs and 48 extensions and informational RFCs, totalling
 * Max RTT: Up to 30 seconds connection timeout (no hard RTT limit, but suspicious RTT > 30s logged)
 * Packet identification: Stream offset (24 or 48-bit) + length (16-bit)
 * Max Payload: `interfaceMTU - 48` (typically 1452 for Ethernet; configurable via `WithMaxPayload`)
-  * Connections start at `conservativeMTU` (1232) and negotiate up via the `maxPayload` field carried in every packet
+  * Connections start at `conservativeMTU` (1232) and negotiate up via the `maxPayload` field, which a peer sends until it has been acknowledged
 * Buffer capacity: 16MB send + 16MB receive (configurable constants)
 * Crypto sequence space: 48-bit sequence number per key
   * Separate from transport layer stream offsets
-  * Key rotation is initiated at 2^46 packets and must complete by 2^47; the sequence number then resets under the new key
-  * Connection lifetime is unbounded via periodic rekeying (which also refreshes forward secrecy)
+  * At 2^47 packets a sender ratchets its key; the sequence number then resets under the new key
+  * Connection lifetime is unbounded via the ratchet
 * Transport sequence space: 48-bit stream offsets per stream
   * Multiple independent streams per connection
 
@@ -99,72 +103,156 @@ only mentions 9 primary RFCs and 48 extensions and informational RFCs, totalling
 
 ### Message Flow
 
-**Flow 1: In-band Key Exchange (No Prior Keys)**
+*Snd* dials, *Rcv* is dialed. Three ML-KEM-768 key pairs make the session key,
+each the same way: the public key (1184 bytes) travels one way, a ciphertext
+made from it (1088 bytes) comes back, and both sides hold the 32-byte secret
+inside. A key and a ciphertext do not fit one packet, so each has its own;
+everything fits the IPv6 minimum MTU.
+
+| Pair | Whose | Its secret gives |
+|---|---|---|
+| `Ep` | Snd's ephemeral key, new for every connection | forward secrecy, and proof of Snd's address |
+| `IdSnd` | Snd's identity key | proof of Snd's identity |
+| `IdRcv` | Rcv's identity key | proof of Rcv's identity |
+
+Names say what a value is (`pubKey`, `ct` for ciphertext, `secret`) and which
+pair it belongs to. A message is named for the value it carries.
 
 ```
-Sender → Receiver: InitSnd (unencrypted, maxPayload bytes min)
-  - pubKeyEpSnd + (pubKeyIdSnd)
-  - Padded to prevent amplification
+Flight 1, Snd → Rcv (unencrypted, each padded to 1232 bytes)
+  InitKeyEp      pubKeyEp
+  InitKeyIdSnd   pubKeyIdSnd, hashSigSnd
+  InitReqIdRcv   nothing: asks for Rcv's identity key
 
-Receiver → Sender: InitRcv (encrypted with ECDH)
-  - pubKeyEpRcv + (pubKeyIdRcv)
-  - Can contain payload (perfect forward secrecy)
+Flight 2, Rcv → Snd (unencrypted, one reply per request)
+  InitCtEp       ctEp                1097 bytes
+  InitCtIdSnd    ctIdSnd             1097 bytes
+  InitKeyIdRcv   pubKeyIdRcv, hashSigRcv   1225 bytes, no state kept
 
-Both: Data messages (encrypted with shared secret)
+Flight 3, Snd → Rcv (sealed under the session key)
+  InitCtIdRcv    ctIdRcv             1130 bytes, no stream data (with Snd's maxPayload)
+  Data           at most one packet
+
+Flight 4, Rcv → Snd (sealed under the session key)
+  Data           from here on both sides send normally
 ```
 
-**Flow 2: Out-of-band Keys (0-RTT)**
+The requests are independent: they and their replies arrive in any order, and
+Snd re-sends the ones still unanswered. A repeated request draws a new
+ciphertext, and Snd goes on with the first reply of each kind. The first stream
+data leaves one round trip after the dial.
+
+**Identity**
+
+A peer has two long-lived keys: the identity key (ML-KEM-768), which the
+handshake proves it holds, and a signing key (ML-DSA-65), which the handshake
+does not use. An identity key travels with `hashSig`, the SHA3-256 of the
+signing key, and one ID names both:
 
 ```
-Sender → Receiver: InitCryptoSnd (encrypted - [prvKeyEpSnd + pubKeyIdRcv], non-PFS)
-  - pubKeyEpSnd + (pubKeyIdSnd)
-  - Can contain payload
-  - maxPayload bytes min with padding
-
-Receiver → Sender: InitCryptoRcv (encrypted - [pubKeyEpSnd + prvKeyEpRcv], PFS)
-  - pubKeyEpRcv
-  - Can contain payload
-
-Both: Data messages (encrypted with PFS shared secret)
+ID = H("qotp1 id" | H(pubKeyId) | hashSig)        Listener.PubKeyHash()
 ```
+
+`DialWithHash` accepts only the peer with the given ID; `Dial` accepts whoever
+answers. Either way `Conn.PeerPubKeyHash()` reports the peer's ID once the
+handshake has proven it, on both sides. A peer that wants to stay unknown uses
+new keys, which a `Listen` without a seed creates.
+
+**Signing, in the protocol on top**
+
+The signing key is for whatever runs over QOTP: it signs with
+`Listener.PrvKeySig()` and sends the signing key (1952 bytes) and the signature
+(3309 bytes) itself. Anyone who is given the signing key and the 32-byte
+`Listener.PubKeyIdHash()` can check them against an ID, with no connection at
+all:
+
+```go
+qotp.PubKeyHash(pubKeyIdHash, pubKeySig) == id   // then verify the signature
+```
+
+The handshake proves that a peer holds its identity key, not its signing key:
+a peer could name someone else's signing key in its ID. So what is signed
+should include the signer's ID.
+
+**Session key** (H = SHA3-256)
+
+```
+part = H("qotp1 part" | secret | pubKey | ct)        one for each key pair
+K    = H("qotp1 session" | partEp | partIdSnd | partIdRcv)
+```
+
+A peer makes a part the moment it has the secret, and needs neither the key
+nor the ciphertext afterwards. So of a handshake that is not finished Rcv keeps
+no connection, only the parts it has made, one for each reply, about 300 bytes.
+When InitCtIdRcv arrives it tries them: normally there is one of each kind.
+
+The replies of flight 2 are not authenticated. A forged one leads to a key the
+peers do not share: the handshake fails, and the forger learns nothing.
+
+**Completion**
+
+- Rcv: when InitCtIdRcv opens. Only a peer that received both ciphertexts and
+  holds both private keys can seal it, so Snd's address and identity are real.
+  Rcv answers with a Data packet.
+- Snd: when that packet opens. Only the holder of Rcv's identity key can have
+  the session key.
+
+Until Rcv answers, Snd sends one Data packet and no more, and on a timeout it
+re-sends InitCtIdRcv first: without it Rcv cannot open Data. (Rcv keeps one
+Data packet that arrives before its InitCtIdRcv, so mere reordering costs no
+retransmission.) What
+Snd sends before the answer has forward secrecy against a passive attacker
+only; an attacker who replaced `ctEp` and later steals Rcv's identity key can
+read it.
+
+**Reflection**
+
+A packet with a forged source address must not draw more traffic than it cost:
+
+- The three requests are padded to 1232 bytes; shorter ones are dropped
+- Each reply (1097 or 1225 bytes) is smaller than the request that draws it
+- Until InitCtIdRcv opens, Rcv only answers requests, never on a timer. Snd's
+  timers carry the handshake.
+- A connection belongs to the source address of the request that created it.
+  Requests for it from another address are ignored, so the ciphertexts only
+  ever go to that address, and so does the connection's data.
 
 ### Encryption Layer
 
 #### Header Format (1 byte)
 
 ```
-Bits 0-4: Version (5 bits, currently 0)
+Bits 0-4: Version (5 bits, currently 1)
 Bits 5-7: Message Type (3 bits)
 ```
 
 **Message Types**:
-- `000` (0): InitSnd - Initial handshake from sender
-- `001` (1): InitRcv - Initial handshake reply from receiver  
-- `010` (2): InitCryptoSnd - Initial with crypto from sender
-- `011` (3): InitCryptoRcv - Initial with crypto reply from receiver
-- `100` (4): Data - All data messages
-- `101` (5): Unused
-- `110` (6): Unused
-- `111` (7): Unused
+- `000` (0): InitKeyEp - Snd's ephemeral public key
+- `001` (1): InitKeyIdSnd - Snd's identity public key
+- `010` (2): InitReqIdRcv - Request for Rcv's identity public key
+- `011` (3): InitCtEp - Ciphertext for Snd's ephemeral key
+- `100` (4): InitCtIdSnd - Ciphertext for Snd's identity key
+- `101` (5): InitKeyIdRcv - Rcv's identity public key
+- `110` (6): InitCtIdRcv - Ciphertext for Rcv's identity key, sealed
+- `111` (7): Data - All data messages
 
 #### Constants
 
 ```
-CryptoVersion       = 0
+CryptoVersion       = 1
 MacSize             = 16 bytes (Poly1305)
 SnSize              = 6 bytes (48-bit sequence number)
-MinProtoSize        = 8 bytes (minimum payload)
-PubKeySize          = 32 bytes (X25519)
+MinProtoSize        = 9 bytes (minimum payload)
+PubKeySize          = 1184 bytes (ML-KEM-768 public key)
+CtSize              = 1088 bytes (ML-KEM-768 ciphertext)
+HashSize            = 32 bytes (SHA3-256: keys and peer IDs)
 HeaderSize          = 1 byte
 ConnIdSize          = 8 bytes
-MsgInitFillLenSize  = 2 bytes
 
-MinInitRcvSizeHdr       = 73 bytes (header + connId + 2 pubkeys)
-MinInitCryptoSndSizeHdr = 65 bytes (header + 2 pubkeys)
-MinInitCryptoRcvSizeHdr = 41 bytes (header + connId + pubkey)
+InitCtSizeHdr           = 1097 bytes (header + connId + ciphertext)
 MinDataSizeHdr          = 9 bytes (header + connId)
 FooterDataSize          = 22 bytes (6 SN + 16 MAC)
-MinPacketSize           = 39 bytes (9 + 22 + 8)
+MinPacketSize           = 40 bytes (9 + 22 + 9)
 
 Max Payload             = interfaceMTU - 48 (typically 1452)
 Conservative MTU        = 1232 (IPv6 min link MTU 1280 - 48)
@@ -174,73 +262,68 @@ Receive Buffer Capacity = 16 MB
 
 ### Message Structures
 
-#### InitSnd (Type 000, Min: maxPayload bytes)
+Bytes 1-8 are the connection ID in every message.
 
-Unencrypted, no data payload. Padded to maxPayload bytes to prevent amplification attacks.
+#### Requests: InitKeyEp (000), InitKeyIdSnd (001), InitReqIdRcv (010), 1232 bytes
 
-```
-Byte 0:       Header (version=0, type=000)
-Bytes 1-32:   Public Key Ephemeral Sender (X25519)
-              First 8 bytes = Connection ID
-Bytes 33-64:  Public Key Identity Sender (X25519)
-Bytes 65+:    Padding to maxPayload bytes
-```
-
-**Connection ID**: First 64 bits of pubKeyEpSnd, used for the lifetime of the connection.
-
-#### InitRcv (Type 001, Min: 105 bytes)
-
-Encrypted with ECDH(prvKeyEpRcv, pubKeyEpSnd). Achieves perfect forward secrecy.
+Unencrypted. Padded with zeros to 1232 bytes to prevent amplification attacks.
 
 ```
-Byte 0:       Header (version=0, type=001)
-Bytes 1-8:    Connection ID (from InitSnd)
-Bytes 9-40:   Public Key Ephemeral Receiver (X25519)
-Bytes 41-72:  Public Key Identity Receiver (X25519)
-Bytes 73-78:  Encrypted Sequence Number (48-bit)
-Bytes 79+:    Encrypted Payload (min 10 bytes)
-Last 16:      MAC (Poly1305)
+InitKeyEp
+Byte 0:          Header (version=1, type=000)
+Bytes 1-1184:    pubKeyEp (ML-KEM-768)
+                 First 8 bytes = Connection ID
+Bytes 1185+:     Padding
+
+InitKeyIdSnd
+Byte 0:          Header (version=1, type=001)
+Bytes 1-8:       Connection ID
+Bytes 9-1192:    pubKeyIdSnd (ML-KEM-768)
+Bytes 1193-1224: hashSigSnd, the SHA3-256 of Snd's signing key
+Bytes 1225+:     Padding
+
+InitReqIdRcv
+Byte 0:          Header (version=1, type=010)
+Bytes 1-8:       Connection ID
+Bytes 9+:        Padding
 ```
 
-#### InitCryptoSnd (Type 010, Min: maxPayload bytes)
+**Connection ID**: First 64 bits of pubKeyEp, used for the lifetime of the connection.
 
-Encrypted with ECDH(prvKeyEpSnd, pubKeyIdRcv). No perfect forward secrecy for first message.
+#### Replies: InitCtEp (011), InitCtIdSnd (100), InitKeyIdRcv (101)
 
-```
-Byte 0:       Header (version=0, type=010)
-Bytes 1-32:   Public Key Ephemeral Sender (X25519)
-              First 8 bytes = Connection ID
-Bytes 33-64:  Public Key Identity Sender (X25519)
-Bytes 65-70:  Encrypted Sequence Number (48-bit)
-Bytes 71-72:  Filler Length (16-bit, encrypted)
-Bytes 73+:    Filler (variable, encrypted)
-Bytes X+:     Encrypted Payload (min 10 bytes)
-Last 16:      MAC (Poly1305)
-Total:        Padded to maxPayload bytes
-```
-
-#### InitCryptoRcv (Type 011, Min: 73 bytes)
-
-Encrypted with ECDH(prvKeyEpRcv, pubKeyEpSnd). Achieves perfect forward secrecy.
+Unencrypted, not padded.
 
 ```
-Byte 0:       Header (version=0, type=011)
-Bytes 1-8:    Connection ID (from InitCryptoSnd)
-Bytes 9-40:   Public Key Ephemeral Receiver (X25519)
-Bytes 41-46:  Encrypted Sequence Number (48-bit)
-Bytes 47+:    Encrypted Payload (min 11 bytes)
-Last 16:      MAC (Poly1305)
+Byte 0:          Header (version=1)
+Bytes 1-8:       Connection ID
+Bytes 9-1096:    ctEp or ctIdSnd (ML-KEM-768), 1097 bytes in total
+Bytes 9-1224:    pubKeyIdRcv (ML-KEM-768) and hashSigRcv, 1225 bytes in total
 ```
 
-#### Data (Type 100, Min: 42 bytes)
+#### InitCtIdRcv (Type 110, 1130 bytes)
+
+Sealed under the session key. Its payload is a stream header without data,
+with Snd's `maxPayload`.
+
+```
+Byte 0:          Header (version=1, type=110)
+Bytes 1-8:       Connection ID
+Bytes 9-1096:    ctIdRcv (ML-KEM-768)
+Bytes 1097-1102: Encrypted Sequence Number (48-bit)
+Bytes 1103+:     Encrypted Payload (11 bytes)
+Last 16:         MAC (Poly1305)
+```
+
+#### Data (Type 111, Min: 40 bytes)
 
 All subsequent data messages after handshake.
 
 ```
-Byte 0:       Header (version=0, type=100)
+Byte 0:       Header (version=1, type=111)
 Bytes 1-8:    Connection ID
 Bytes 9-14:   Encrypted Sequence Number (48-bit)
-Bytes 15+:    Encrypted Payload (min 11 bytes)
+Bytes 15+:    Encrypted Payload (min 9 bytes)
 Last 16:      MAC (Poly1305)
 ```
 
@@ -272,90 +355,66 @@ Note: The author is not a cryptographer. QOTP's approach was chosen for simplici
 2. Use first 24 bytes of ciphertext as nonce
 3. Decrypt 6-byte sequence number with XChaCha20 (no MAC verification)
 4. Reconstruct deterministic nonce with decrypted sequence number
-5. Try decryption with the current, previous, and next shared secrets (key rotation window)
+5. Try decryption with the peer's current and previous keys, then with its next one (see Key Ratchet)
 6. Verify MAC on payload - any tampering fails authentication
 
 **Sequence Number Exhaustion**:
 
-- At 2^46 packets the sender initiates a key rotation (see Key Rotation)
-- Rotation must complete before 2^47 packets; the sequence number then resets to 0 under the new key
-- If rotation has not completed by 2^47, the connection closes with an error
-- Nonces never repeat under one key: the direction bit separates the peers, rotation bounds the packet count
+- At 2^47 packets a sender ratchets its key and resets the sequence number to 0
+- Nonces never repeat under one key: the direction bit separates the peers, the ratchet bounds the packet count
 
-### Key Rotation
+### Key Ratchet
 
-QOTP supports in-band key rotation to maintain forward secrecy over long-lived connections. Both peers can initiate rotation independently.
+A key must be replaced before its 48-bit sequence number wraps. Nothing is
+exchanged for that:
 
-**Protocol Flags**:
-- `flagKeyUpdate` (bit 5): Carries initiator's new ephemeral public key (32 bytes)
-- `flagKeyUpdateAck` (bit 6): Carries responder's new ephemeral public key (32 bytes)
-
-**Key State**:
-Each direction maintains three key slots:
-- `prev`: Previous key (for packets in transit during rotation)
-- `cur`: Current active key
-- `next`: Pending key (computed but not yet promoted)
-
-**Rotation Flow**:
 ```
-Initiator                          Responder
-    |                                  |
-    |  KEY_UPDATE (new pubKeyEp)       |
-    |--------------------------------->|
-    |                                  | Generate new prvKeyEp
-    |                                  | Compute next secret
-    |  KEY_UPDATE_ACK (new pubKeyEp)   |
-    |<---------------------------------|
-    | Compute next secret              |
-    | Promote: prev=cur, cur=next      |
-    |                                  |
+next key = SHA3-256("qotp1 ratchet" | key)
 ```
 
-**Decryption**: Receiver tries `cur`, then `prev`, then `next` secrets to handle packets in flight during rotation.
-
-**Sending and Retransmission**: Key update flags are derived from connection
-state at encode time — the pending KEY_UPDATE is attached to the next
-outgoing packet (data, ACK, or a KU-only packet when idle), then re-attached
-once per RTO until the KEY_UPDATE_ACK arrives; any single carrier packet may
-be lost. After `maxRetry` unanswered re-sends the connection errors. A lost
-KEY_UPDATE_ACK needs no timer: the peer's retransmitted KEY_UPDATE
-re-triggers it. Duplicate KEY_UPDATE packets (same pubKey as current or
-previous round) are ignored or re-ACKed without generating new keys.
+- **Sender**: at sequence number 2^47 it switches to the next key and starts counting from 0
+- **Receiver**: a Data packet that opens under neither the peer's current key nor its previous one is tried under the next. If that opens it, the next key becomes the current one; the old one is kept for packets still in flight
+- Each direction ratchets on its own
+- The hash is one-way: a key does not reveal the ones before it. A stolen key does reveal the ones after it
 
 ### Transport Layer (Payload Format)
 
-After decryption, payload contains transport header + data. Min 10 bytes total.
+After decryption, payload contains transport header + data. Min 9 bytes total.
 
 #### Payload Header Format
 
-**Byte 0 (Header byte)** — one independent flag per field:
+**Byte 0 (Header byte)**:
 ```
-Bit 0: hasAck          ACK block present
-Bit 1: hasStream       streamId + streamOffset (+ userData) present
-Bit 2: extend          48-bit offsets instead of 24-bit
-Bit 3: isClose         stream close (FIN)
-Bit 4: isKeyUpdate     32-byte pubkey present (key rotation initiation)
-Bit 5: isKeyUpdateAck  32-byte pubkey present (key rotation acknowledgment)
-Bits 6-7: reserved
+Bits 0-1: kind        0  an ACK block and nothing else
+                      1  stream header: streamId + streamOffset (+ userData)
+                      2  stream header, and the stream ends here (FIN)
+                      3  stream header, and maxPayload is on the packet
+Bit 2:    ack         an ACK block as well (kinds 1-3)
+Bit 3:    unreliable  the stream is best-effort (kinds 1-3)
+Bit 4:    extend      48-bit offsets instead of 24-bit
+Bits 5-7: reserved
 ```
 
-Any flag combination is representable; overhead is computable directly from
-the flag byte.
+Only a packet with a stream header is acknowledged, and a close and
+`maxPayload` both have to be. So each is a kind of its own: neither can be
+written without a stream header, nor with the other. All four kinds are in
+use. The `ack` and `unreliable` bits go with any stream header; on an ACK
+packet they mean nothing and are ignored, so there is no flags byte a receiver
+has to refuse.
 
-**Stream reliability** is not a flag. It travels in the **high bit of the wire
-`streamId`** (set = best-effort), which caps usable stream IDs at 2^31-1. A
-best-effort stream never retransmits, so a once-announced flag could be lost
-and strand the receiver waiting on gaps that never fill; carried in the ID, the
-marker is on every packet of the stream by construction. The receiver's marking
-is sticky: gaps from lost packets are skipped after a gap timeout (see
-Unreliable Streams). Whether the sender retransmits an individual packet — it
-always does for FIN and key updates, even on a best-effort stream — is local
-state and never appears on the wire.
+**Stream reliability** is the `unreliable` bit, on every packet that has a
+stream header. A best-effort stream never retransmits, so a once-announced
+marker could be lost and strand the receiver waiting on gaps that never fill.
+The receiver's marking is sticky: gaps from lost packets are skipped after a
+gap timeout (see Unreliable Streams). Whether the sender retransmits an
+individual packet — it always does for FIN, even on a best-effort stream — is
+local state and never appears on the wire. Stream IDs use all 32 bits.
 
 **MTU Negotiation (`maxPayload`):**
-- A 2-byte field in the fixed header of every packet, immediately after the flags byte (InitSnd embeds it in the crypto header instead, and carries no transport header)
-- Unconditional because MTU is a path property that can change at any time (interface change, and later connection migration or a second path). Costs 2 bytes per packet and removes all "already announced" state; a change reaches the peer on the next packet
-- Both peers exchange their `maxPayload`; connection MTU = `min(local, remote)`, floored at `conservativeMTU` (1232)
+- A 2-byte field behind the receive window, present on a packet of kind 3 (the unencrypted handshake messages carry no transport header)
+- A peer's `maxPayload` is fixed when its listener is created. It puts the field on every packet that can carry it, any with a stream header except a close, until the other side has acknowledged one of them (for the dialing peer, the answer to InitCtIdRcv counts): any of those packets may be the first to arrive. While the value is due, a peer's acknowledgements are probes, so that they can carry it. After that the two bytes carry stream data
+- A peer that closes its only stream before sending anything else, and then only receives, has no packet to put the value on: the connection stays at 1232
+- Both peers exchange their `maxPayload`; connection MTU = `min(local, remote)`, floored at `conservativeMTU` (1232), and 1232 until the peer's value has arrived
 
 **Path MTU.** `maxPayload` says what the peer's *interface* accepts; it says
 nothing about the path in between, which may black-hole larger packets while
@@ -371,29 +430,27 @@ Inferring an MTU problem from loss instead, as an earlier version did, made the
 MTU oscillate many times a second on any lossy path and re-split in-flight data
 on every change.
 
-**Stream header** (streamId + offset, signaled by `hasStream`) is included when:
-- Any control flag is set (close, key update), OR
+**Stream header** (streamId + offset, kinds 1-3) is included when:
+- The close flag is set, OR
 - Has user data, OR
 - No ACK (for minimum packet size)
 
-**ACK-only packets** (`hasStream=0` with `hasAck`): omit stream header to save space; trailing bytes after the ACK block are rejected.
+**ACK-only packets** (kind 0): omit stream header to save space; trailing bytes after the ACK block are rejected.
 
-**PING packets** (`hasStream=1` with zero remaining bytes): used for keepalive/RTT measurement. Pings are best-effort: never retransmitted, dropped from tracking one RTO after sending.
+**PING packets** (a stream header with zero remaining bytes): used for keepalive/RTT measurement. Pings are best-effort: never retransmitted, dropped from tracking one RTO after sending.
 
 #### Packet Structure
 
 **With ACK + Stream Data:**
 ```
 Byte 0:           Header (flags)
-Bytes 1-2:        maxPayload (16-bit, always present)
-Byte 3:           Receive Window (8-bit, encoded, always present)
-Bytes 4-7:        ACK Stream ID (32-bit) [if hasAck]
-Bytes 8-10/13:    ACK Offset (24 or 48-bit) [if hasAck]
-Bytes 11-12/...:  ACK Length (16-bit) [if hasAck]
-Bytes Y-Y+31:     Key Update Public Key (32 bytes) [if isKeyUpdate]
-Bytes Z-Z+31:     Key Update Ack Public Key (32 bytes) [if isKeyUpdateAck]
-Bytes A-A+3:      Stream ID (32-bit, high bit = best-effort) [if hasStream]
-Bytes A+4-A+6/9:  Stream Offset (24 or 48-bit) [if hasStream]
+Byte 1:           Receive Window (8-bit, encoded, always present)
+Next 2:           maxPayload (16-bit) [kind 3]
+Next 4:           ACK Stream ID (32-bit) [kind 0, or ack]
+Next 3/6:         ACK Offset (24 or 48-bit) [kind 0, or ack]
+Next 2:           ACK Length (16-bit) [kind 0, or ack]
+Bytes A-A+3:      Stream ID (32-bit) [kinds 1-3]
+Bytes A+4-A+6/9:  Stream Offset (24 or 48-bit) [kinds 1-3]
 Bytes A+7/10+:    User Data
 ```
 
@@ -421,10 +478,10 @@ whose buffer drains well below what it last announced sends one unprompted.
 That update may be lost, so it does not replace the probe.
 
 Retransmission gives up after `maxRetry` attempts spaced by doubling backoff,
-plus one round trip to hear back from the last one — about 5s at a 200ms RTO.
-That final wait is deliberately not backed off: there is no further retransmit
-to space out, so using the backed-off interval would add 16×RTO to how long a
-broken path takes to surface.
+plus one RTO to hear back from the last one — about 3s at a 200ms RTO, and
+never more than 10s. That final wait is deliberately not backed off: there is
+no further retransmit to space out, so using the backed-off interval would add
+8×RTO to how long a broken path takes to surface.
 
 The probe repeats once per RTO and never gives up: a peer refusing data is
 behaving correctly, so there is no failure to count. The receiver also
@@ -504,8 +561,8 @@ RTO = SRTT + 4 × RTTVAR
 RTO = clamp(RTO, 100ms, 2000ms)
 Default RTO = 200ms (when no SRTT)
 
-Backoff: wait before retransmit n (n = 0..4) = min(RTO × 2^n, 2000ms)
-Max retransmit attempts: 5 (maxRetry), then the connection errors
+Backoff: wait before retransmit n (n = 0..3) = min(RTO × 2^n, 2000ms)
+Max retransmit attempts: 4 (maxRetry), five sends in all, then the connection errors
 ```
 
 **Example timing** (default RTO = 200ms):
@@ -513,9 +570,11 @@ Max retransmit attempts: 5 (maxRetry), then the connection errors
 - Retransmit 1: t=200ms (wait 400ms)
 - Retransmit 2: t=600ms (wait 800ms)
 - Retransmit 3: t=1400ms (wait 1600ms)
-- Retransmit 4: t=3000ms (wait 2000ms, capped)
-- Retransmit 5: t=5000ms
-- Fail: max retry exceeded
+- Retransmit 4: t=3000ms (wait 200ms: the final wait is one RTO)
+- Fail: t=3200ms, max retry exceeded
+
+At the RTO ceiling of 2000ms every wait is 2000ms, and the connection errors
+after 10 seconds.
 
 Best-effort packets (unreliable data, pings) are never retransmitted: they
 are dropped from in-flight tracking one plain RTO after sending (no backoff)
@@ -536,9 +595,7 @@ and counted as losses (data only).
 
 ### Stream Management
 
-Stream IDs are application-chosen and range from `0` to `2^31-1`; the high bit
-of the wire ID is reserved for the best-effort marker, so `conn.Stream()`
-returns `nil` for an ID outside that range.
+Stream IDs are application-chosen: any 32-bit value.
 
 #### Stream Lifecycle
 
@@ -611,11 +668,11 @@ Streams are reliable by default. `SetReliable(false)` (call before the first
 where retransmitting stale data is worse than dropping it.
 
 **Sender side**:
-- The high bit of the wire `streamId` is set on every packet of the stream;
-  data packets are never retransmitted
+- The `unreliable` bit is set on every packet of the stream; data packets
+  are never retransmitted
 - Lost packets are dropped from in-flight tracking one RTO after sending
   (no backoff) and counted as losses
-- Close (FIN) and key updates remain reliable even on unreliable streams
+- Close (FIN) remains reliable even on unreliable streams
 - ACKs are best-effort in both modes (sent once, never retransmitted)
 
 **Receiver side (gap skipping)**:
@@ -643,7 +700,7 @@ where retransmitting stale data is worse than dropping it.
 ### Connection Management
 
 **Connection ID**: 
-- First 64 bits of sender's ephemeral public key (`pubKeyEpSnd[0:8]`)
+- First 64 bits of the dialing peer's ephemeral key (`pubKeyEp[0:8]`)
 - Set once at connection creation, unchanged for connection lifetime
 - Enables multi-homing (packets from different source addresses)
 
@@ -651,9 +708,14 @@ where retransmitting stale data is worse than dropping it.
 - 30 seconds of inactivity (no packets received)
 - Automatic cleanup after timeout
 - Configured via `ReadDeadLine` constant
-- Unanswered handshake: init packets are re-sent with RTO backoff and the
-  connection errors after `maxRetry` re-sends (~5s), same as data
-  retransmits. 0-RTT inits carrying data use the regular retransmit path.
+- Unanswered handshake: the dialing peer re-sends its flight after 1 second,
+  then with backoff, and the connection errors after `maxRetry` re-sends (9s
+  without any reply). The dialed peer never re-sends on its own (see
+  Reflection).
+- A dialed peer drops a handshake that is not finished 10 seconds after its
+  last request. It holds at most 4096 of them (`WithMaxHalfOpen`); above that
+  the oldest goes, so no request is refused and a handshake only has to outlast
+  the round trip it takes to finish.
 
 **Single Socket**: 
 - All connections share one UDP socket
@@ -690,25 +752,23 @@ Enables O(1) in-flight packet tracking and ACK processing.
 ## Overhead Analysis
 
 **Crypto Layer Overhead**:
-- InitSnd: maxPayload bytes (no data, padding)
-- InitRcv: 106+ bytes (73 header + 6 SN + 16 MAC + ≥11 payload)
-- InitCryptoSnd: maxPayload bytes (includes padding)
-- InitCryptoRcv: 74+ bytes (41 header + 6 SN + 16 MAC + ≥11 payload)
-- Data: 42+ bytes (9 header + 6 SN + 16 MAC + ≥11 payload)
+- Handshake requests: 3 × 1232 bytes (no data, padding)
+- Handshake replies: 1097 + 1097 + 1225 bytes (no data)
+- InitCtIdRcv: 1130 bytes (1097 header + 6 SN + 16 MAC + 11 payload, no data)
+- Data: 40+ bytes (9 header + 6 SN + 16 MAC + ≥9 payload)
 
-**Transport Layer Overhead** (variable; every packet includes the 2-byte
-`maxPayload` and 1-byte receive-window fields):
-- No ACK, 24-bit offset: 11 bytes
-- No ACK, 48-bit offset: 14 bytes
-- With ACK, 24-bit offset: 20 bytes
-- With ACK, 48-bit offset: 26 bytes
-- ACK-only (no stream header), 24-bit offset: 13 bytes
-- Each key-update pubkey adds 32 bytes
+**Transport Layer Overhead** (variable; every packet includes the 1-byte
+receive window, and 2 bytes more while it still carries `maxPayload`):
+- No ACK, 24-bit offset: 9 bytes
+- No ACK, 48-bit offset: 12 bytes
+- With ACK, 24-bit offset: 18 bytes
+- With ACK, 48-bit offset: 24 bytes
+- ACK-only (no stream header), 24-bit offset: 11 bytes
 
 **Total Minimum Overhead** (Data message with payload):
-- Best case: 42 bytes (9 + 6 + 16 + 11 transport header)
-- Typical: 42-52 bytes for data packets
-- 1452-byte packet: ~2.8-3.5% overhead
+- Best case: 40 bytes (9 + 6 + 16 + 9 transport header)
+- Typical: 40-50 bytes for data packets
+- 1452-byte packet: ~2.8-3.4% overhead
 
 ## Implementation Details
 
@@ -747,20 +807,20 @@ goroutine. The `LatePackets`/`LateBytes` counters, by contrast, are guarded by
 ### Error Handling
 
 **Crypto Errors**:
-- Authentication failures logged and dropped silently
-- Malformed packets logged and dropped
-- Key rotation: tries current, previous, and next secrets during transition
+- A packet that cannot be processed (failed authentication, malformed,
+  unknown connection, too small) is dropped and logged at debug level.
+  `Listen` and `Loop` return an error only for a failure of the socket.
+- Key ratchet: tries the peer's current and previous keys, then its next one
 
 **Buffer Full**:
 - Send: `Write()` returns partial bytes written
 - Receive: Packet dropped with `RcvInsertBufferFull`
 
 **Connection Errors**:
-- RTO exhausted (5 retransmit attempts): Connection closed with error
-- Handshake unanswered after 5 init re-sends (~5s): Connection closed with error
-- Key update unanswered after 5 re-sends: Connection closed with error
+- RTO exhausted (4 retransmit attempts): Connection closed with error
+- Handshake unanswered after 4 init re-sends (9s): Connection closed with error
+- Identity key without the expected hash: ignored, the handshake does not proceed
 - 30-second inactivity: Connection closed
-- Key rotation not completed before sequence overflow (2^47): Connection closed with error
 
 ## Usage Example
 
@@ -792,18 +852,28 @@ listener.Loop(ctx, func(ctx context.Context, stream *qotp.Stream) error {
     return nil
 })
 
-// Client (in-band key exchange, 1-RTT)
+// Client: connects to whoever answers at the address
 listener, _ := qotp.Listen()
 conn, _ := listener.Dial("127.0.0.1:8888")
 stream := conn.Stream(0)
 stream.Write([]byte("hello"))
 
-// Client (out-of-band keys, 0-RTT)
-pubKey, _ := qotp.PubKeyFromHex("0x1234...") // Receiver's public key
-conn, _ := listener.DialWithCrypto("127.0.0.1:8888", pubKey)
-stream := conn.Stream(0)
-stream.Write([]byte("hello"))
+// Client: connects only to the peer with this ID, the hash over its identity
+// key and its signing key. It is what the server publishes, in DNS for instance:
+//   id := serverListener.PubKeyHash()
+conn, _ := listener.DialWithHash("127.0.0.1:8888", id)
+
+// Either side: who is the peer? Known once the handshake has proven it.
+// A Conn and a Stream both answer.
+if id, proven := stream.PeerPubKeyHash(); proven {
+    fmt.Printf("peer %x\n", id)
+}
 ```
+
+A listener that is given no keys makes new ones, so its ID is new every time.
+`WithSeed` derives both keys from one secret and makes the ID stable;
+`WithPrvKeyId` and `WithPrvKeySig` set them one by one, and whichever is
+missing is new.
 
 ### Stream Methods
 
@@ -864,11 +934,14 @@ qotp.WithListenAddr("127.0.0.1:8888")
 // Custom max payload (default: interfaceMTU - 48, typically 1452)
 qotp.WithMaxPayload(1200)
 
-// Pre-configured identity key
+// Pre-configured identity key (ML-KEM-768)
 qotp.WithPrvKeyId(privateKey)
 
-// Derive key from a 32-byte seed
-qotp.WithSeed([32]byte{...})
+// Pre-configured signing key (ML-DSA-65), for the protocol on top
+qotp.WithPrvKeySig(signingKey)
+
+// Derive both keys from a 64-byte seed
+qotp.WithSeed([64]byte{...})
 
 // Custom network connection (for testing)
 qotp.WithNetworkConn(conn)

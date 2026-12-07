@@ -1,8 +1,7 @@
 package qotp
 
 import (
-	"bytes"
-	"crypto/ecdh"
+	"crypto/mlkem"
 	"crypto/rand"
 	"encoding/binary"
 	"testing"
@@ -20,8 +19,8 @@ func randomBytes(n int) []byte {
 	return b
 }
 
-func generateTestKey(t *testing.T) *ecdh.PrivateKey {
-	privKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+func generateTestKey(t *testing.T) *mlkem.DecapsulationKey768 {
+	privKey, err := mlkem.GenerateKey768()
 	if err != nil {
 		t.Fatalf("failed to generate key: %v", err)
 	}
@@ -41,7 +40,7 @@ func TestCryptoChainedEncryptDecrypt_ShortData(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotEmpty(t, buf)
 
-	decrypted, _, err := chainedDecrypt(false, [][]byte{sharedSecret}, buf[:len(aad)], buf[len(aad):])
+	decrypted, _, err := chainedDecrypt(false, sharedSecret, buf[:len(aad)], buf[len(aad):])
 	assert.NoError(t, err)
 	assert.Equal(t, data, decrypted)
 }
@@ -54,7 +53,7 @@ func TestCryptoChainedEncryptDecrypt_LongData(t *testing.T) {
 	buf, err := chainedEncrypt(987654321, true, sharedSecret, aad, data)
 	assert.NoError(t, err)
 
-	decrypted, _, err := chainedDecrypt(false, [][]byte{sharedSecret}, buf[:len(aad)], buf[len(aad):])
+	decrypted, _, err := chainedDecrypt(false, sharedSecret, buf[:len(aad)], buf[len(aad):])
 	assert.NoError(t, err)
 	assert.Equal(t, data, decrypted)
 }
@@ -67,7 +66,7 @@ func TestCryptoChainedEncryptDecrypt_EmptyAAD(t *testing.T) {
 	buf, err := chainedEncrypt(1, true, sharedSecret, aad, data)
 	assert.NoError(t, err)
 
-	decrypted, _, err := chainedDecrypt(false, [][]byte{sharedSecret}, buf[:0], buf)
+	decrypted, _, err := chainedDecrypt(false, sharedSecret, buf[:0], buf)
 	assert.NoError(t, err)
 	assert.Equal(t, data, decrypted)
 }
@@ -81,7 +80,7 @@ func TestCryptoChainedEncryptDecrypt_MaxSequenceNumber(t *testing.T) {
 	buf, err := chainedEncrypt(maxSn, true, sharedSecret, aad, data)
 	assert.NoError(t, err)
 
-	decrypted, _, err := chainedDecrypt(false, [][]byte{sharedSecret}, buf[:len(aad)], buf[len(aad):])
+	decrypted, _, err := chainedDecrypt(false, sharedSecret, buf[:len(aad)], buf[len(aad):])
 	assert.NoError(t, err)
 	assert.Equal(t, data, decrypted)
 }
@@ -94,7 +93,7 @@ func TestCryptoChainedEncryptDecrypt_ZeroSequenceNumber(t *testing.T) {
 	buf, err := chainedEncrypt(0, true, sharedSecret, aad, data)
 	assert.NoError(t, err)
 
-	decrypted, _, err := chainedDecrypt(false, [][]byte{sharedSecret}, buf[:len(aad)], buf[len(aad):])
+	decrypted, _, err := chainedDecrypt(false, sharedSecret, buf[:len(aad)], buf[len(aad):])
 	assert.NoError(t, err)
 	assert.Equal(t, data, decrypted)
 }
@@ -108,7 +107,7 @@ func TestCryptoChainedDecrypt_WrongSharedSecret(t *testing.T) {
 	buf, err := chainedEncrypt(100, true, sharedSecret, aad, data)
 	assert.NoError(t, err)
 
-	_, _, err = chainedDecrypt(false, [][]byte{wrongSecret}, buf[:len(aad)], buf[len(aad):])
+	_, _, err = chainedDecrypt(false, wrongSecret, buf[:len(aad)], buf[len(aad):])
 	assert.Error(t, err)
 }
 
@@ -122,7 +121,7 @@ func TestCryptoChainedDecrypt_WrongDirection(t *testing.T) {
 	assert.NoError(t, err)
 
 	// Decrypt as sender instead of receiver - should fail due to direction bit
-	_, _, err = chainedDecrypt(true, [][]byte{sharedSecret}, buf[:len(aad)], buf[len(aad):])
+	_, _, err = chainedDecrypt(true, sharedSecret, buf[:len(aad)], buf[len(aad):])
 	assert.Error(t, err)
 }
 
@@ -137,7 +136,7 @@ func TestCryptoChainedDecrypt_CorruptedMAC(t *testing.T) {
 	// Corrupt the last byte (MAC)
 	buf[len(buf)-1] ^= 0xFF
 
-	_, _, err = chainedDecrypt(false, [][]byte{sharedSecret}, buf[:len(aad)], buf[len(aad):])
+	_, _, err = chainedDecrypt(false, sharedSecret, buf[:len(aad)], buf[len(aad):])
 	assert.Error(t, err)
 }
 
@@ -145,277 +144,196 @@ func TestCryptoChainedDecrypt_CorruptedMAC(t *testing.T) {
 // MULTI-KEY DECRYPTION TESTS (Key Rotation Support)
 // =============================================================================
 
-func TestCryptoChainedDecrypt_MultipleSecrets_FirstMatches(t *testing.T) {
-	secret1 := randomBytes(32)
-	secret2 := randomBytes(32)
-	secret3 := randomBytes(32)
-	data := randomBytes(minProtoSize)
-	aad := []byte("AAD")
+// =============================================================================
+// KEYS
+// =============================================================================
 
-	buf, err := chainedEncrypt(100, true, secret1, aad, data)
-	assert.NoError(t, err)
-
-	decrypted, _, err := chainedDecrypt(false, [][]byte{secret1, secret2, secret3}, buf[:len(aad)], buf[len(aad):])
-	assert.NoError(t, err)
-	assert.Equal(t, data, decrypted)
+// testExchange is what one key pair puts into a handshake: the public key
+// goes one way, the ciphertext made from it comes back, and both sides hold
+// the secret inside
+type testExchange struct {
+	pubKey, ct, secret []byte
 }
 
-func TestCryptoChainedDecrypt_MultipleSecrets_SecondMatches(t *testing.T) {
-	secret1 := randomBytes(32)
-	secret2 := randomBytes(32)
-	secret3 := randomBytes(32)
-	data := randomBytes(minProtoSize)
-	aad := []byte("AAD")
-
-	buf, err := chainedEncrypt(100, true, secret2, aad, data)
+func newTestExchange(t *testing.T, prvKey *mlkem.DecapsulationKey768) testExchange {
+	pubKey := prvKey.EncapsulationKey().Bytes()
+	ct, secret, err := seal(pubKey)
 	assert.NoError(t, err)
-
-	decrypted, _, err := chainedDecrypt(false, [][]byte{secret1, secret2, secret3}, buf[:len(aad)], buf[len(aad):])
+	opened, err := prvKey.Decapsulate(ct)
 	assert.NoError(t, err)
-	assert.Equal(t, data, decrypted)
+	assert.Equal(t, secret, opened, "both sides hold the secret")
+	return testExchange{pubKey, ct, secret}
 }
 
-func TestCryptoChainedDecrypt_MultipleSecrets_ThirdMatches(t *testing.T) {
-	secret1 := randomBytes(32)
-	secret2 := randomBytes(32)
-	secret3 := randomBytes(32)
-	data := randomBytes(minProtoSize)
-	aad := []byte("AAD")
-
-	buf, err := chainedEncrypt(100, true, secret3, aad, data)
-	assert.NoError(t, err)
-
-	decrypted, _, err := chainedDecrypt(false, [][]byte{secret1, secret2, secret3}, buf[:len(aad)], buf[len(aad):])
-	assert.NoError(t, err)
-	assert.Equal(t, data, decrypted)
+func (e testExchange) part() []byte {
+	return part(e.secret, e.pubKey, e.ct)
 }
 
-func TestCryptoChainedDecrypt_MultipleSecrets_NoneMatch(t *testing.T) {
-	secret1 := randomBytes(32)
-	secret2 := randomBytes(32)
-	secretActual := randomBytes(32)
-	data := randomBytes(minProtoSize)
-	aad := []byte("AAD")
+// testExchanges are the three of a handshake: Snd's ephemeral key, Snd's
+// identity key and Rcv's identity key
+func testExchanges(t *testing.T) (ep, idSnd, idRcv testExchange) {
+	return newTestExchange(t, generateTestKey(t)), newTestExchange(t, generateTestKey(t)), newTestExchange(t, generateTestKey(t))
+}
 
-	buf, err := chainedEncrypt(100, true, secretActual, aad, data)
+func TestCryptoKdf_LabelsSeparateKeys(t *testing.T) {
+	secret := randomBytes(32)
+	assert.Len(t, kdf("a", secret), hashSize)
+	assert.Equal(t, kdf("a", secret), kdf("a", secret))
+	assert.NotEqual(t, kdf("a", secret), kdf("b", secret))
+	assert.NotEqual(t, ratchet(secret), secret)
+	assert.Equal(t, ratchet(secret), ratchet(secret))
+}
+
+func TestCryptoSeal(t *testing.T) {
+	prvKey := generateTestKey(t)
+	ct, secret, err := seal(prvKey.EncapsulationKey().Bytes())
 	assert.NoError(t, err)
+	assert.Len(t, ct, ctSize)
+	assert.Len(t, secret, 32)
 
-	_, _, err = chainedDecrypt(false, [][]byte{secret1, secret2}, buf[:len(aad)], buf[len(aad):])
-	assert.Error(t, err)
+	opened, err := prvKey.Decapsulate(ct)
+	assert.NoError(t, err)
+	assert.Equal(t, secret, opened)
+
+	// A ciphertext for another key opens to noise, without an error
+	other, err := generateTestKey(t).Decapsulate(ct)
+	assert.NoError(t, err)
+	assert.NotEqual(t, secret, other)
+
+	_, _, err = seal(make([]byte, pubKeySize-1))
+	assert.Error(t, err, "not a public key")
+}
+
+// The session key depends on every secret and on everything that was on the
+// wire: change any one of the nine and the key is another
+func TestCryptoSessionKey_BindsTranscript(t *testing.T) {
+	ep, idSnd, idRcv := testExchanges(t)
+	keyOf := func() []byte { return sessionKey(ep.part(), idSnd.part(), idRcv.part()) }
+	key := keyOf()
+	assert.Len(t, key, hashSize)
+	assert.Len(t, ep.part(), hashSize)
+
+	for _, exchange := range []*testExchange{&ep, &idSnd, &idRcv} {
+		for _, value := range []*[]byte{&exchange.pubKey, &exchange.ct, &exchange.secret} {
+			original := *value
+			changed := append([]byte{}, original...)
+			changed[0] ^= 1
+			*value = changed
+			assert.NotEqual(t, key, keyOf())
+			*value = original
+		}
+	}
+	assert.Equal(t, key, keyOf())
+
+	// A part counts for the key pair it was made from, and no other
+	assert.NotEqual(t, key, sessionKey(idSnd.part(), ep.part(), idRcv.part()))
+	assert.NotEqual(t, key, sessionKey(ep.part(), idRcv.part(), idSnd.part()))
 }
 
 // =============================================================================
-// INIT SND TESTS
+// UNENCRYPTED HANDSHAKE MESSAGES
 // =============================================================================
 
-func TestCryptoInitSnd_BasicFlow(t *testing.T) {
-	alicePrvKeyId := generateTestKey(t)
-	alicePrvKeyEp := generateTestKey(t)
+func TestCryptoInit_Layout(t *testing.T) {
+	const connId = uint64(0x1122334455667788)
+	tests := []struct {
+		msgType cryptoMsgType
+		valLen  int
+		size    int
+	}{
+		{initKeyIdSnd, identitySize, conservativeMTU},
+		{initReqIdRcv, 0, conservativeMTU},
+		{initCtEp, ctSize, 1097},
+		{initCtIdSnd, ctSize, 1097},
+		{initKeyIdRcv, identitySize, 1225},
+	}
+	for _, tt := range tests {
+		value := randomBytes(tt.valLen)
+		encData := encodeInit(tt.msgType, connId, value)
 
-	connId, buffer, err := encryptInitSnd(alicePrvKeyId.PublicKey(), alicePrvKeyEp.PublicKey(), testMaxPayload)
-	assert.NoError(t, err)
-	assert.Equal(t, conservativeMTU, len(buffer))
-	assert.NotZero(t, connId)
-
-	pubKeyIdSnd, pubKeyEpSnd, senderMaxPayload, err := decryptInitSnd(buffer)
-	assert.NoError(t, err)
-	assert.Equal(t, uint16(testMaxPayload), senderMaxPayload)
-	assert.True(t, bytes.Equal(alicePrvKeyId.PublicKey().Bytes(), pubKeyIdSnd.Bytes()))
-	assert.True(t, bytes.Equal(alicePrvKeyEp.PublicKey().Bytes(), pubKeyEpSnd.Bytes()))
+		assert.Equal(t, tt.size, len(encData), "type %d", tt.msgType)
+		assert.Equal(t, tt.size, minSize(tt.msgType), "type %d", tt.msgType)
+		assert.Equal(t, uint8(tt.msgType)<<5|cryptoVersion, encData[0])
+		assert.Equal(t, connId, binary.LittleEndian.Uint64(encData[headerSize:]))
+		assert.Equal(t, value, append([]byte{}, initValue(tt.msgType, encData)...))
+		assert.Equal(t, make([]byte, tt.size-minDataSizeHdr-tt.valLen), encData[minDataSizeHdr+tt.valLen:], "padding is zero")
+	}
 }
 
-func TestCryptoInitSnd_NilPubKeyId(t *testing.T) {
-	alicePrvKeyEp := generateTestKey(t)
+// InitKeyEp has no connId field: the connId is the first 8 bytes of the key
+func TestCryptoInitKeyEp_Layout(t *testing.T) {
+	pubKeyEp := generateTestKey(t).EncapsulationKey().Bytes()
+	connId := binary.LittleEndian.Uint64(pubKeyEp)
+	encData := encodeInit(initKeyEp, connId, pubKeyEp)
 
-	_, _, err := encryptInitSnd(nil, alicePrvKeyEp.PublicKey(), testMaxPayload)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "nil")
+	assert.Equal(t, conservativeMTU, len(encData))
+	assert.Equal(t, conservativeMTU, minSize(initKeyEp))
+	assert.Equal(t, uint8(initKeyEp)<<5|cryptoVersion, encData[0])
+	assert.Equal(t, pubKeyEp, encData[headerSize:headerSize+pubKeySize])
+	assert.Equal(t, pubKeyEp, initValue(initKeyEp, encData))
+	assert.Equal(t, connId, binary.LittleEndian.Uint64(encData[headerSize:]), "where every message has it")
+	assert.Equal(t, make([]byte, conservativeMTU-headerSize-pubKeySize), encData[headerSize+pubKeySize:])
 }
 
-func TestCryptoInitSnd_NilPubKeyEp(t *testing.T) {
-	alicePrvKeyId := generateTestKey(t)
-
-	_, _, err := encryptInitSnd(alicePrvKeyId.PublicKey(), nil, testMaxPayload)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "nil")
-}
-
-func TestCryptoDecryptInitSnd_TooSmall(t *testing.T) {
-	buffer := make([]byte, conservativeMTU-1)
-	_, _, _, err := decryptInitSnd(buffer)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "size is below minimum init")
-}
-
-func TestCryptoDecryptInitSnd_EmptyBuffer(t *testing.T) {
-	_, _, _, err := decryptInitSnd([]byte{})
-	assert.Error(t, err)
-}
-
-// =============================================================================
-// INIT RCV TESTS
-// =============================================================================
-
-func TestCryptoInitRcv_BasicFlow(t *testing.T) {
-	alicePrvKeyEp := generateTestKey(t)
-	bobPrvKeyId := generateTestKey(t)
-	bobPrvKeyEp := generateTestKey(t)
-
-	rawData := []byte("test data!!!") // >= minProtoSize
-	buffer, err := encryptPacket(
-		initRcv,
-		12345,
-		bobPrvKeyEp,
-		bobPrvKeyId.PublicKey(),
-		alicePrvKeyEp.PublicKey(),
-		nil,
-		0,
-		false,
-		rawData,
-	)
-	assert.NoError(t, err)
-
-	sharedSecret, pubKeyIdRcv, pubKeyEpRcv, msg, err := decryptInitRcv(buffer, alicePrvKeyEp)
-	assert.NoError(t, err)
-	assert.NotNil(t, sharedSecret)
-	assert.NotNil(t, pubKeyIdRcv)
-	assert.NotNil(t, pubKeyEpRcv)
-	assert.Equal(t, rawData, msg)
-}
-
-func TestCryptoInitRcv_NilKeys(t *testing.T) {
-	_, err := encryptPacket(
-		initRcv,
-		12345,
-		nil,
-		nil,
-		nil,
-		nil,
-		0,
-		false,
-		[]byte("test"),
-	)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "nil")
-}
-
-func TestCryptoDecryptInitRcv_TooSmall(t *testing.T) {
-	buffer := make([]byte, minInitRcvSizeHdr+footerDataSize-1)
-	_, _, _, _, err := decryptInitRcv(buffer, generateTestKey(t))
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "size is below minimum")
+// Each request is at least as large as the reply it draws
+func TestCryptoInit_RepliesSmallerThanRequests(t *testing.T) {
+	for _, msgType := range []cryptoMsgType{initKeyEp, initKeyIdSnd, initReqIdRcv} {
+		assert.True(t, isRequest(msgType))
+		assert.Equal(t, conservativeMTU, minSize(msgType))
+	}
+	for _, msgType := range []cryptoMsgType{initCtEp, initCtIdSnd, initKeyIdRcv, initCtIdRcv, data} {
+		assert.False(t, isRequest(msgType))
+	}
+	for _, msgType := range []cryptoMsgType{initCtEp, initCtIdSnd, initKeyIdRcv} {
+		assert.Less(t, minSize(msgType), conservativeMTU)
+	}
 }
 
 // =============================================================================
-// INIT CRYPTO SND TESTS
+// INIT CT ID RCV TESTS
 // =============================================================================
 
-func TestCryptoInitCryptoSnd_BasicFlow(t *testing.T) {
-	alicePrvKeyId := generateTestKey(t)
-	alicePrvKeyEp := generateTestKey(t)
-	bobPrvKeyId := generateTestKey(t)
+func TestCryptoInitCtIdRcv_BasicFlow(t *testing.T) {
+	key, ct := randomBytes(32), randomBytes(ctSize)
+	payload := make([]byte, minProtoSize)
 
-	rawData := []byte("init crypto data")
-	connId, buffer, err := encryptInitCryptoSnd(
-		bobPrvKeyId.PublicKey(),
-		alicePrvKeyId.PublicKey(),
-		alicePrvKeyEp,
-		0,
-		rawData,
-	)
+	encData, err := encryptPacket(initCtIdRcv, 12345, ct, key, 0, true, payload)
 	assert.NoError(t, err)
-	assert.NotZero(t, connId)
-	assert.Equal(t, conservativeMTU, len(buffer))
+	assert.Equal(t, 1128, len(encData))
+	assert.Equal(t, 1128, minSize(initCtIdRcv))
+	assert.Equal(t, uint64(12345), binary.LittleEndian.Uint64(encData[headerSize:]))
+	assert.Equal(t, ct, initValue(initCtIdRcv, encData))
 
-	pubKeyIdSnd, pubKeyEpSnd, msg, err := decryptInitCryptoSnd(buffer, bobPrvKeyId)
+	msg, sn, err := decryptPacket(initCtIdRcv, encData, false, key)
 	assert.NoError(t, err)
-	assert.True(t, bytes.Equal(alicePrvKeyId.PublicKey().Bytes(), pubKeyIdSnd.Bytes()))
-	assert.True(t, bytes.Equal(alicePrvKeyEp.PublicKey().Bytes(), pubKeyEpSnd.Bytes()))
-	assert.Equal(t, rawData, msg)
+	assert.Equal(t, payload, msg)
+	assert.Equal(t, uint64(0), sn)
 }
 
-func TestCryptoInitCryptoSnd_NilKeys(t *testing.T) {
-	_, _, err := encryptInitCryptoSnd(nil, nil, nil, 0, []byte("test"))
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "nil")
+func TestCryptoInitCtIdRcv_NilKeys(t *testing.T) {
+	_, err := encryptPacket(initCtIdRcv, 12345, nil, randomBytes(32), 0, true, []byte("test1234"))
+	assert.Error(t, err, "no ciphertext")
+	_, err = encryptPacket(initCtIdRcv, 12345, randomBytes(ctSize), nil, 0, true, []byte("test1234"))
+	assert.Error(t, err, "no key")
+	_, err = encryptPacket(data, 12345, randomBytes(ctSize), randomBytes(32), 0, true, []byte("test1234"))
+	assert.Error(t, err, "a Data packet carries no ciphertext")
 }
 
-func TestCryptoInitCryptoSnd_PayloadTooLarge(t *testing.T) {
-	alicePrvKeyId := generateTestKey(t)
-	alicePrvKeyEp := generateTestKey(t)
-	bobPrvKeyId := generateTestKey(t)
-
-	// Payload larger than MTU allows
-	largeData := make([]byte, testMaxPayload)
-
-	_, _, err := encryptInitCryptoSnd(
-		bobPrvKeyId.PublicKey(),
-		alicePrvKeyId.PublicKey(),
-		alicePrvKeyEp,
-		0,
-		largeData,
-	)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "too large")
-}
-
-func TestCryptoDecryptInitCryptoSnd_TooSmall(t *testing.T) {
-	buffer := make([]byte, conservativeMTU-1)
-	_, _, _, err := decryptInitCryptoSnd(buffer, generateTestKey(t))
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "size is below minimum")
-}
-
-// =============================================================================
-// INIT CRYPTO RCV TESTS
-// =============================================================================
-
-func TestCryptoInitCryptoRcv_BasicFlow(t *testing.T) {
-	alicePrvKeyEp := generateTestKey(t)
-	bobPrvKeyEp := generateTestKey(t)
-
-	rawData := []byte("init crypto response")
-	buffer, err := encryptPacket(
-		initCryptoRcv,
-		12345,
-		bobPrvKeyEp,
-		nil,
-		alicePrvKeyEp.PublicKey(),
-		nil,
-		0,
-		false,
-		rawData,
-	)
+// The ciphertext is the AEAD's additional data: readable, not modifiable
+func TestCryptoInitCtIdRcv_TamperedCiphertext(t *testing.T) {
+	key := randomBytes(32)
+	encData, err := encryptPacket(initCtIdRcv, 12345, randomBytes(ctSize), key, 0, true, make([]byte, minProtoSize))
 	assert.NoError(t, err)
 
-	sharedSecret, pubKeyEpRcv, msg, err := decryptInitCryptoRcv(buffer, alicePrvKeyEp)
-	assert.NoError(t, err)
-	assert.NotNil(t, sharedSecret)
-	assert.NotNil(t, pubKeyEpRcv)
-	assert.Equal(t, rawData, msg)
+	encData[minDataSizeHdr+100] ^= 1
+	_, _, err = decryptPacket(initCtIdRcv, encData, false, key)
+	assert.Error(t, err)
 }
 
-func TestCryptoInitCryptoRcv_NilKeys(t *testing.T) {
-	_, err := encryptPacket(
-		initCryptoRcv,
-		12345,
-		nil,
-		nil,
-		nil,
-		nil,
-		0,
-		false,
-		[]byte("test"),
-	)
+func TestCryptoDecryptInitCtIdRcv_TooSmall(t *testing.T) {
+	_, _, err := decryptPacket(initCtIdRcv, make([]byte, minSize(initCtIdRcv)-1), false, randomBytes(32))
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "nil")
-}
-
-func TestCryptoDecryptInitCryptoRcv_TooSmall(t *testing.T) {
-	buffer := make([]byte, minInitCryptoRcvSizeHdr+footerDataSize-1)
-	_, _, _, err := decryptInitCryptoRcv(buffer, generateTestKey(t))
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "size is below minimum")
+	assert.Contains(t, err.Error(), "too small")
 }
 
 // =============================================================================
@@ -423,364 +341,172 @@ func TestCryptoDecryptInitCryptoRcv_TooSmall(t *testing.T) {
 // =============================================================================
 
 func TestCryptoData_BasicFlow(t *testing.T) {
-	sharedSecret := randomBytes(32)
+	key := randomBytes(32)
 	payload := []byte("test data payload")
 
-	encData, err := encryptPacket(
-		data,
-		12345,
-		nil,
-		nil,
-		nil,
-		sharedSecret,
-		0,
-		true,
-		payload,
-	)
+	encData, err := encryptPacket(data, 12345, nil, key, 0, true, payload)
 	assert.NoError(t, err)
+	assert.Equal(t, minDataSizeHdr+footerDataSize+len(payload), len(encData))
 
-	msg, _, err := decryptData(encData, false, [][]byte{sharedSecret})
+	msg, _, err := decryptPacket(data, encData, false, key)
 	assert.NoError(t, err)
 	assert.Equal(t, payload, msg)
 }
 
-func TestCryptoData_NilSharedSecret(t *testing.T) {
-	_, err := encryptPacket(
-		data,
-		12345,
-		nil,
-		nil,
-		nil,
-		nil,
-		0,
-		true,
-		[]byte("test"),
-	)
+func TestCryptoData_NilKey(t *testing.T) {
+	_, err := encryptPacket(data, 12345, nil, nil, 0, true, []byte("test"))
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "nil")
 }
 
-func TestCryptoData_MultipleKeys(t *testing.T) {
-	prevSecret := randomBytes(32)
-	curSecret := randomBytes(32)
-	payload := []byte("test with key rotation")
+func TestCryptoDecryptData_TooSmall(t *testing.T) {
+	buffer := make([]byte, minPacketSize-1)
+	_, _, err := decryptPacket(data, buffer, false, randomBytes(32))
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "too small")
+}
 
-	// Encrypt with previous secret (simulating delayed packet)
-	encData, err := encryptPacket(
-		data,
-		12345,
-		nil,
-		nil,
-		nil,
-		prevSecret,
-		50,
-		true,
-		payload,
-	)
+func TestCryptoDecryptData_WrongKey(t *testing.T) {
+	encData, err := encryptPacket(data, 12345, nil, randomBytes(32), 0, true, []byte("test data"))
 	assert.NoError(t, err)
 
-	// Decrypt with current and previous secrets
-	msg, _, err := decryptData(encData, false, [][]byte{curSecret, prevSecret})
+	_, _, err = decryptPacket(data, encData, false, randomBytes(32))
+	assert.Error(t, err)
+
+	_, _, err = decryptPacket(data, encData, false, nil)
+	assert.Error(t, err, "no key at all")
+}
+
+// =============================================================================
+// ENCRYPT/DECRYPT PACKET ERROR TESTS
+// =============================================================================
+
+func TestCryptoPacket_UnsupportedMsgType(t *testing.T) {
+	// The first six messages are not encrypted, the rest does not exist
+	for _, msgType := range []cryptoMsgType{initKeyEp, initKeyIdSnd, initReqIdRcv, initCtEp, initCtIdSnd, initKeyIdRcv, cryptoMsgType(99)} {
+		_, err := encryptPacket(msgType, 0, nil, randomBytes(32), 0, false, []byte("test1234"))
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "unsupported")
+
+		_, _, err = decryptPacket(msgType, make([]byte, conservativeMTU), false, randomBytes(32))
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "unsupported")
+	}
+}
+
+// =============================================================================
+// FULL HANDSHAKE, AT THE CRYPTO LEVEL
+// =============================================================================
+
+func TestCryptoFullHandshake(t *testing.T) {
+	ep, idSnd, idRcv := testExchanges(t)
+	connId := binary.LittleEndian.Uint64(ep.pubKey)
+	key := sessionKey(ep.part(), idSnd.part(), idRcv.part())
+
+	// Flight 3: Snd's last ciphertext, sealed under the session key
+	payload := make([]byte, minProtoSize)
+	encData, err := encryptPacket(initCtIdRcv, connId, idRcv.ct, key, 0, true, payload)
+	assert.NoError(t, err)
+	msg, _, err := decryptPacket(initCtIdRcv, encData, false, key)
 	assert.NoError(t, err)
 	assert.Equal(t, payload, msg)
-}
 
-func TestCryptoDecryptData_TooSmall(t *testing.T) {
-	sharedSecret := randomBytes(32)
-	buffer := make([]byte, minDataSizeHdr+footerDataSize-1)
-
-	_, _, err := decryptData(buffer, false, [][]byte{sharedSecret})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "size is below minimum")
-}
-
-func TestCryptoDecryptData_WrongSecret(t *testing.T) {
-	sharedSecret := randomBytes(32)
-	wrongSecret := randomBytes(32)
-	payload := []byte("test data")
-
-	encData, err := encryptPacket(
-		data,
-		12345,
-		nil,
-		nil,
-		nil,
-		sharedSecret,
-		0,
-		true,
-		payload,
-	)
+	// Data, both ways, under the same key: the direction bit keeps the
+	// nonces apart
+	encData, err = encryptPacket(data, connId, nil, key, 1, true, []byte("from the dialing peer"))
 	assert.NoError(t, err)
+	msg, sn, err := decryptPacket(data, encData, false, key)
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("from the dialing peer"), msg)
+	assert.Equal(t, uint64(1), sn)
 
-	_, _, err = decryptData(encData, false, [][]byte{wrongSecret})
-	assert.Error(t, err)
+	encData, err = encryptPacket(data, connId, nil, key, 0, false, []byte("from the dialed peer"))
+	assert.NoError(t, err)
+	msg, _, err = decryptPacket(data, encData, true, key)
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("from the dialed peer"), msg)
+
+	// A peer that sent someone else's identity key cannot open the
+	// ciphertext made for it, and so never has the session key
+	impostor := idSnd
+	impostor.secret, err = generateTestKey(t).Decapsulate(idSnd.ct)
+	assert.NoError(t, err)
+	assert.NotEqual(t, key, sessionKey(ep.part(), impostor.part(), idRcv.part()))
 }
 
 // =============================================================================
-// ENCRYPT PACKET ERROR TESTS
+// SIZES
 // =============================================================================
 
-func TestCryptoEncryptPacket_UnsupportedMsgType(t *testing.T) {
-	_, err := encryptPacket(
-		cryptoMsgType(99),
-		0,
-		nil,
-		nil,
-		nil,
-		nil,
-		0,
-		false,
-		[]byte("test1234"),
-	)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported")
+// The sizes on the wire, as the specification gives them. A full Data packet
+// at the IPv6 minimum carries 1192 bytes of stream data, two less while it
+// still carries maxPayload.
+func TestCryptoSizes_OnTheWire(t *testing.T) {
+	assert.Equal(t, 40, minSize(data))
+	assert.Equal(t, 1097, minSize(initCtEp))
+	assert.Equal(t, 1097, minSize(initCtIdSnd))
+	assert.Equal(t, 1225, minSize(initKeyIdRcv))
+	assert.Equal(t, 1128, minSize(initCtIdRcv))
+	assert.Equal(t, 1192, conservativeMTU-calcDataOverhead(nil, 0))
 }
 
 // =============================================================================
-// FULL HANDSHAKE FLOW TESTS
+// OVERHEAD
 // =============================================================================
 
-func TestCryptoFullHandshake_NoCrypto(t *testing.T) {
-	alicePrvKeyId := generateTestKey(t)
-	alicePrvKeyEp := generateTestKey(t)
-	bobPrvKeyId := generateTestKey(t)
-	bobPrvKeyEp := generateTestKey(t)
-
-	// Step 1: Alice sends InitSnd
-	connId, bufferS0, err := encryptInitSnd(alicePrvKeyId.PublicKey(), alicePrvKeyEp.PublicKey(), testMaxPayload)
-	assert.NoError(t, err)
-
-	// Step 2: Bob receives InitSnd
-	_, pubKeyEpSnd, senderMaxPayload, err := decryptInitSnd(bufferS0)
-	assert.NoError(t, err)
-	assert.Equal(t, uint16(testMaxPayload), senderMaxPayload)
-
-	// Step 3: Bob sends InitRcv
-	rawData := []byte("handshake response")
-	bufferR0, err := encryptPacket(
-		initRcv,
-		connId,
-		bobPrvKeyEp,
-		bobPrvKeyId.PublicKey(),
-		pubKeyEpSnd,
-		nil,
-		0,
-		false,
-		rawData,
-	)
-	assert.NoError(t, err)
-
-	// Step 4: Alice receives InitRcv
-	_, _, _, msg, err := decryptInitRcv(bufferR0, alicePrvKeyEp)
-	assert.NoError(t, err)
-	assert.Equal(t, rawData, msg)
-}
-
-func TestCryptoFullHandshake_WithCrypto(t *testing.T) {
-	alicePrvKeyId := generateTestKey(t)
-	alicePrvKeyEp := generateTestKey(t)
-	bobPrvKeyId := generateTestKey(t)
-	bobPrvKeyEp := generateTestKey(t)
-
-	// Step 1: Alice sends InitCryptoSnd
-	initPayload := []byte("init data")
-	connId, bufferS0, err := encryptInitCryptoSnd(
-		bobPrvKeyId.PublicKey(),
-		alicePrvKeyId.PublicKey(),
-		alicePrvKeyEp,
-		0,
-		initPayload,
-	)
-	assert.NoError(t, err)
-
-	// Step 2: Bob receives InitCryptoSnd
-	_, pubKeyEpSnd, msg, err := decryptInitCryptoSnd(bufferS0, bobPrvKeyId)
-	assert.NoError(t, err)
-	assert.Equal(t, initPayload, msg)
-
-	// Step 3: Bob sends InitCryptoRcv
-	responsePayload := []byte("response!!!") // >= minProtoSize
-	bufferR0, err := encryptPacket(
-		initCryptoRcv,
-		connId,
-		bobPrvKeyEp,
-		nil,
-		pubKeyEpSnd,
-		nil,
-		0,
-		false,
-		responsePayload,
-	)
-	assert.NoError(t, err)
-
-	// Step 4: Alice receives InitCryptoRcv
-	_, _, msg, err = decryptInitCryptoRcv(bufferR0, alicePrvKeyEp)
-	assert.NoError(t, err)
-	assert.Equal(t, responsePayload, msg)
-}
-
-// =============================================================================
-// CRYPTO OVERHEAD TESTS
-// =============================================================================
-
-func TestCryptoOverhead_InitSnd(t *testing.T) {
-	assert.Equal(t, -1, calcCryptoOverheadWithData(initSnd, nil, 100))
-}
-
-func TestCryptoOverhead_InitRcv(t *testing.T) {
-	// calcCryptoOverheadWithData always sizes with the stream header present
-	expected := calcProtoOverhead(flagHasStream) + minInitRcvSizeHdr + footerDataSize
-	assert.Equal(t, expected, calcCryptoOverheadWithData(initRcv, nil, 100))
-}
-
-func TestCryptoOverhead_InitCryptoSnd(t *testing.T) {
-	expected := calcProtoOverhead(flagHasStream) + minInitCryptoSndSizeHdr + footerDataSize + msgInitFillLenSize
-	assert.Equal(t, expected, calcCryptoOverheadWithData(initCryptoSnd, nil, 100))
-}
-
-func TestCryptoOverhead_InitCryptoRcv(t *testing.T) {
-	expected := calcProtoOverhead(flagHasStream) + minInitCryptoRcvSizeHdr + footerDataSize
-	assert.Equal(t, expected, calcCryptoOverheadWithData(initCryptoRcv, nil, 100))
-}
-
+// What a Data packet costs besides its stream data: the crypto header and
+// footer, and the payload header with its stream header
 func TestCryptoOverhead_Data(t *testing.T) {
-	expected := calcProtoOverhead(flagHasStream) + minDataSizeHdr + footerDataSize
-	assert.Equal(t, expected, calcCryptoOverheadWithData(data, nil, 100))
+	const cryptoOverhead = minDataSizeHdr + footerDataSize
+	assert.Equal(t, cryptoOverhead+9, calcDataOverhead(nil, 100))
+	assert.Equal(t, cryptoOverhead+18, calcDataOverhead(&ack{offset: 1000}, 100))
+	assert.Equal(t, cryptoOverhead+12, calcDataOverhead(nil, 0xFFFFFF+1), "48-bit offsets")
+	assert.Equal(t, cryptoOverhead+24, calcDataOverhead(&ack{offset: 0xFFFFFF + 1}, 100), "also when it is the ACK's that is large")
 }
 
-func TestCryptoOverhead_DataWithAck(t *testing.T) {
-	ack := &ack{offset: 1000}
-	expected := calcProtoOverhead(flagHasStream|flagHasAck) + minDataSizeHdr + footerDataSize
-	assert.Equal(t, expected, calcCryptoOverheadWithData(data, ack, 100))
-}
-
-func TestCryptoOverhead_DataWithLargeAckOffset(t *testing.T) {
-	ack := &ack{offset: 0xFFFFFF + 1}
-	expected := calcProtoOverhead(flagHasStream|flagHasAck|flagExtend) + minDataSizeHdr + footerDataSize
-	assert.Equal(t, expected, calcCryptoOverheadWithData(data, ack, 100))
-}
-
-func TestCryptoOverhead_DataWithLargeOffset(t *testing.T) {
-	expected := calcProtoOverhead(flagHasStream|flagExtend) + minDataSizeHdr + footerDataSize
-	assert.Equal(t, expected, calcCryptoOverheadWithData(data, nil, 0xFFFFFF+1))
-}
+// =============================================================================
+// DECRYPT WITH SECRETS / HOSTILE INPUT TESTS
+// =============================================================================
 
 // DecryptWithSecrets is the offline/debugging entry point: round-trip every
-// message type through it, including the InitCryptoSnd padding strip.
+// message type through it
 func TestCryptoDecryptWithSecrets_RoundTrip(t *testing.T) {
-	alicePrvKeyId := generateTestKey(t)
-	alicePrvKeyEp := generateTestKey(t)
-	bobPrvKeyId := generateTestKey(t)
-	bobPrvKeyEp := generateTestKey(t)
-	payload := randomBytes(minProtoSize)
+	key := randomBytes(32)
+	payload := []byte("a payload of some length")
 
-	// InitSnd: unencrypted, returns empty
-	_, buf, err := encryptInitSnd(alicePrvKeyId.PublicKey(), alicePrvKeyEp.PublicKey(), 1400)
-	assert.NoError(t, err)
-	out, err := DecryptWithSecrets(buf, false, nil, nil)
-	assert.NoError(t, err)
-	assert.Equal(t, []byte{}, out)
-
-	// InitCryptoSnd: needs sharedSecretId = ECDH(alice ep, bob id)
-	_, buf, err = encryptInitCryptoSnd(bobPrvKeyId.PublicKey(), alicePrvKeyId.PublicKey(), alicePrvKeyEp, 0, payload)
-	assert.NoError(t, err)
-	ssId, _ := alicePrvKeyEp.ECDH(bobPrvKeyId.PublicKey())
-	out, err = DecryptWithSecrets(buf, false, nil, ssId)
-	assert.NoError(t, err)
-	assert.Equal(t, payload, out, "InitCryptoSnd payload (padding must be stripped)")
-
-	// InitRcv: encrypted to alice's ephemeral, secret = ECDH(bob ep, alice ep)
-	buf, err = encryptPacket(initRcv, 42, bobPrvKeyEp, bobPrvKeyId.PublicKey(), alicePrvKeyEp.PublicKey(), nil, 0, false, payload)
-	assert.NoError(t, err)
-	ss, _ := bobPrvKeyEp.ECDH(alicePrvKeyEp.PublicKey())
-	out, err = DecryptWithSecrets(buf, false, ss, nil)
-	assert.NoError(t, err)
-	assert.Equal(t, payload, out, "InitRcv payload")
-
-	// InitCryptoRcv
-	buf, err = encryptPacket(initCryptoRcv, 42, bobPrvKeyEp, bobPrvKeyId.PublicKey(), alicePrvKeyEp.PublicKey(), nil, 0, false, payload)
-	assert.NoError(t, err)
-	out, err = DecryptWithSecrets(buf, false, ss, nil)
-	assert.NoError(t, err)
-	assert.Equal(t, payload, out, "InitCryptoRcv payload")
-
-	// Data, both nonce directions. chainedDecrypt inverts the direction bit,
-	// so a packet encrypted with isSender=X is read back with isSender=!X.
-	for _, isSender := range []bool{true, false} {
-		buf, err = encryptPacket(data, 42, bobPrvKeyEp, bobPrvKeyId.PublicKey(), alicePrvKeyEp.PublicKey(), ss, 7, isSender, payload)
+	// The unencrypted handshake messages have no payload
+	for _, msgType := range []cryptoMsgType{initKeyEp, initKeyIdSnd, initReqIdRcv, initCtEp, initCtIdSnd, initKeyIdRcv} {
+		msg, err := DecryptWithSecrets(encodeInit(msgType, 1, randomBytes(valueSize(msgType))), false, nil)
 		assert.NoError(t, err)
-		out, err = DecryptWithSecrets(buf, !isSender, ss, nil)
-		assert.NoError(t, err)
-		assert.Equal(t, payload, out, "Data payload isSender=%v", isSender)
+		assert.Empty(t, msg)
 	}
 
-	// Missing-secret errors still name the right parameter
-	buf, _ = encryptPacket(data, 42, bobPrvKeyEp, bobPrvKeyId.PublicKey(), alicePrvKeyEp.PublicKey(), ss, 7, false, payload)
-	_, err = DecryptWithSecrets(buf, true, nil, nil)
-	assert.ErrorContains(t, err, "sharedSecret required for Data")
-}
-
-// A crafted InitCryptoSnd whose padding header claims a filler longer than the
-// payload must be rejected, not panic. InitCryptoSnd is sealed to the
-// receiver's *public* identity key, so the plaintext is attacker-chosen: this
-// was a remote, pre-connection crash reachable with a single datagram.
-func TestCryptoInitCryptoSnd_FillerLenOverflow(t *testing.T) {
-	bobPrvKeyId := generateTestKey(t)
-	alicePrvKeyEp := generateTestKey(t)
-	alicePrvKeyId := generateTestKey(t)
-
-	secret, err := alicePrvKeyEp.ECDH(bobPrvKeyId.PublicKey())
+	// InitCtIdRcv only ever goes to the dialed peer, whatever the caller says
+	encData, err := encryptPacket(initCtIdRcv, 1, randomBytes(ctSize), key, 0, true, payload)
 	assert.NoError(t, err)
-
-	header := make([]byte, minInitCryptoSndSizeHdr)
-	header[0] = (uint8(initCryptoSnd) << 5) | cryptoVersion
-	copy(header[headerSize:], alicePrvKeyEp.PublicKey().Bytes())
-	copy(header[headerSize+pubKeySize:], alicePrvKeyId.PublicKey().Bytes())
-
-	for _, fillerLen := range []uint16{0xFFFF, 1200, 1144} {
-		padded := make([]byte, conservativeMTU-(minInitCryptoSndSizeHdr+footerDataSize))
-		binary.LittleEndian.PutUint16(padded, fillerLen)
-
-		encData, err := chainedEncrypt(0, true, secret, header, padded)
+	for _, isInitiator := range []bool{false, true} {
+		msg, err := DecryptWithSecrets(encData, isInitiator, key)
 		assert.NoError(t, err)
-		assert.GreaterOrEqual(t, len(encData), conservativeMTU)
-
-		_, _, _, err = decryptInitCryptoSnd(encData, bobPrvKeyId)
-		if int(fillerLen)+msgInitFillLenSize > len(padded) {
-			assert.ErrorContains(t, err, "invalid filler length", "fillerLen=%d", fillerLen)
-		} else {
-			assert.NoError(t, err, "fillerLen=%d is in range and must be accepted", fillerLen)
-		}
+		assert.Equal(t, payload, msg)
 	}
-}
 
-// The same packet through the real Listen() entry point.
-func TestCryptoInitCryptoSnd_FillerLenOverflowViaListen(t *testing.T) {
-	pair := NewConnPair("127.0.0.1:9000", "127.0.0.1:9001")
-	l, err := Listen(WithNetworkConn(pair.Conn1), WithSeed([32]byte{9}))
+	// Data, sent by the dialing peer, read by the dialed one
+	encData, err = encryptPacket(data, 1, nil, key, 7, true, payload)
 	assert.NoError(t, err)
-
-	alicePrvKeyEp := generateTestKey(t)
-	alicePrvKeyId := generateTestKey(t)
-	secret, err := alicePrvKeyEp.ECDH(l.prvKeyId.PublicKey()) // public key only
+	msg, err := DecryptWithSecrets(encData, false, key)
 	assert.NoError(t, err)
+	assert.Equal(t, payload, msg)
 
-	header := make([]byte, minInitCryptoSndSizeHdr)
-	header[0] = (uint8(initCryptoSnd) << 5) | cryptoVersion
-	copy(header[headerSize:], alicePrvKeyEp.PublicKey().Bytes())
-	copy(header[headerSize+pubKeySize:], alicePrvKeyId.PublicKey().Bytes())
+	_, err = DecryptWithSecrets(encData, true, key)
+	assert.Error(t, err, "wrong direction")
+	_, err = DecryptWithSecrets(encData, false, randomBytes(32))
+	assert.Error(t, err, "wrong key")
+	_, err = DecryptWithSecrets(encData, false, nil)
+	assert.Error(t, err, "no key")
 
-	padded := make([]byte, conservativeMTU-(minInitCryptoSndSizeHdr+footerDataSize))
-	binary.LittleEndian.PutUint16(padded, 0xFFFF)
-	encData, err := chainedEncrypt(0, true, secret, header, padded)
-	assert.NoError(t, err)
-
-	pair.Conn1.readQueue = append(pair.Conn1.readQueue, packetData{
-		data: encData, remoteAddr: "127.0.0.1:9001", arrivalTime: 0,
-	})
-
-	_, err = l.Listen(1000, 0)
-	assert.ErrorContains(t, err, "invalid filler length")
+	encData[0] = uint8(data)<<5 | (cryptoVersion + 1)
+	_, err = DecryptWithSecrets(encData, false, key)
+	assert.Error(t, err, "another version")
 }
 
 // chainedDecrypt takes its XChaCha20 nonce from the first 24 bytes of the
@@ -788,31 +514,15 @@ func TestCryptoInitCryptoSnd_FillerLenOverflowViaListen(t *testing.T) {
 // per-type guards used to promise. Exactly-sized buffers (no spare capacity to
 // mask the reslice) across the boundary must error, never panic.
 func TestCryptoDecrypt_ShortEncryptedPayload(t *testing.T) {
-	prv := generateTestKey(t)
-	pub := prv.PublicKey().Bytes()
 	minEnc := snSize + 24
 
-	for _, msgType := range []cryptoMsgType{initRcv, initCryptoRcv, data} {
+	for _, msgType := range []cryptoMsgType{initCtIdRcv, data} {
 		for _, encLen := range []int{0, 1, footerDataSize, minEnc - 1, minEnc} {
 			size := aadLen(msgType) + encLen
 			buf := make([]byte, size, size) // exact capacity: no reslice slack
 			buf[0] = (uint8(msgType) << 5) | cryptoVersion
-			if size >= headerSize+connIdSize+2*pubKeySize {
-				copy(buf[headerSize+connIdSize:], pub)
-				copy(buf[headerSize+connIdSize+pubKeySize:], pub)
-			} else if size >= headerSize+connIdSize+pubKeySize {
-				copy(buf[headerSize+connIdSize:], pub)
-			}
 
-			var err error
-			switch msgType {
-			case initRcv:
-				_, _, _, _, err = decryptInitRcv(buf, prv)
-			case initCryptoRcv:
-				_, _, _, err = decryptInitCryptoRcv(buf, prv)
-			case data:
-				_, _, err = decryptData(buf, false, [][]byte{make([]byte, 32)})
-			}
+			_, _, err := decryptPacket(msgType, buf, false, make([]byte, 32))
 			assert.Error(t, err, "msgType=%d encLen=%d must be rejected", msgType, encLen)
 		}
 	}
@@ -821,17 +531,12 @@ func TestCryptoDecrypt_ShortEncryptedPayload(t *testing.T) {
 // DecryptWithSecrets is handed caller-allocated (exactly sized) buffers, so it
 // has no spare capacity to hide a short read behind.
 func TestCryptoDecryptWithSecrets_ShortPacket(t *testing.T) {
-	prv := generateTestKey(t)
-	pub := prv.PublicKey().Bytes()
-
 	for _, encLen := range []int{footerDataSize, snSize + 23} {
-		size := aadLen(initRcv) + encLen
+		size := aadLen(initCtIdRcv) + encLen
 		buf := make([]byte, size, size)
-		buf[0] = (uint8(initRcv) << 5) | cryptoVersion
-		copy(buf[headerSize+connIdSize:], pub)
-		copy(buf[headerSize+connIdSize+pubKeySize:], pub)
+		buf[0] = (uint8(initCtIdRcv) << 5) | cryptoVersion
 
-		_, err := DecryptWithSecrets(buf, false, make([]byte, 32), nil)
+		_, err := DecryptWithSecrets(buf, false, make([]byte, 32))
 		assert.Error(t, err, "encLen=%d must be rejected", encLen)
 	}
 }

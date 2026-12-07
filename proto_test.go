@@ -1,8 +1,6 @@
 package qotp
 
 import (
-	"bytes"
-	"encoding/binary"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -35,8 +33,6 @@ func assertPayloadEqual(t *testing.T, expected, actual *payloadHeader) {
 	assert.Equal(t, expected.isClose, actual.isClose)
 	assert.Equal(t, expected.maxPayload, actual.maxPayload)
 	assert.Equal(t, expected.unreliable, actual.unreliable)
-	assert.Equal(t, expected.keyUpdatePub, actual.keyUpdatePub)
-	assert.Equal(t, expected.keyUpdatePubAck, actual.keyUpdatePubAck)
 
 	if expected.ack == nil {
 		assert.Nil(t, actual.ack)
@@ -51,13 +47,6 @@ func assertPayloadEqual(t *testing.T, expected, actual *payloadHeader) {
 	{
 		expectedDecoded := decodeRcvWindow(encodeRcvWindow(expected.rcvWnd))
 		assert.Equal(t, expectedDecoded, actual.rcvWnd)
-	}
-
-	if len(expected.keyUpdatePub) > 0 {
-		assert.Equal(t, expected.keyUpdatePub, actual.keyUpdatePub)
-	}
-	if len(expected.keyUpdatePubAck) > 0 {
-		assert.Equal(t, expected.keyUpdatePubAck, actual.keyUpdatePubAck)
 	}
 }
 
@@ -105,8 +94,7 @@ func TestProto_DataNoAck_ZeroStreamID(t *testing.T) {
 
 func TestProto_DataNoAck_MaxStreamID(t *testing.T) {
 	original := &payloadHeader{
-		// 0x7FFFFFFF: the high bit is the stream-reliability marker
-		streamId:     maxStreamID,
+		streamId:     0xFFFFFFFF, // every stream ID is an identifier
 		streamOffset: 100,
 	}
 	originalData := []byte("data")
@@ -217,6 +205,18 @@ func TestProto_CloseWithAck_NoData(t *testing.T) {
 
 	assertPayloadEqual(t, original, decoded)
 	assert.Empty(t, decodedData)
+
+	// A close has to be acknowledged, and only a packet with a stream header
+	// is: so a close always has one, even next to an ACK and with nothing
+	// given as data. Its length is then zero.
+	enc := encodeProto(original, nil)
+	assert.Equal(t, uint8(kindClose|flagAck), enc[0])
+	decoded, decodedData, err := decodeProto(enc)
+	assert.NoError(t, err)
+	assert.True(t, decoded.isClose)
+	assert.Equal(t, uint64(100), decoded.streamOffset)
+	assert.NotNil(t, decodedData, "a stream header of length zero, not an ACK-only packet")
+	assert.Empty(t, decodedData)
 }
 
 // =============================================================================
@@ -250,191 +250,6 @@ func TestProto_CloseNoAck_WithData(t *testing.T) {
 }
 
 // =============================================================================
-// TYPE: MAX PAYLOAD (unconditional field)
-// =============================================================================
-
-func TestProto_MaxPayload_Basic(t *testing.T) {
-	original := &payloadHeader{
-		maxPayload:   1400,
-		streamId:     1,
-		streamOffset: 0,
-	}
-
-	decoded, decodedData := roundTrip(t, original, []byte{})
-
-	assertPayloadEqual(t, original, decoded)
-	assert.Equal(t, uint16(1400), decoded.maxPayload)
-	assert.Empty(t, decodedData)
-}
-
-func TestProto_MaxPayload_WithData(t *testing.T) {
-	original := &payloadHeader{
-		maxPayload:   8952,
-		streamId:     1,
-		streamOffset: 100,
-	}
-	data := []byte("some data")
-
-	decoded, decodedData := roundTrip(t, original, data)
-
-	assertPayloadEqual(t, original, decoded)
-	assert.Equal(t, data, decodedData)
-}
-
-func TestProto_MaxPayload_48Bit(t *testing.T) {
-	original := &payloadHeader{
-		maxPayload:   1232,
-		streamId:     1,
-		streamOffset: 0x1000000,
-	}
-	data := make([]byte, 100)
-
-	decoded, decodedData := roundTrip(t, original, data)
-
-	assertPayloadEqual(t, original, decoded)
-	assert.Equal(t, data, decodedData)
-}
-
-func TestProto_MaxPayload_WithAck(t *testing.T) {
-	original := &payloadHeader{
-		maxPayload:   1452,
-		streamId:     1,
-		streamOffset: 0,
-		ack:          &ack{streamId: 2, offset: 100, len: 50},
-	}
-
-	decoded, _ := roundTrip(t, original, []byte{})
-
-	assert.Equal(t, uint16(1452), decoded.maxPayload)
-	assert.NotNil(t, decoded.ack)
-}
-
-// =============================================================================
-// KEY UPDATE TESTS
-// =============================================================================
-
-func TestProto_KeyUpdate_Basic(t *testing.T) {
-	pubKey := make([]byte, pubKeySize)
-	for i := range pubKey {
-		pubKey[i] = byte(i)
-	}
-
-	original := &payloadHeader{
-		keyUpdatePub: pubKey,
-		streamId:     1,
-		streamOffset: 100,
-	}
-
-	decoded, _ := roundTrip(t, original, []byte{})
-
-	assert.Len(t, decoded.keyUpdatePub, pubKeySize)
-	assert.Equal(t, pubKey, decoded.keyUpdatePub)
-	assertPayloadEqual(t, original, decoded)
-}
-
-func TestProto_KeyUpdate_WithData(t *testing.T) {
-	pubKey := make([]byte, pubKeySize)
-	for i := range pubKey {
-		pubKey[i] = byte(i)
-	}
-
-	original := &payloadHeader{
-		keyUpdatePub: pubKey,
-		streamId:     1,
-		streamOffset: 100,
-	}
-	originalData := []byte("data with key update")
-
-	decoded, decodedData := roundTrip(t, original, originalData)
-
-	assert.Len(t, decoded.keyUpdatePub, pubKeySize)
-	assert.Equal(t, pubKey, decoded.keyUpdatePub)
-	assert.Equal(t, originalData, decodedData)
-}
-
-func TestProto_KeyUpdate_WithAck(t *testing.T) {
-	pubKey := make([]byte, pubKeySize)
-	for i := range pubKey {
-		pubKey[i] = byte(i)
-	}
-
-	original := &payloadHeader{
-		keyUpdatePub: pubKey,
-		streamId:     1,
-		streamOffset: 100,
-		ack:          &ack{streamId: 2, offset: 50, len: 10},
-	}
-
-	decoded, _ := roundTrip(t, original, []byte{})
-
-	assert.Len(t, decoded.keyUpdatePub, pubKeySize)
-	assert.NotNil(t, decoded.ack)
-	assertPayloadEqual(t, original, decoded)
-}
-
-func TestProto_KeyUpdateAck_Basic(t *testing.T) {
-	pubKey := make([]byte, pubKeySize)
-	for i := range pubKey {
-		pubKey[i] = byte(i + 100)
-	}
-
-	original := &payloadHeader{
-		keyUpdatePubAck: pubKey,
-		streamId:        1,
-		streamOffset:    100,
-	}
-
-	decoded, _ := roundTrip(t, original, []byte{})
-
-	assert.Len(t, decoded.keyUpdatePubAck, pubKeySize)
-	assert.Equal(t, pubKey, decoded.keyUpdatePubAck)
-	assertPayloadEqual(t, original, decoded)
-}
-
-func TestProto_KeyUpdateAck_WithData(t *testing.T) {
-	pubKey := make([]byte, pubKeySize)
-	for i := range pubKey {
-		pubKey[i] = byte(i + 100)
-	}
-
-	original := &payloadHeader{
-		keyUpdatePubAck: pubKey,
-		streamId:        1,
-		streamOffset:    100,
-	}
-	originalData := []byte("data with key update ack")
-
-	decoded, decodedData := roundTrip(t, original, originalData)
-
-	assert.Len(t, decoded.keyUpdatePubAck, pubKeySize)
-	assert.Equal(t, pubKey, decoded.keyUpdatePubAck)
-	assert.Equal(t, originalData, decodedData)
-}
-
-func TestProto_KeyUpdateAndAck_Both(t *testing.T) {
-	pubKey := make([]byte, pubKeySize)
-	pubKeyAck := make([]byte, pubKeySize)
-	for i := range pubKey {
-		pubKey[i] = byte(i)
-		pubKeyAck[i] = byte(i + 100)
-	}
-
-	original := &payloadHeader{
-		keyUpdatePub:    pubKey,
-		keyUpdatePubAck: pubKeyAck,
-		streamId:        1,
-		streamOffset:    100,
-	}
-
-	decoded, _ := roundTrip(t, original, []byte{})
-
-	assert.Len(t, decoded.keyUpdatePub, pubKeySize)
-	assert.Len(t, decoded.keyUpdatePubAck, pubKeySize)
-	assert.Equal(t, pubKey, decoded.keyUpdatePub)
-	assert.Equal(t, pubKeyAck, decoded.keyUpdatePubAck)
-}
-
-// =============================================================================
 // NEEDS RETX FLAG TESTS
 // =============================================================================
 
@@ -452,32 +267,6 @@ func TestProto_Unreliable_BestEffort(t *testing.T) {
 
 	assert.True(t, decoded.unreliable)
 	assert.Equal(t, uint32(1), decoded.streamId, "the marker bit must not leak into the id")
-}
-
-// The marker lives in the high bit of the wire streamId, so it costs no flag
-// bit and rides every packet of the stream.
-func TestProto_Unreliable_LivesInStreamIdHighBit(t *testing.T) {
-	enc := encodeProto(&payloadHeader{streamId: 1, streamOffset: 0, unreliable: true}, []byte("d"))
-	dec, _, err := decodeProto(enc)
-	assert.NoError(t, err)
-	assert.True(t, dec.unreliable)
-
-	// Locate the streamId: flags(1) + maxPayload(2) + rcvWnd(1), no ack
-	assert.Equal(t, streamUnreliableBit|1, binary.LittleEndian.Uint32(enc[4:]))
-
-	// The reliable case leaves the id untouched
-	enc2 := encodeProto(&payloadHeader{streamId: 1, streamOffset: 0}, []byte("d"))
-	assert.Equal(t, uint32(1), binary.LittleEndian.Uint32(enc2[4:]))
-}
-
-// The whole id range below the marker bit round-trips unharmed.
-func TestProto_Unreliable_MaxStreamID(t *testing.T) {
-	for _, unreliable := range []bool{false, true} {
-		original := &payloadHeader{streamId: maxStreamID, streamOffset: 7, unreliable: unreliable}
-		decoded, _ := roundTrip(t, original, []byte("d"))
-		assert.Equal(t, maxStreamID, decoded.streamId)
-		assert.Equal(t, unreliable, decoded.unreliable)
-	}
 }
 
 func TestProto_Unreliable_AckOnly(t *testing.T) {
@@ -573,15 +362,7 @@ func TestProto_Decode_EmptyBuffer(t *testing.T) {
 
 func TestProto_Decode_TooSmall_ForAck(t *testing.T) {
 	data := make([]byte, 5)
-	data[0] = flagHasAck // Has ACK but not enough bytes
-
-	_, _, err := decodeProto(data)
-	assert.Error(t, err)
-}
-
-func TestProto_Decode_TooSmall_ForKeyUpdate(t *testing.T) {
-	data := make([]byte, 10)
-	data[0] = flagKeyUpdate // Has key update but not enough bytes
+	data[0] = kindAck // an ACK packet, but not enough bytes
 
 	_, _, err := decodeProto(data)
 	assert.Error(t, err)
@@ -649,63 +430,6 @@ func TestProto_RcvWindow_RoundTrip(t *testing.T) {
 // OVERHEAD CALCULATION TESTS
 // =============================================================================
 
-func TestProto_Overhead_NoAck24Bit(t *testing.T) {
-	// flags + maxPayload + rcvWnd + stream header: 1 + 2 + 1 + 4 + 3 = 11
-	var flags uint8 = flagHasStream
-	assert.Equal(t, 11, calcProtoOverhead(flags))
-}
-
-func TestProto_Overhead_NoAck48Bit(t *testing.T) {
-	// Stream header, extended: 1 + 2 + 1 + 4 + 6 = 14
-	var flags uint8 = flagHasStream | flagExtend
-	assert.Equal(t, 14, calcProtoOverhead(flags))
-}
-
-func TestProto_Overhead_WithAck24Bit(t *testing.T) {
-	// ACK only (no stream header): 1 + 2 + 1 + (4 + 3 + 2) = 13
-	var flags uint8 = flagHasAck
-	assert.Equal(t, 13, calcProtoOverhead(flags))
-}
-
-func TestProto_Overhead_WithAck48Bit(t *testing.T) {
-	// ACK only, extended: 1 + 2 + 1 + (4 + 6 + 2) = 16
-	var flags uint8 = flagHasAck | flagExtend
-	assert.Equal(t, 16, calcProtoOverhead(flags))
-}
-
-func TestProto_Overhead_KeyUpdate(t *testing.T) {
-	var flags uint8 = flagKeyUpdate | flagHasStream
-	// 1 (flags) + 2 (maxPayload) + 1 (rcvWnd) + 32 (pubkey) + 4 + 3 = 43
-	assert.Equal(t, 43, calcProtoOverhead(flags))
-}
-
-func TestProto_Overhead_KeyUpdateAck(t *testing.T) {
-	var flags uint8 = flagKeyUpdateAck | flagHasStream
-	// 1 (flags) + 2 (maxPayload) + 1 (rcvWnd) + 32 (pubkey) + 4 + 3 = 43
-	assert.Equal(t, 43, calcProtoOverhead(flags))
-}
-
-func TestProto_Overhead_KeyUpdateAndAck(t *testing.T) {
-	var flags uint8 = flagKeyUpdate | flagKeyUpdateAck | flagHasStream
-	// 1 (flags) + 2 (maxPayload) + 1 (rcvWnd) + 32 + 32 + 4 + 3 = 75
-	assert.Equal(t, 75, calcProtoOverhead(flags))
-}
-
-func TestProto_Overhead_Close(t *testing.T) {
-	var flags uint8 = flagClose | flagHasStream
-	// 1 (flags) + 2 (maxPayload) + 1 (rcvWnd) + 4 + 3 (offset 24-bit) = 11
-	assert.Equal(t, 11, calcProtoOverhead(flags))
-}
-
-// maxPayload and rcvWnd are both in the fixed prefix, so every packet pays for
-// them and neither needs "have I announced this yet" state.
-func TestProto_Overhead_FixedPrefixIsUnconditional(t *testing.T) {
-	// 1 (flags) + 2 (maxPayload) + 1 (rcvWnd) + 4 + 3 (offset 24-bit) = 11
-	assert.Equal(t, 11, calcProtoOverhead(flagHasStream))
-	// charged to an ACK-only packet too: 1 + 2 + 1 + (4 + 3 + 2) = 13
-	assert.Equal(t, 13, calcProtoOverhead(flagHasAck))
-}
-
 // =============================================================================
 // LARGE DATA TESTS
 // =============================================================================
@@ -749,108 +473,102 @@ func TestProto_LargeData_WithAck(t *testing.T) {
 // FLAG ENCODING TESTS
 // =============================================================================
 
-func TestProto_Flags_DataNoAck24(t *testing.T) {
-	p := &payloadHeader{streamId: 1, streamOffset: 100}
-	encoded := encodeProto(p, []byte("data"))
+// What can go together is in the flags themselves. The kind says what the
+// packet is: an ACK, or one of three with a stream header, which is what
+// gets a packet acknowledged. So a close and maxPayload cannot be written
+// without a stream header, and not with each other. An ACK block and the
+// best-effort marker can go with any stream header.
+func TestProto_Flags_WhatGoesTogether(t *testing.T) {
+	a := &ack{streamId: 7, offset: 100, len: 50}
+	for _, tc := range []struct {
+		name           string
+		header         payloadHeader
+		userData       []byte
+		wantFlags      uint8
+		wantMaxPayload uint16
+	}{
+		{"ACK only", payloadHeader{ack: a}, nil, kindAck, 0},
+		{"data", payloadHeader{streamId: 1}, []byte("d"), kindData, 0},
+		{"data with an ACK", payloadHeader{streamId: 1, ack: a}, []byte("d"), kindData | flagAck, 0},
+		{"probe", payloadHeader{streamId: 1}, []byte{}, kindData, 0},
+		{"close", payloadHeader{streamId: 1, isClose: true}, nil, kindClose, 0},
+		{"close with data and an ACK", payloadHeader{streamId: 1, isClose: true, ack: a}, []byte("d"), kindClose | flagAck, 0},
+		{"best-effort data", payloadHeader{streamId: 0xFFFFFFFF, unreliable: true}, []byte("d"), kindData | flagUnreliable, 0},
+		{"best-effort close", payloadHeader{streamId: 1, unreliable: true, isClose: true}, nil, kindClose | flagUnreliable, 0},
+		{"data with maxPayload", payloadHeader{streamId: 1, maxPayload: 1400}, []byte("d"), kindMaxPayload, 1400},
+		{"best-effort data with maxPayload", payloadHeader{streamId: 1, unreliable: true, maxPayload: 1400}, []byte("d"), kindMaxPayload | flagUnreliable, 1400},
+		{"probe with maxPayload and an ACK", payloadHeader{streamId: 1, maxPayload: 1400, ack: a}, []byte{}, kindMaxPayload | flagAck, 1400},
+		{"48-bit offsets", payloadHeader{streamId: 1, streamOffset: 1 << 24}, []byte("d"), kindData | flagExtend, 0},
+		{"48-bit offset in an ACK", payloadHeader{ack: &ack{streamId: 7, offset: 1 << 24, len: 50}}, nil, kindAck | flagExtend, 0},
 
-	flags := encoded[0]
-	assert.True(t, flags&flagHasAck == 0)
-	assert.True(t, flags&flagExtend == 0)
-	assert.True(t, flags&(flagClose|flagKeyUpdate|flagKeyUpdateAck) == 0)
+		// What does not go together, the encoder leaves out
+		{"a close does not carry maxPayload", payloadHeader{streamId: 1, isClose: true, maxPayload: 1400}, nil, kindClose, 0},
+		{"an ACK packet does not carry maxPayload", payloadHeader{ack: a, maxPayload: 1400}, nil, kindAck, 0},
+		{"an ACK packet has no best-effort marker", payloadHeader{ack: a, unreliable: true}, nil, kindAck, 0},
+	} {
+		enc := encodeProto(&tc.header, tc.userData)
+		assert.Equal(t, tc.wantFlags, enc[0], tc.name)
+
+		decoded, userData, err := decodeProto(enc)
+		assert.NoError(t, err, tc.name)
+		hasStream := enc[0]&kindMask != kindAck
+		assert.Equal(t, hasStream, userData != nil, tc.name)
+		assert.Equal(t, tc.header.isClose, decoded.isClose, tc.name)
+		assert.Equal(t, tc.header.unreliable && hasStream, decoded.unreliable, tc.name)
+		assert.Equal(t, tc.wantMaxPayload, decoded.maxPayload, tc.name)
+		assert.Equal(t, tc.header.ack, decoded.ack, tc.name)
+		if hasStream {
+			assert.Equal(t, tc.header.streamId, decoded.streamId, tc.name)
+			assert.Equal(t, tc.header.streamOffset, decoded.streamOffset, tc.name)
+			assert.Equal(t, len(tc.userData), len(userData), tc.name)
+		}
+	}
 }
 
-func TestProto_Flags_DataWithAck24(t *testing.T) {
-	p := &payloadHeader{streamId: 1, streamOffset: 100, ack: &ack{offset: 50}}
-	encoded := encodeProto(p, []byte("data"))
-
-	flags := encoded[0]
-	assert.True(t, flags&flagHasAck != 0)
-	assert.True(t, flags&flagExtend == 0)
-}
-
-func TestProto_Flags_DataNoAck48(t *testing.T) {
-	p := &payloadHeader{streamId: 1, streamOffset: 0x1000000}
-	encoded := encodeProto(p, []byte("data"))
-
-	flags := encoded[0]
-	assert.True(t, flags&flagHasAck == 0)
-	assert.True(t, flags&flagExtend != 0)
-}
-
-func TestProto_Flags_DataWithAck48(t *testing.T) {
-	p := &payloadHeader{streamId: 1, streamOffset: 0x1000000, ack: &ack{offset: 50}}
-	encoded := encodeProto(p, []byte("data"))
-
-	flags := encoded[0]
-	assert.True(t, flags&flagHasAck != 0)
-	assert.True(t, flags&flagExtend != 0)
-}
-
-func TestProto_Flags_CloseNoAck24(t *testing.T) {
-	p := &payloadHeader{isClose: true, streamId: 1, streamOffset: 100}
-	encoded := encodeProto(p, []byte{})
-
-	flags := encoded[0]
-	assert.True(t, flags&flagClose != 0)
-	assert.True(t, flags&flagHasAck == 0)
-	assert.True(t, flags&flagExtend == 0)
-}
-
-func TestProto_Flags_CloseWithAck24(t *testing.T) {
-	p := &payloadHeader{isClose: true, streamId: 1, streamOffset: 100, ack: &ack{offset: 50}}
-	encoded := encodeProto(p, []byte{})
-
-	flags := encoded[0]
-	assert.True(t, flags&flagClose != 0)
-	assert.True(t, flags&flagHasAck != 0)
-}
-
-func TestProto_MaxPayload_NoFlagNeeded24(t *testing.T) {
-	p := &payloadHeader{maxPayload: 1400, streamId: 1, streamOffset: 100}
-	encoded := encodeProto(p, []byte{})
-
-	assert.True(t, encoded[0]&flagExtend == 0)
-	// maxPayload sits in the fixed prefix, immediately after the flags byte
-	assert.Equal(t, uint16(1400), binary.LittleEndian.Uint16(encoded[1:]))
-	decoded, _, err := decodeProto(encoded)
+// There is no flags byte the decoder refuses. The only values the encoder
+// never writes are an ACK packet with the ACK or the best-effort flag set:
+// both mean nothing there, and the packet is the ACK packet it is anyway.
+func TestProto_Flags_NothingToRefuse(t *testing.T) {
+	ackOnly := encodeProto(&payloadHeader{ack: &ack{streamId: 7, offset: 100, len: 50}}, nil)
+	want, _, err := decodeProto(ackOnly)
 	assert.NoError(t, err)
-	assert.Equal(t, uint16(1400), decoded.maxPayload)
+
+	for _, extra := range []uint8{flagAck, flagUnreliable, flagAck | flagUnreliable} {
+		enc := append([]byte{}, ackOnly...)
+		enc[0] |= extra
+		got, userData, err := decodeProto(enc)
+		assert.NoError(t, err)
+		assert.Nil(t, userData)
+		assert.Equal(t, want, got)
+	}
+
+	// What is refused is a packet that ends before what its kind promises
+	_, _, err = decodeProto([]byte{kindMaxPayload, 0, 0x78})
+	assert.ErrorContains(t, err, "maxPayload")
+	_, _, err = decodeProto([]byte{kindAck, 0, 1, 2, 3})
+	assert.ErrorContains(t, err, "ack")
+	_, _, err = decodeProto([]byte{kindData, 0, 1, 2, 3})
+	assert.ErrorContains(t, err, "stream header")
 }
 
-func TestProto_MaxPayload_NoFlagNeeded48(t *testing.T) {
-	p := &payloadHeader{maxPayload: 1400, streamId: 1, streamOffset: 0x1000000}
-	encoded := encodeProto(p, []byte{})
-
-	assert.True(t, encoded[0]&flagExtend != 0)
-	assert.Equal(t, uint16(1400), binary.LittleEndian.Uint16(encoded[1:]))
-	decoded, _, err := decodeProto(encoded)
-	assert.NoError(t, err)
-	assert.Equal(t, uint16(1400), decoded.maxPayload)
-}
-
-func TestProto_Flags_KeyUpdate(t *testing.T) {
-	p := &payloadHeader{keyUpdatePub: make([]byte, pubKeySize), streamId: 1, streamOffset: 100}
-	encoded := encodeProto(p, []byte{})
-
-	flags := encoded[0]
-	assert.True(t, flags&flagKeyUpdate != 0)
-}
-
-func TestProto_Flags_KeyUpdateAck(t *testing.T) {
-	p := &payloadHeader{keyUpdatePubAck: make([]byte, pubKeySize), streamId: 1, streamOffset: 100}
-	encoded := encodeProto(p, []byte{})
-
-	flags := encoded[0]
-	assert.True(t, flags&flagKeyUpdateAck != 0)
-}
-
-func TestProto_Flags_AckTriggersExtend(t *testing.T) {
-	// Data offset is 24-bit, but ACK offset is 48-bit
-	p := &payloadHeader{streamId: 1, streamOffset: 100, ack: &ack{offset: 0x1000000}}
-	encoded := encodeProto(p, []byte("data"))
-
-	flags := encoded[0]
-	assert.True(t, flags&flagExtend != 0)
+// The receive window is on every packet; maxPayload, an ACK and a stream
+// header are paid for only by the packets that carry them
+func TestProto_Overhead(t *testing.T) {
+	for _, tc := range []struct {
+		hasAck, hasStream, isExtend, hasMaxPayload bool
+		want                                       int
+	}{
+		{false, true, false, false, 2 + 4 + 3},
+		{false, true, true, false, 2 + 4 + 6},
+		{true, false, false, false, 2 + 4 + 3 + 2},
+		{true, false, true, false, 2 + 4 + 6 + 2},
+		{true, true, false, false, 2 + 4 + 3 + 2 + 4 + 3},
+		{false, true, false, true, 2 + 2 + 4 + 3},
+		{true, true, true, true, 2 + 2 + 4 + 6 + 2 + 4 + 6},
+	} {
+		assert.Equal(t, tc.want, calcProtoOverhead(tc.hasAck, tc.hasStream, tc.isExtend, tc.hasMaxPayload), "%+v", tc)
+	}
+	assert.Equal(t, minProtoSize, calcProtoOverhead(false, true, false, false), "the smallest payload")
 }
 
 // =============================================================================
@@ -899,38 +617,16 @@ func TestProto_StreamHeader_AckWithDataHasStreamHeader(t *testing.T) {
 	assert.Equal(t, []byte("test"), userData)
 }
 
-// Bits 6-7 are reserved: the encoder must never set them, whatever the header.
+// Bits 5-7 are reserved: the encoder must never set them, whatever the header.
 func TestProto_ReservedFlagBitsNeverSet(t *testing.T) {
-	pub := make([]byte, pubKeySize)
 	for _, p := range []*payloadHeader{
 		{streamId: 1, streamOffset: 100, maxPayload: 1400},
 		{streamId: 1, streamOffset: 0x1000000, unreliable: true},
 		{streamId: 1, isClose: true},
-		{streamId: 1, keyUpdatePub: pub},
-		{streamId: 1, keyUpdatePubAck: pub},
-		{streamId: 1, isClose: true, keyUpdatePub: pub, keyUpdatePubAck: pub},
+		{streamId: 1, isClose: true, ack: &ack{streamId: 2, offset: 0x1000000, len: 50}},
 		{ack: &ack{streamId: 2, offset: 100, len: 50}},
 	} {
 		encoded := encodeProto(p, []byte("d"))
-		assert.Zero(t, encoded[0]&0xC0, "flags=%08b", encoded[0])
-	}
-}
-
-// The flag on the wire means "32 bytes follow", so the key's length is what
-// decides it. A key of any other length cannot set the flag -- previously a
-// separate bool could, and copy() would have padded the difference with zeros.
-func TestProto_KeyUpdate_PresenceIsTheKeyItself(t *testing.T) {
-	full := bytes.Repeat([]byte{0x5A}, pubKeySize)
-
-	dec, _, err := decodeProto(encodeProto(&payloadHeader{streamId: 1, keyUpdatePub: full}, nil))
-	assert.NoError(t, err)
-	assert.Equal(t, full, dec.keyUpdatePub, "a full-length key round-trips")
-
-	for _, bad := range [][]byte{nil, {}, bytes.Repeat([]byte{1}, pubKeySize-1), bytes.Repeat([]byte{1}, pubKeySize+1)} {
-		enc := encodeProto(&payloadHeader{streamId: 1, keyUpdatePub: bad}, nil)
-		assert.Zero(t, enc[0]&flagKeyUpdate, "a %d-byte key must not set the flag", len(bad))
-		dec, _, err := decodeProto(enc)
-		assert.NoError(t, err)
-		assert.Empty(t, dec.keyUpdatePub)
+		assert.Zero(t, encoded[0]&0xE0, "flags=%08b", encoded[0])
 	}
 }

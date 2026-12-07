@@ -1,8 +1,8 @@
 package qotp
 
 import (
-	"crypto/ecdh"
-	"crypto/rand"
+	"crypto/mlkem"
+	"crypto/sha3"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -13,161 +13,214 @@ import (
 
 type cryptoMsgType int8
 
+// The handshake messages are named for what they carry: a public key (Key),
+// the ciphertext made from one (Ct), or a request for a key (Req), and for
+// the key pair it belongs to: the dialing peer's ephemeral key (Ep), its
+// identity key (IdSnd), or the dialed peer's identity key (IdRcv). An
+// identity key travels with the hash of its owner's signing key (see idOf).
 const (
-	initSnd       cryptoMsgType = iota // unencrypted handshake initiation
-	initRcv                            // handshake response
-	initCryptoSnd                      // 0-RTT initiation, no forward secrecy
-	initCryptoRcv                      // 0-RTT response
+	initKeyEp    cryptoMsgType = iota // Snd -> Rcv, [pubKeyEp], padded
+	initKeyIdSnd                      // Snd -> Rcv, [connId, pubKeyIdSnd, hashSigSnd], padded
+	initReqIdRcv                      // Snd -> Rcv, [connId], padded
+	initCtEp                          // Rcv -> Snd, [connId, ctEp]
+	initCtIdSnd                       // Rcv -> Snd, [connId, ctIdSnd]
+	initKeyIdRcv                      // Rcv -> Snd, [connId, pubKeyIdRcv, hashSigRcv]
+	initCtIdRcv                       // Snd -> Rcv, [connId, ctIdRcv], then sealed like data
 	data
 )
 
 const (
-	cryptoVersion = 0
+	cryptoVersion = 1
 	macSize       = 16 // Poly1305 tag size
 	snSize        = 6  // 48-bit sequence number
 
-	pubKeySize         = 32 // X25519 public key
-	headerSize         = 1  // Message type + version
-	connIdSize         = 8
-	msgInitFillLenSize = 2 // Padding length field for InitCryptoSnd
+	pubKeySize = mlkem.EncapsulationKeySize768 // 1184 bytes
+	ctSize     = mlkem.CiphertextSize768       // 1088 bytes
+	hashSize   = 32                            // SHA3-256: every key, and a peer's ID
+	// What a peer shows of itself: its identity key, followed by the hash
+	// of its signing key
+	identitySize = pubKeySize + hashSize // 1216 bytes
+	headerSize   = 1                     // Message type + version
+	connIdSize   = 8
 
 	// Plaintext header sizes
-	minInitRcvSizeHdr       = headerSize + connIdSize + (2 * pubKeySize) // 73 bytes
-	minInitCryptoSndSizeHdr = headerSize + (2 * pubKeySize)              // 65 bytes
-	minInitCryptoRcvSizeHdr = headerSize + connIdSize + pubKeySize       // 41 bytes
-	minDataSizeHdr          = headerSize + connIdSize                    // 9 bytes
+	minDataSizeHdr = headerSize + connIdSize // 9 bytes
+	initCtSizeHdr  = minDataSizeHdr + ctSize // 1097 bytes, InitCtIdRcv
 
 	footerDataSize = snSize + macSize // 22 bytes
 
 	minPacketSize = minDataSizeHdr + footerDataSize + minProtoSize // 42 bytes
+
+	// A sender ratchets its key when its sequence number reaches this
+	snRatchet = 1 << 47
 )
 
 // =============================================================================
-// Encryption
+// Keys
+//
+// Three ML-KEM-768 key pairs make a session, each the same way: the public
+// key travels one way, a ciphertext made from it travels back, and both
+// sides hold the secret inside. The ephemeral pair gives forward secrecy;
+// each identity pair proves its owner, as only the owner can open the
+// ciphertext.
 // =============================================================================
 
-// encryptInitSnd builds the unencrypted InitSnd, padded to conservativeMTU
-// against amplification. The connId is the first 8 bytes of pubKeyEpSnd.
-func encryptInitSnd(pubKeyIdSnd, pubKeyEpSnd *ecdh.PublicKey, localMaxPayload int) (connId uint64, encData []byte, err error) {
-	if pubKeyIdSnd == nil || pubKeyEpSnd == nil {
-		return 0, nil, errors.New("handshake keys cannot be nil")
+// kdf hashes its parts, all of fixed length, under a label
+func kdf(label string, parts ...[]byte) []byte {
+	h := sha3.New256()
+	h.Write([]byte(label))
+	for _, p := range parts {
+		h.Write(p)
 	}
-	encData = make([]byte, conservativeMTU)
-	encData[0] = (uint8(initSnd) << 5) | cryptoVersion
-	copy(encData[headerSize:], pubKeyEpSnd.Bytes())
-	copy(encData[headerSize+pubKeySize:], pubKeyIdSnd.Bytes())
-	binary.LittleEndian.PutUint16(encData[headerSize+2*pubKeySize:], uint16(localMaxPayload))
-	return binary.LittleEndian.Uint64(encData[headerSize:]), encData, nil
+	return h.Sum(nil)
 }
 
-// encryptInitCryptoSnd seals the 0-RTT initiation to the receiver's identity
-// key, padded to conservativeMTU against amplification
-func encryptInitCryptoSnd(
-	pubKeyIdRcv, pubKeyIdSnd *ecdh.PublicKey,
-	prvKeyEpSnd *ecdh.PrivateKey,
-	snCrypto uint64,
-	packetData []byte,
-) (connId uint64, encData []byte, err error) {
-	if pubKeyIdRcv == nil || pubKeyIdSnd == nil || prvKeyEpSnd == nil {
-		return 0, nil, errors.New("handshake keys cannot be nil")
-	}
+// ratchet is a direction's next key. It is one-way: the new key does not
+// reveal the old one.
+func ratchet(key []byte) []byte {
+	return kdf("qotp1 ratchet", key)
+}
 
-	header := make([]byte, minInitCryptoSndSizeHdr)
-	header[0] = (uint8(initCryptoSnd) << 5) | cryptoVersion
-	copy(header[headerSize:], prvKeyEpSnd.PublicKey().Bytes())
-	copy(header[headerSize+pubKeySize:], pubKeyIdSnd.Bytes())
+// part is what one key pair gives the session key: its secret, hashed over
+// the public key and the ciphertext that carried the secret. A peer makes it
+// the moment it has the three, and needs none of them afterwards.
+func part(secret, pubKey, ct []byte) []byte {
+	return kdf("qotp1 part", secret, pubKey, ct)
+}
 
-	// [fillLen][filler][packetData]
-	fillLen := conservativeMTU - (minInitCryptoSndSizeHdr + footerDataSize + msgInitFillLenSize + len(packetData))
-	if fillLen < 0 {
-		return 0, nil, errors.New("packet data too large for MTU")
-	}
-	padded := make([]byte, len(packetData)+msgInitFillLenSize+fillLen)
-	binary.LittleEndian.PutUint16(padded, uint16(fillLen))
-	copy(padded[msgInitFillLenSize+fillLen:], packetData)
+// sessionKey mixes the three parts, and through them everything the
+// handshake put on the wire: both sides must have seen the same handshake
+// to agree on it
+func sessionKey(partEp, partIdSnd, partIdRcv []byte) []byte {
+	return kdf("qotp1 session", partEp, partIdSnd, partIdRcv)
+}
 
-	secret, err := prvKeyEpSnd.ECDH(pubKeyIdRcv)
+// idOf is the ID of the peer that shows this identity: a hash over its
+// identity key and the hash of its signing key, so that one ID names both.
+// The handshake proves that the peer holds the identity key. The signing key
+// is not used here: a protocol on top signs with it, and whoever has the
+// signing key and the hash of the identity key can check it against the ID
+// (see PubKeyHash).
+func idOf(identity []byte) [hashSize]byte {
+	hashId := sha3.Sum256(identity[:pubKeySize])
+	return [hashSize]byte(kdf("qotp1 id", hashId[:], identity[pubKeySize:]))
+}
+
+// PubKeyHash is the ID of the peer whose identity key has the hash
+// pubKeyIdHash and whose signing key is pubKeySig. With it, anyone who is
+// given the two can tell whether a signature was made by the peer with a
+// certain ID, long after the connection, or without ever having had one.
+func PubKeyHash(pubKeyIdHash [hashSize]byte, pubKeySig []byte) [hashSize]byte {
+	hashSig := sha3.Sum256(pubKeySig)
+	return [hashSize]byte(kdf("qotp1 id", pubKeyIdHash[:], hashSig[:]))
+}
+
+// seal makes the ciphertext for a public key, and the secret inside it
+func seal(pubKey []byte) (ct, secret []byte, err error) {
+	ek, err := mlkem.NewEncapsulationKey768(pubKey)
 	if err != nil {
-		return 0, nil, err
+		return nil, nil, err
 	}
-	encData, err = chainedEncrypt(snCrypto, true, secret, header, padded)
-	return binary.LittleEndian.Uint64(header[headerSize:]), encData, err
+	secret, ct = ek.Encapsulate()
+	return ct, secret, nil
 }
 
-// encryptPacket seals InitRcv and InitCryptoRcv with a fresh ephemeral
-// ECDH, and Data with the established sharedSecret
+// =============================================================================
+// Encoding and encryption
+// =============================================================================
+
+// valueSize is the size of the key or ciphertext a handshake message carries
+func valueSize(msgType cryptoMsgType) int {
+	switch msgType {
+	case initKeyEp:
+		return pubKeySize
+	case initKeyIdSnd, initKeyIdRcv:
+		return identitySize
+	case initCtEp, initCtIdSnd, initCtIdRcv:
+		return ctSize
+	}
+	return 0
+}
+
+// valueOffset is where that value starts. InitKeyEp has no connId field: the
+// connId is the first 8 bytes of the key, at the offset every other message
+// has it.
+func valueOffset(msgType cryptoMsgType) int {
+	if msgType == initKeyEp {
+		return headerSize
+	}
+	return minDataSizeHdr
+}
+
+// isRequest reports whether a message is one of the three that open a
+// handshake. They are padded to conservativeMTU, and each draws one reply.
+func isRequest(msgType cryptoMsgType) bool {
+	return msgType <= initReqIdRcv
+}
+
+// encodeInit builds an unencrypted handshake message
+func encodeInit(msgType cryptoMsgType, connId uint64, value []byte) []byte {
+	size := valueOffset(msgType) + len(value)
+	if isRequest(msgType) {
+		size = conservativeMTU
+	}
+	encData := make([]byte, size)
+	encData[0] = (uint8(msgType) << 5) | cryptoVersion
+	binary.LittleEndian.PutUint64(encData[headerSize:], connId)
+	copy(encData[valueOffset(msgType):], value)
+	return encData
+}
+
+// initValue is the key or ciphertext of a handshake message that has passed
+// the minSize check
+func initValue(msgType cryptoMsgType, encData []byte) []byte {
+	offset := valueOffset(msgType)
+	return encData[offset : offset+valueSize(msgType)]
+}
+
+// encryptPacket seals InitCtIdRcv and Data. The plaintext header is
+// [type][connId], followed in InitCtIdRcv by the ciphertext ct.
 func encryptPacket(
 	msgType cryptoMsgType,
 	connId uint64,
-	prvKeyEpSnd *ecdh.PrivateKey,
-	pubKeyIdSnd *ecdh.PublicKey,
-	pubKeyEpRcv *ecdh.PublicKey,
-	sharedSecret []byte,
+	ct, key []byte,
 	snCrypto uint64,
-	isSender bool,
+	isInitiator bool,
 	packetData []byte,
 ) ([]byte, error) {
-	var header []byte
-	var err error
-
-	switch msgType {
-	case initRcv:
-		if pubKeyIdSnd == nil || pubKeyEpRcv == nil || prvKeyEpSnd == nil {
-			return nil, errors.New("handshake keys cannot be nil")
-		}
-		header = make([]byte, minInitRcvSizeHdr)
-		header[0] = (uint8(initRcv) << 5) | cryptoVersion
-		binary.LittleEndian.PutUint64(header[headerSize:], connId)
-		copy(header[headerSize+connIdSize:], prvKeyEpSnd.PublicKey().Bytes())
-		copy(header[headerSize+connIdSize+pubKeySize:], pubKeyIdSnd.Bytes())
-		sharedSecret, err = prvKeyEpSnd.ECDH(pubKeyEpRcv)
-	case initCryptoRcv:
-		if pubKeyEpRcv == nil || prvKeyEpSnd == nil {
-			return nil, errors.New("handshake keys cannot be nil")
-		}
-		header = make([]byte, minInitCryptoRcvSizeHdr)
-		header[0] = (uint8(initCryptoRcv) << 5) | cryptoVersion
-		binary.LittleEndian.PutUint64(header[headerSize:], connId)
-		copy(header[headerSize+connIdSize:], prvKeyEpSnd.PublicKey().Bytes())
-		sharedSecret, err = prvKeyEpSnd.ECDH(pubKeyEpRcv)
-	case data:
-		if sharedSecret == nil {
-			return nil, errors.New("sharedSecret cannot be nil")
-		}
-		header = make([]byte, headerSize+connIdSize)
-		header[0] = (uint8(data) << 5) | cryptoVersion
-		binary.LittleEndian.PutUint64(header[headerSize:], connId)
-		return chainedEncrypt(snCrypto, isSender, sharedSecret, header, packetData)
-	default:
+	hdrLen := aadLen(msgType)
+	if hdrLen < 0 {
 		return nil, errors.New("unsupported message type")
 	}
-
-	if err != nil {
-		return nil, err
+	if key == nil || len(ct) != hdrLen-minDataSizeHdr {
+		return nil, errors.New("handshake keys cannot be nil")
 	}
 
-	// Init messages use the receiver's nonce direction
-	return chainedEncrypt(snCrypto, false, sharedSecret, header, packetData)
+	header := make([]byte, hdrLen)
+	header[0] = (uint8(msgType) << 5) | cryptoVersion
+	binary.LittleEndian.PutUint64(header[headerSize:], connId)
+	copy(header[minDataSizeHdr:], ct)
+	return chainedEncrypt(snCrypto, isInitiator, key, header, packetData)
 }
 
 // chainedEncrypt seals the payload with ChaCha20-Poly1305 under a nonce made
 // of the sequence number and a direction bit, then hides the sequence number
-// with XChaCha20 keyed by the first bytes of the ciphertext. Key rotation
-// before the sequence number overflows prevents nonce reuse.
-func chainedEncrypt(snCrypt uint64, isSender bool, sharedSecret []byte, header, packetData []byte) ([]byte, error) {
+// with XChaCha20 keyed by the first bytes of the ciphertext. Ratcheting the
+// key before the sequence number overflows prevents nonce reuse.
+func chainedEncrypt(snCrypt uint64, isInitiator bool, key []byte, header, packetData []byte) ([]byte, error) {
 	nonceDet := make([]byte, chacha20poly1305.NonceSize)
 	putUint48(nonceDet[6:], snCrypt)
-	if isSender {
+	if isInitiator {
 		nonceDet[0] |= 0x80
 	}
 
-	aead, err := chacha20poly1305.New(sharedSecret)
+	aead, err := chacha20poly1305.New(key)
 	if err != nil {
 		return nil, err
 	}
 	sealed := aead.Seal(nil, nonceDet, packetData, header)
 
-	aeadSn, err := chacha20poly1305.NewX(sharedSecret)
+	aeadSn, err := chacha20poly1305.NewX(key)
 	if err != nil {
 		return nil, err
 	}
@@ -187,139 +240,49 @@ func chainedEncrypt(snCrypt uint64, isSender bool, sharedSecret []byte, header, 
 // Decryption
 // =============================================================================
 
-// aadLen is the plaintext header length, the AEAD's additional data; -1 for
-// InitSnd
+// aadLen is the plaintext header length of an encrypted message, the AEAD's
+// additional data; -1 for the unencrypted handshake messages
 func aadLen(msgType cryptoMsgType) int {
 	switch msgType {
-	case initRcv:
-		return minInitRcvSizeHdr
-	case initCryptoSnd:
-		return minInitCryptoSndSizeHdr
-	case initCryptoRcv:
-		return minInitCryptoRcvSizeHdr
+	case initCtIdRcv:
+		return initCtSizeHdr
 	case data:
 		return minDataSizeHdr
 	}
 	return -1
 }
 
-func decryptInitSnd(encData []byte) (pubKeyIdSnd, pubKeyEpSnd *ecdh.PublicKey, senderMaxPayload uint16, err error) {
-	if len(encData) < conservativeMTU {
-		return nil, nil, 0, errors.New("size is below minimum init")
+// minSize is the smallest valid packet of a type. The requests are padded to
+// conservativeMTU: a peer that answered a shorter one could be made to send
+// a forged source address more than it was sent.
+func minSize(msgType cryptoMsgType) int {
+	switch {
+	case isRequest(msgType):
+		return conservativeMTU
+	case msgType == initCtIdRcv:
+		return initCtSizeHdr + footerDataSize + minProtoSize
+	case msgType == data:
+		return minPacketSize
 	}
-	pubKeyEpSnd, err = ecdh.X25519().NewPublicKey(encData[headerSize : headerSize+pubKeySize])
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	pubKeyIdSnd, err = ecdh.X25519().NewPublicKey(encData[headerSize+pubKeySize : headerSize+(2*pubKeySize)])
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	senderMaxPayload = binary.LittleEndian.Uint16(encData[headerSize+2*pubKeySize:])
-	return pubKeyIdSnd, pubKeyEpSnd, senderMaxPayload, nil
+	return minDataSizeHdr + valueSize(msgType)
 }
 
-func decryptInitRcv(encData []byte, prvKeyEpSnd *ecdh.PrivateKey) (
-	sharedSecret []byte, pubKeyIdRcv, pubKeyEpRcv *ecdh.PublicKey, payload []byte, err error) {
-	if len(encData) < aadLen(initRcv)+footerDataSize+minProtoSize {
-		return nil, nil, nil, nil, errors.New("size is below minimum init reply")
+// decryptPacket opens InitCtIdRcv and Data. A key that does not fit, nil
+// included, is an error. The sequence number is returned as the only
+// ordering the receiver has (see Conn.decode).
+func decryptPacket(msgType cryptoMsgType, encData []byte, isInitiator bool, key []byte) ([]byte, uint64, error) {
+	hdrLen := aadLen(msgType)
+	if hdrLen < 0 {
+		return nil, 0, errors.New("unsupported message type")
 	}
-
-	pubKeyEpRcv, err = ecdh.X25519().NewPublicKey(encData[headerSize+connIdSize : headerSize+connIdSize+pubKeySize])
-	if err != nil {
-		return nil, nil, nil, nil, err
+	if len(encData) < minSize(msgType) {
+		return nil, 0, fmt.Errorf("packet too small: need %d bytes, got %d", minSize(msgType), len(encData))
 	}
-	pubKeyIdRcv, err = ecdh.X25519().NewPublicKey(encData[headerSize+connIdSize+pubKeySize : headerSize+connIdSize+(2*pubKeySize)])
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-
-	sharedSecret, err = prvKeyEpSnd.ECDH(pubKeyEpRcv)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-
-	headerLen := aadLen(initRcv)
-	packetData, _, err := chainedDecrypt(true, [][]byte{sharedSecret}, encData[:headerLen], encData[headerLen:])
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-
-	return sharedSecret, pubKeyIdRcv, pubKeyEpRcv, packetData, nil
+	return chainedDecrypt(isInitiator, key, encData[:hdrLen], encData[hdrLen:])
 }
 
-func decryptInitCryptoSnd(encData []byte, prvKeyIdRcv *ecdh.PrivateKey) (
-	pubKeyIdSnd, pubKeyEpSnd *ecdh.PublicKey, payload []byte, err error) {
-	if len(encData) < conservativeMTU {
-		return nil, nil, nil, errors.New("size is below minimum init")
-	}
-
-	pubKeyEpSnd, err = ecdh.X25519().NewPublicKey(encData[headerSize : headerSize+pubKeySize])
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	pubKeyIdSnd, err = ecdh.X25519().NewPublicKey(encData[headerSize+pubKeySize : headerSize+(2*pubKeySize)])
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	noPFsharedSecret, err := prvKeyIdRcv.ECDH(pubKeyEpSnd)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	headerLen := aadLen(initCryptoSnd)
-	packetData, _, err := chainedDecrypt(false, [][]byte{noPFsharedSecret}, encData[:headerLen], encData[headerLen:])
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	// fillLen is attacker-chosen: anyone can seal to our public identity key
-	fillerLen := int(binary.LittleEndian.Uint16(packetData))
-	if msgInitFillLenSize+fillerLen > len(packetData) {
-		return nil, nil, nil, errors.New("invalid filler length")
-	}
-	return pubKeyIdSnd, pubKeyEpSnd, packetData[msgInitFillLenSize+fillerLen:], nil
-}
-
-func decryptInitCryptoRcv(encData []byte, prvKeyEpSnd *ecdh.PrivateKey) (
-	sharedSecret []byte, pubKeyEpRcv *ecdh.PublicKey, payload []byte, err error) {
-	if len(encData) < aadLen(initCryptoRcv)+footerDataSize+minProtoSize {
-		return nil, nil, nil, errors.New("size is below minimum init reply")
-	}
-
-	pubKeyEpRcv, err = ecdh.X25519().NewPublicKey(encData[headerSize+connIdSize : headerSize+connIdSize+pubKeySize])
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	sharedSecret, err = prvKeyEpSnd.ECDH(pubKeyEpRcv)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	headerLen := aadLen(initCryptoRcv)
-	packetData, _, err := chainedDecrypt(true, [][]byte{sharedSecret}, encData[:headerLen], encData[headerLen:])
-	if err != nil {
-		return nil, nil, nil, err
-	}
-
-	return sharedSecret, pubKeyEpRcv, packetData, nil
-}
-
-func decryptData(encData []byte, isSender bool, sharedSecret [][]byte) ([]byte, uint64, error) {
-	if len(encData) < aadLen(data)+footerDataSize+minProtoSize {
-		return nil, 0, errors.New("size is below minimum")
-	}
-
-	headerLen := aadLen(data)
-	return chainedDecrypt(isSender, sharedSecret, encData[:headerLen], encData[headerLen:])
-}
-
-// chainedDecrypt reverses chainedEncrypt, trying each secret (cur, plus
-// prev/next during rotation). The sequence number is returned as the only
-// ordering the receiver has (see conn.rcvSnHigh).
-func chainedDecrypt(isSender bool, sharedSecrets [][]byte, header, encData []byte) ([]byte, uint64, error) {
+// chainedDecrypt reverses chainedEncrypt
+func chainedDecrypt(isInitiator bool, key, header, encData []byte) ([]byte, uint64, error) {
 	if minEnc := snSize + chacha20poly1305.NonceSizeX; len(encData) < minEnc {
 		return nil, 0, fmt.Errorf("encrypted payload too small: need %d bytes, got %d", minEnc, len(encData))
 	}
@@ -328,30 +291,28 @@ func chainedDecrypt(isSender bool, sharedSecrets [][]byte, header, encData []byt
 	encData = encData[snSize:]
 	nonceRand := encData[:chacha20poly1305.NonceSizeX]
 
-	for _, sharedSecret := range sharedSecrets {
-		// A wrong secret yields garbage, not an error; Open rejects it below
-		snConn, err := decryptSnWithoutMAC(sharedSecret, nonceRand, encSn)
-		if err != nil {
-			continue
-		}
-
-		aead, err := chacha20poly1305.New(sharedSecret)
-		if err != nil {
-			continue
-		}
-
-		nonceDet := make([]byte, chacha20poly1305.NonceSize)
-		putUint48(nonceDet[6:], snConn)
-
-		if !isSender { // the peer's direction bit
-			nonceDet[0] |= 0x80
-		}
-
-		if packetData, err := aead.Open(nil, nonceDet, encData, header); err == nil {
-			return packetData, snConn, nil
-		}
+	// A wrong key yields a wrong sequence number, not an error; Open
+	// rejects it below
+	snConn, err := decryptSnWithoutMAC(key, nonceRand, encSn)
+	if err != nil {
+		return nil, 0, err
 	}
-	return nil, 0, errors.New("no matching secret found")
+	aead, err := chacha20poly1305.New(key)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	nonceDet := make([]byte, chacha20poly1305.NonceSize)
+	putUint48(nonceDet[6:], snConn)
+	if !isInitiator { // the peer's direction bit
+		nonceDet[0] |= 0x80
+	}
+
+	packetData, err := aead.Open(nil, nonceDet, encData, header)
+	if err != nil {
+		return nil, 0, err
+	}
+	return packetData, snConn, nil
 }
 
 // =============================================================================
@@ -359,8 +320,8 @@ func chainedDecrypt(isSender bool, sharedSecrets [][]byte, header, encData []byt
 // =============================================================================
 
 // decryptSnWithoutMAC: the payload's MAC covers the sequence number too
-func decryptSnWithoutMAC(sharedSecret, nonce, encoded []byte) (uint64, error) {
-	s, err := chacha20.NewUnauthenticatedCipher(sharedSecret, nonce)
+func decryptSnWithoutMAC(key, nonce, encoded []byte) (uint64, error) {
+	s, err := chacha20.NewUnauthenticatedCipher(key, nonce)
 	if err != nil {
 		return 0, err
 	}
@@ -370,36 +331,18 @@ func decryptSnWithoutMAC(sharedSecret, nonce, encoded []byte) (uint64, error) {
 	return getUint48(snSer[:]), nil
 }
 
-func generateKey() (*ecdh.PrivateKey, error) {
-	return ecdh.X25519().GenerateKey(rand.Reader)
+// calcDataOverhead is the crypto plus proto overhead of a Data packet
+// carrying stream data
+func calcDataOverhead(ack *ack, offset uint64) int {
+	isExtend := (ack != nil && ack.offset > 0xFFFFFF) || offset > 0xFFFFFF
+	return calcProtoOverhead(ack != nil, true, isExtend, false) + minDataSizeHdr + footerDataSize
 }
 
-// calcCryptoOverheadWithData is the crypto plus proto overhead of a data
-// packet, -1 for InitSnd. Key update pubkeys are reserved by the caller.
-func calcCryptoOverheadWithData(msgType cryptoMsgType, ack *ack, offset uint64) int {
-	var flags uint8 = flagHasStream // this path always sizes with stream header
-	if ack != nil {
-		flags |= flagHasAck
-	}
-	if (ack != nil && ack.offset > 0xFFFFFF) || offset > 0xFFFFFF {
-		flags |= flagExtend
-	}
-
-	hdr := aadLen(msgType)
-	if hdr < 0 {
-		return -1
-	}
-	overhead := calcProtoOverhead(flags) + hdr + footerDataSize
-	if msgType == initCryptoSnd {
-		overhead += msgInitFillLenSize
-	}
-	return overhead
-}
-
-// DecryptWithSecrets decrypts one captured packet with secrets from a
-// WithKeyLogWriter key log: sharedSecret for Data, InitRcv and InitCryptoRcv,
-// sharedSecretId for InitCryptoSnd. Debugging only.
-func DecryptWithSecrets(encData []byte, isSenderOnInit bool, sharedSecret, sharedSecretId []byte) ([]byte, error) {
+// DecryptWithSecrets decrypts one captured packet with the session key from
+// a WithKeyLogWriter key log. isInitiator is the side the packet was sent
+// to. The unencrypted handshake messages yield an empty payload. Debugging
+// only.
+func DecryptWithSecrets(encData []byte, isInitiator bool, sharedSecret []byte) ([]byte, error) {
 	if len(encData) < minPacketSize {
 		return nil, fmt.Errorf("packet too small: need %d bytes, got %d", minPacketSize, len(encData))
 	}
@@ -410,52 +353,20 @@ func DecryptWithSecrets(encData []byte, isSenderOnInit bool, sharedSecret, share
 	}
 	msgType := cryptoMsgType(header >> 5)
 
-	var isSender bool
-	var secret []byte
-
 	switch msgType {
-	case initSnd:
-		return []byte{}, nil
-
+	case initCtIdRcv: // only ever sent to the dialed peer
+		isInitiator = false
 	case data:
-		if sharedSecret == nil {
-			return nil, errors.New("sharedSecret required for Data")
-		}
-		isSender, secret = isSenderOnInit, sharedSecret
-
-	case initRcv, initCryptoRcv:
-		if sharedSecret == nil {
-			return nil, errors.New("sharedSecret required for InitRcv/InitCryptoRcv")
-		}
-		isSender, secret = true, sharedSecret
-
-	case initCryptoSnd:
-		if sharedSecretId == nil {
-			return nil, errors.New("sharedSecretId required for InitCryptoSnd")
-		}
-		isSender, secret = false, sharedSecretId
-
-	default:
-		return nil, fmt.Errorf("unknown message type: %d", msgType)
+	default: // key material only, in the clear
+		return []byte{}, nil
+	}
+	if sharedSecret == nil {
+		return nil, fmt.Errorf("no secret given for message type %d", msgType)
 	}
 
-	headerLen := aadLen(msgType)
-	if minSize := headerLen + footerDataSize + minProtoSize; len(encData) < minSize {
-		return nil, fmt.Errorf("packet too small for %v: need %d, got %d", msgType, minSize, len(encData))
-	}
-
-	packetData, _, err := chainedDecrypt(isSender, [][]byte{secret}, encData[:headerLen], encData[headerLen:])
+	packetData, _, err := decryptPacket(msgType, encData, isInitiator, sharedSecret)
 	if err != nil {
 		return nil, fmt.Errorf("decryption failed: %w", err)
 	}
-
-	if msgType == initCryptoSnd {
-		fillerLen := binary.LittleEndian.Uint16(packetData)
-		if msgInitFillLenSize+int(fillerLen) > len(packetData) {
-			return nil, errors.New("invalid filler length")
-		}
-		return packetData[msgInitFillLenSize+int(fillerLen):], nil
-	}
-
 	return packetData, nil
 }

@@ -31,10 +31,12 @@ defaults.
 = A.1 One suite, two layers
 
 There is no cipher negotiation because negotiation is
-where downgrade attacks live, and X25519 with
-ChaCha20-Poly1305 has no known weakness that would
-force a change within the life of version 0. If one
-appears, the version bits select a successor.
+where downgrade attacks live. Version 0 exchanged keys
+with X25519; version 1 uses ML-KEM-768, which is
+believed to hold against a quantum computer, including
+one that opens today's recorded traffic later. The
+version bits selected the successor, which is what they
+are for.
 
 The sequence number is encrypted separately, under a
 nonce taken from the sealed payload, so that a passive
@@ -43,18 +45,128 @@ their counters. QUIC solves the same problem with
 header protection; this is the same idea with fewer
 moving parts.
 
-= A.2 Padding and the connection ID
+= A.2 The handshake
 
-Both initiating messages are padded to 1232 bytes so
-that a small forged packet cannot make a server send a
-larger reply to a victim. 1232 is the payload that fits
-the IPv6 minimum link MTU of 1280, so the padded packet
-itself is never fragmented.
+A key exchange in the Diffie-Hellman style lets either
+side combine its own secret with the other's public
+key, so two 32-byte keys in one packet each way were a
+whole handshake. ML-KEM does not work that way. Only
+the holder of a key can open what was sealed to it, a
+key is 1184 bytes and a ciphertext 1088, and no two of
+them fit a 1232-byte packet. So every key and every
+ciphertext has a packet of its own, and the names say
+which: `Key` or `Ct`, and the pair it belongs to.
+
+*Three pairs.* The ephemeral pair gives forward
+secrecy. The two identity pairs prove the two peers:
+whoever opens the ciphertext made for a key holds that
+key. Version 0 sent the dialing peer's identity key
+too, but never used it, so it was a claim. Here it is
+proven, by the same exchange as the other two, and a
+peer that wants to stay unknown uses a new identity key
+for every connection: there is no anonymous variant of
+the protocol to get wrong.
+
+*One flight for all of it.* Snd cannot make its
+ciphertext before it has Rcv's key, which would be a
+round trip to fetch the key and another for the
+handshake. Instead Snd asks for everything at once:
+its two keys go out, and a request for Rcv's key with
+them. The price is that Rcv's replies are not sealed,
+because the session key needs a ciphertext Snd has yet
+to make. A reply forged by someone who saw the request
+makes the two sides derive different keys, and the
+handshake fails; the forger learns nothing, as it
+still lacks the secret of Rcv's identity key.
+
+A 1184-byte key does not belong in a DNS record; a
+32-byte hash fits anywhere. That is why the key is
+fetched in band and checked against the hash, and why
+a peer is named by the hash.
+
+*A signing key in the ID.* A KEM key proves its holder
+to the peer it talks to, and to nobody else: there is
+nothing to show a third party. A protocol on top that
+wants its requests and responses checkable later needs
+signatures, and an ML-DSA-65 key and signature are 1952
+and 3309 bytes, too much for a handshake packet. So the
+handshake carries only the 32-byte hash of the signing
+key, next to the identity key, and the ID is a hash
+over both. The handshake does not prove that the peer
+holds the signing key, only which one its ID names;
+what is signed should therefore include the ID.
+
+*The session key* is a hash over the three secrets and
+every public value of the handshake. Leave out a
+secret and its property is gone; hash the public
+values in and two sides that saw different handshakes
+cannot end up with the same key. Snd knows the key one
+round trip after it dialed, and its first Data packet
+leaves then, behind InitCtIdRcv.
+
+*In parts.* The hash is taken in two steps: each pair
+first gives a 32-byte part, over its secret, key and
+ciphertext. Rcv makes the part when it answers a
+request and then needs neither key nor ciphertext, so
+all it holds for an address nobody has proven is the
+parts, about 300 bytes, and no connection. A repeated
+request therefore draws a new ciphertext, and Rcv
+tries the parts it made. When it holds too many
+unfinished handshakes the oldest goes: nobody is
+refused, and a handshake only has to outlast its own
+round trip.
+
+*What the first flight of data gives up.* Snd seals
+that packet before Rcv has shown that it holds the
+key. An attacker who replaced `ctEp` knows that
+secret, though not the others; if it later steals
+Rcv's identity key it can open what Snd sent before
+Rcv answered. That is why Snd sends one Data packet
+and then waits: the answer proves that Rcv saw the
+same handshake, and from there forward secrecy holds
+against an active attacker too. The limit also bounds
+the waste when InitCtIdRcv is lost, since Rcv can open
+nothing that came with it.
+
+*Handshake packets carry no stream data.* InitCtIdRcv
+has room for 100 bytes of it. Using that room would
+put the message type into the send buffer, and make
+"which packet carries the ciphertext when this is
+re-sent" a question. A Data packet goes out with it
+instead.
+
+*Reflection.* An attacker can put a victim's address
+on a packet, and whatever Rcv sends in answer goes to
+the victim. The requests are padded to 1232 bytes, the
+payload that fits the IPv6 minimum link MTU of 1280
+and is therefore never fragmented, and every reply is
+smaller. That bounds one reply; it does not bound a
+peer that retransmits. So until an address is proven
+Rcv has no timers at all. It sends one reply for each
+request, and Snd, who wants the connection, re-sends.
+QUIC allows a server three times what it received;
+one-for-one is simpler to state, and there is nothing
+Rcv needs the rest for.
+
+The proof is InitCtIdRcv. It is sealed under the
+session key, which takes the two ciphertexts Rcv sent.
+For that to prove an address, they must have gone to
+one address only. Rcv therefore ties a connection to
+the address that created it: otherwise an attacker
+would create it from a forged address, collect the
+ciphertexts with repeats from its own, and have the
+connection's data sent to the victim.
+
+*The answer to InitCtIdRcv* is a Data packet, any
+packet. Rcv does not acknowledge the stream header in
+it: an acknowledgement of zero bytes at that offset
+would be indistinguishable from that of a close
+without data sent right behind it.
 
 The connection ID is the first 8 bytes of the
-initiator's ephemeral key: unique enough for one
-listener, free to compute, and it lets a receiver find
-the key before it decrypts.
+ephemeral key: unique enough for one listener, free to
+compute, unlinkable to the identity, and it lets a
+receiver find the key before it decrypts.
 
 = A.3 Path MTU
 
@@ -80,14 +192,40 @@ retransmit could answer any of the sends.
 
 = A.4 What rides on every packet
 
-`maxPayload` and `rcvWnd` are unconditional so that a
-changed MTU or a drained buffer reaches the peer on the
-next packet, with no "already announced" state that
-could be lost with the packet carrying it. The window
-in particular describes the connection, so it cannot
-live inside a per-stream ACK block: a sender blocked on
-a stale window has nothing to acknowledge, and would
-never receive the update.
+`rcvWnd` is unconditional so that a drained buffer
+reaches the peer on the next packet, with no "already
+announced" state that could be lost with the packet
+carrying it. The window describes the connection, so
+it cannot live inside a per-stream ACK block: a sender
+blocked on a stale window has nothing to acknowledge,
+and would never receive the update.
+
+`maxPayload` is different: it changes rarely, if ever.
+A sender puts it on every packet only until the peer
+has acknowledged one of them. Any of those packets may
+be the first to arrive, so none can be the one that
+carries it; once one is acknowledged, the peer has it,
+and the two bytes go back to stream data. For Snd the
+answer to InitCtIdRcv is as good as an acknowledgement.
+Until the peer's value is known a connection stays at
+1232.
+
+*What goes together.* Only a packet with a stream
+header is acknowledged, and a close and `maxPayload`
+both have to be. So the flags start with a kind: an
+ACK alone, a stream header, a stream header that
+closes, a stream header with `maxPayload`. All four
+values are used, and a close without a stream header,
+or `maxPayload` on a packet nobody acknowledges,
+cannot be written. A close does not carry
+`maxPayload`. Two more flags, an ACK block and the
+best-effort marker, go with any stream header and mean
+nothing on an ACK packet, where they are ignored: no
+flags byte has to be refused. The cost of the kind is
+a peer that closes its only stream before sending
+anything else and then only receives: it has no packet
+left to put `maxPayload` on, and the connection stays
+at 1232.
 
 A window is a snapshot of free space, valid at the
 moment it was built. Packets reorder, so an older
@@ -105,10 +243,10 @@ retransmittable update for a one-byte field instead of
 an offset, and the sender's probe (A.5) instead of a
 retransmitted announcement.
 
-Reliability rides in bit 31 of the stream ID for the
-same reason: every packet of the stream carries it, and
-a best-effort stream never retransmits anything, so a
-flag sent once could be lost forever.
+The best-effort marker is on every packet with a stream
+header for the same reason: a best-effort stream never
+retransmits anything, so a marker sent once could be
+lost forever.
 
 = A.5 A full receiver
 
@@ -196,11 +334,11 @@ TCP's three duplicate ACKs. Acknowledgements of
 retransmitted packets give no such evidence and no RTT
 sample: they could answer any of the sends (Karn).
 
-Five attempts, doubling from the RTO and capped at two
-seconds. The final wait is one RTO, not the backed-off
-interval: there is no further retransmit to space out,
-and backing off there would only add sixteen RTOs to
-the time a dead path takes to surface.
+Five sends, the wait doubling from the RTO and capped
+at two seconds. The final wait is one RTO, not the
+backed-off interval: there is no further retransmit to
+space out, and backing off there would only add eight
+RTOs to the time a dead path takes to surface.
 
 Best-effort packets, unreliable data and pings, are
 never retransmitted. They are dropped from tracking one
@@ -369,16 +507,27 @@ already given up on. Drops for lack of buffer space
 are counted separately, since on a best-effort stream
 they are lost for good.
 
-= A.13 Key rotation
+= A.13 Key ratchet
 
-At sequence number `2^46` the sender starts a rotation
-and at `2^47` completes it, half a counter's width
-apart, so that even a peer that sees the announcement
-late has room to answer before the nonce would wrap.
-The pending announcement rides on a packet once per
-RTO until acknowledged; the acknowledgement needs no
-timer, because a lost one is re-triggered by the
-re-sent announcement.
+A key must be replaced before its 48-bit sequence
+number wraps, or a nonce repeats. Half way, at `2^47`,
+the sender hashes its key into the next one and starts
+counting again. Nothing has to be exchanged for that,
+so nothing has to be announced, acknowledged or
+retransmitted: the receiver finds out because a packet
+opens under the next key and not the current one. It
+tries the next key only when the others have failed,
+and never before it has a session key at all, since
+the hash of nothing is something anybody can compute.
+
+Version 0 exchanged fresh keys here instead. With
+ML-KEM that would put an 1184-byte key into a data
+packet, which leaves no room beside it, to guard
+against a wrap that a sender reaches after `2^47`
+packets. The ratchet is one-way, so an old key cannot
+be recovered from a newer one; what it does not do is
+recover from a stolen current key, which a fresh
+exchange would.
 
 = A.14 One loop
 
@@ -417,12 +566,18 @@ reference implementation's, with their provenance.
   [*value*], [*why this one*],
   [initial RTO, 200 ms],
   [the estimate before any RTT sample; RFC 6298's 1 s would stall the first loss recovery on a fast path],
+  [handshake timeout, 1 s],
+  [until the first reply the path is unknown, and a first flight re-sent too early costs three full packets and three replies; the first reply is an RTT sample, so a single lost packet is still repaired fast],
   [RTO floor, 100 ms],
   [below it, timers fire on jitter rather than loss],
   [RTO ceiling, 2 s],
   [bounds the backoff so a dead path is declared in seconds; unbounded doubling would reach a minute],
-  [retransmits, 5],
-  [with doubling and the ceiling, give up in 3 to 12 s by RTT: long enough to ride out a blip, short enough to fail over],
+  [retransmits, 4],
+  [five sends in all; with doubling and the ceiling, give up in 1.6 to 10 s by RTT: a dead path is known within ten seconds],
+  [unfinished handshake, 10 s],
+  [kept as long as the dialing peer may still finish it: five sends at the RTO ceiling],
+  [unfinished handshakes, 4096],
+  [about 300 bytes each, held for unproven addresses; above it the oldest goes],
   [probe and loss window, 8 RTTs],
   [the length of BBR's ProbeBW gain cycle, reused as the window over which loss is judged (A.11)],
   [min-RTT trusted, 10 s],

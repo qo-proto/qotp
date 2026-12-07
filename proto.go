@@ -9,41 +9,47 @@ import (
 // =============================================================================
 // Transport layer encoding
 //
-// [flags][maxPayload][rcvWnd][ack?][keyPub?][keyPubAck?][streamId+offset?][data]
+// [flags][rcvWnd][maxPayload?][ack?][streamId+offset?][data]
 //
-// maxPayload and rcvWnd are on every packet so an MTU change or a drained
-// buffer reaches the peer without "already announced" state; a sender
-// blocked on a stale window has nothing to acknowledge, so rcvWnd cannot
-// live in the ACK block. Stream reliability rides the high bit of the wire
-// streamId so every packet of a best-effort stream carries it: a
-// once-announced flag could be lost and would never be retransmitted.
+// rcvWnd is on every packet so a drained buffer reaches the peer without
+// "already announced" state; a sender blocked on a stale window has nothing
+// to acknowledge, so rcvWnd cannot live in the ACK block. maxPayload changes
+// rarely, if ever: a sender puts it on its packets until the peer has
+// acknowledged one of them (see Conn.maxPayloadDue).
 // =============================================================================
 
 const (
-	// flags + maxPayload + rcvWnd + streamId + 24-bit offset
-	minProtoSize = 1 + 2 + 1 + 4 + 3
+	// flags + rcvWnd + streamId + 24-bit offset
+	minProtoSize = 1 + 1 + 4 + 3
+	// What a packet that carries the sender's maxPayload has more
+	maxPayloadSize = 2
 
-	flagHasAck       = 1 << 0
-	flagHasStream    = 1 << 1
-	flagExtend       = 1 << 2
-	flagClose        = 1 << 3
-	flagKeyUpdate    = 1 << 4
-	flagKeyUpdateAck = 1 << 5
+	// The flags byte. The kind, in the two low bits, says what the packet
+	// is, and all four values are in use. Three kinds have a stream header,
+	// which is what gets a packet acknowledged; so what has to be confirmed,
+	// a close or maxPayload, is a kind of its own and cannot be written
+	// without one. A close does not carry maxPayload.
+	kindMask       = 0x3
+	kindAck        = 0 // an ACK block and nothing else
+	kindData       = 1 // a stream header with data, or with none: a probe
+	kindClose      = 2 // a stream header, and the stream ends with this packet
+	kindMaxPayload = 3 // a stream header, and the sender's maxPayload on the packet
 
-	streamUnreliableBit uint32 = 1 << 31
-	maxStreamID         uint32 = streamUnreliableBit - 1
+	// What a packet with a stream header may have besides. On an ACK packet
+	// the two mean nothing and are ignored: there is no flags byte to refuse.
+	flagAck        = 1 << 2 // an ACK block as well
+	flagUnreliable = 1 << 3 // the stream is best-effort: on every packet of it, as one that said so once could be lost
+	flagExtend     = 1 << 4 // 48-bit offsets, not 24
 )
 
 type payloadHeader struct {
-	maxPayload      uint16 // sender's max UDP payload
-	rcvWnd          uint64 // free space in the sender's receive buffer
-	isClose         bool
-	keyUpdatePub    []byte // present exactly when 32 bytes long
-	keyUpdatePubAck []byte
-	unreliable      bool
-	ack             *ack
-	streamId        uint32
-	streamOffset    uint64
+	maxPayload   uint16 // sender's max UDP payload, 0 if the packet does not carry it
+	rcvWnd       uint64 // free space in the sender's receive buffer
+	isClose      bool
+	unreliable   bool
+	ack          *ack
+	streamId     uint32
+	streamOffset uint64
 }
 
 type ack struct {
@@ -94,45 +100,44 @@ func decodeRcvWindow(encoded uint8) uint64 {
 func encodeProto(p *payloadHeader, userData []byte) []byte {
 	isExtend := p.streamOffset > 0xFFFFFF || (p.ack != nil && p.ack.offset > 0xFFFFFF)
 
-	// The stream header is present with any control flag, with user data
-	// (empty for a ping), or when there is no ACK either
-	hasKeyUpdate := len(p.keyUpdatePub) == pubKeySize
-	hasKeyUpdateAck := len(p.keyUpdatePubAck) == pubKeySize
-	hasStreamHeader := p.isClose || hasKeyUpdate || hasKeyUpdateAck ||
-		userData != nil || p.ack == nil
+	// The stream header is present with a close, with user data (empty for a
+	// ping), or when there is no ACK either
+	hasStream := p.isClose || userData != nil || p.ack == nil
+	hasMaxPayload := p.maxPayload != 0 && hasStream && !p.isClose
 
 	var flags uint8
-	if p.ack != nil {
-		flags |= flagHasAck
+	switch {
+	case !hasStream:
+		flags = kindAck
+	case p.isClose:
+		flags = kindClose
+	case hasMaxPayload:
+		flags = kindMaxPayload
+	default:
+		flags = kindData
 	}
-	if hasStreamHeader {
-		flags |= flagHasStream
+	if hasStream && p.ack != nil {
+		flags |= flagAck
+	}
+	if hasStream && p.unreliable {
+		flags |= flagUnreliable
 	}
 	if isExtend {
 		flags |= flagExtend
 	}
-	if p.isClose {
-		flags |= flagClose
-	}
-	if hasKeyUpdate {
-		flags |= flagKeyUpdate
-	}
-	if hasKeyUpdateAck {
-		flags |= flagKeyUpdateAck
-	}
 
-	overhead := calcProtoOverhead(flags)
+	overhead := calcProtoOverhead(p.ack != nil, hasStream, isExtend, hasMaxPayload)
 	encoded := make([]byte, overhead+len(userData))
-	offset := 0
+	encoded[0] = flags
+	encoded[1] = encodeRcvWindow(p.rcvWnd)
+	offset := 2
 
-	encoded[offset] = flags
-	offset++
-	binary.LittleEndian.PutUint16(encoded[offset:], p.maxPayload)
-	offset += 2
-	encoded[offset] = encodeRcvWindow(p.rcvWnd)
-	offset++
+	if hasMaxPayload {
+		binary.LittleEndian.PutUint16(encoded[offset:], p.maxPayload)
+		offset += maxPayloadSize
+	}
 
-	if flags&flagHasAck != 0 {
+	if p.ack != nil {
 		binary.LittleEndian.PutUint32(encoded[offset:], p.ack.streamId)
 		offset += 4
 		offset += putOffsetVarint(encoded[offset:], p.ack.offset, isExtend)
@@ -140,20 +145,8 @@ func encodeProto(p *payloadHeader, userData []byte) []byte {
 		offset += 2
 	}
 
-	if hasKeyUpdate {
-		offset += copy(encoded[offset:], p.keyUpdatePub)
-	}
-
-	if hasKeyUpdateAck {
-		offset += copy(encoded[offset:], p.keyUpdatePubAck)
-	}
-
-	if hasStreamHeader {
-		wireStreamId := p.streamId
-		if p.unreliable {
-			wireStreamId |= streamUnreliableBit
-		}
-		binary.LittleEndian.PutUint32(encoded[offset:], wireStreamId)
+	if hasStream {
+		binary.LittleEndian.PutUint32(encoded[offset:], p.streamId)
 		offset += 4
 		offset += putOffsetVarint(encoded[offset:], p.streamOffset, isExtend)
 	}
@@ -163,21 +156,32 @@ func encodeProto(p *payloadHeader, userData []byte) []byte {
 }
 
 func decodeProto(data []byte) (*payloadHeader, []byte, error) {
-	if len(data) < 4 {
+	if len(data) < 2 {
 		return nil, nil, errors.New("payload too small")
 	}
 
 	flags := data[0]
+	kind := flags & kindMask
+	hasStream := kind != kindAck
+	hasAck := !hasStream || flags&flagAck != 0
 	isExtend := flags&flagExtend != 0
 
 	p := &payloadHeader{
-		maxPayload: binary.LittleEndian.Uint16(data[1:]),
-		rcvWnd:     decodeRcvWindow(data[3]),
-		isClose:    flags&flagClose != 0,
+		rcvWnd:     decodeRcvWindow(data[1]),
+		isClose:    kind == kindClose,
+		unreliable: hasStream && flags&flagUnreliable != 0,
 	}
-	offset := 4
+	offset := 2
 
-	if flags&flagHasAck != 0 {
+	if kind == kindMaxPayload {
+		if len(data) < offset+maxPayloadSize {
+			return nil, nil, errors.New("payload too small for maxPayload")
+		}
+		p.maxPayload = binary.LittleEndian.Uint16(data[offset:])
+		offset += maxPayloadSize
+	}
+
+	if hasAck {
 		ackSize := 4 + offsetSize(isExtend) + 2 // streamId + offset + len
 		if len(data) < offset+ackSize {
 			return nil, nil, errors.New("payload too small for ack")
@@ -192,31 +196,13 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 		offset += 2
 	}
 
-	if flags&flagKeyUpdate != 0 {
-		if len(data) < offset+pubKeySize {
-			return nil, nil, errors.New("payload too small for keyUpdate")
-		}
-		p.keyUpdatePub = data[offset : offset+pubKeySize]
-		offset += pubKeySize
-	}
-
-	if flags&flagKeyUpdateAck != 0 {
-		if len(data) < offset+pubKeySize {
-			return nil, nil, errors.New("payload too small for keyUpdateAck")
-		}
-		p.keyUpdatePubAck = data[offset : offset+pubKeySize]
-		offset += pubKeySize
-	}
-
 	var userData []byte
-	if flags&flagHasStream != 0 {
+	if hasStream {
 		streamHeaderSize := 4 + offsetSize(isExtend)
 		if len(data) < offset+streamHeaderSize {
 			return nil, nil, errors.New("payload too small for stream header")
 		}
-		wireStreamId := binary.LittleEndian.Uint32(data[offset:])
-		p.unreliable = wireStreamId&streamUnreliableBit != 0
-		p.streamId = wireStreamId &^ streamUnreliableBit
+		p.streamId = binary.LittleEndian.Uint32(data[offset:])
 		offset += 4
 		p.streamOffset = offsetVarint(data[offset:], isExtend)
 		offset += offsetSize(isExtend)
@@ -228,29 +214,16 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 	return p, userData, nil
 }
 
-func calcProtoOverhead(flags uint8) int {
-	overhead := 1 + 2 + 1 // flags + maxPayload + rcvWnd
-
-	offsetBytes := 3
-	if flags&flagExtend != 0 {
-		offsetBytes = 6
+func calcProtoOverhead(hasAck, hasStream, isExtend, hasMaxPayload bool) int {
+	overhead := 1 + 1 // flags + rcvWnd
+	if hasMaxPayload {
+		overhead += maxPayloadSize
 	}
-
-	if flags&flagHasAck != 0 {
-		overhead += 4 + offsetBytes + 2 // streamId + offset + len
+	if hasAck {
+		overhead += 4 + offsetSize(isExtend) + 2 // streamId + offset + len
 	}
-
-	if flags&flagKeyUpdate != 0 {
-		overhead += pubKeySize
+	if hasStream {
+		overhead += 4 + offsetSize(isExtend) // streamId + offset
 	}
-
-	if flags&flagKeyUpdateAck != 0 {
-		overhead += pubKeySize
-	}
-
-	if flags&flagHasStream != 0 {
-		overhead += 4 + offsetBytes // streamId + offset
-	}
-
 	return overhead
 }

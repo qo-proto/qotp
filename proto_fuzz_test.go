@@ -49,25 +49,6 @@ func FuzzPayload(f *testing.F) {
 			data: []byte{},
 		},
 		{
-			// Key update, and one carrying both directions' keys
-			header: &payloadHeader{
-				streamId:     7,
-				streamOffset: 42,
-				keyUpdatePub: bytes.Repeat([]byte{0xAB}, pubKeySize),
-			},
-			data: []byte("rotating"),
-		},
-		{
-			header: &payloadHeader{
-				streamId:        8,
-				streamOffset:    64,
-				keyUpdatePub:    bytes.Repeat([]byte{0xCD}, pubKeySize),
-				keyUpdatePubAck: bytes.Repeat([]byte{0xEF}, pubKeySize),
-				ack:             &ack{streamId: 8, offset: 1, len: 2},
-			},
-			data: []byte{},
-		},
-		{
 			// Type 00: regular ack (nil userData, no data header)
 			header: &payloadHeader{
 				ack: &ack{streamId: 30, offset: 300, len: 50},
@@ -117,12 +98,11 @@ func FuzzPayload(f *testing.F) {
 		if decoded.streamOffset != reDecoded.streamOffset {
 			t.Fatal("StreamOffset mismatch")
 		}
-
-		if !bytes.Equal(decoded.keyUpdatePub, reDecoded.keyUpdatePub) {
-			t.Fatal("keyUpdatePub mismatch")
+		if decoded.unreliable != reDecoded.unreliable {
+			t.Fatal("Unreliable mismatch")
 		}
-		if !bytes.Equal(decoded.keyUpdatePubAck, reDecoded.keyUpdatePubAck) {
-			t.Fatal("keyUpdatePubAck mismatch")
+		if decoded.maxPayload != reDecoded.maxPayload {
+			t.Fatal("MaxPayload mismatch")
 		}
 
 		// Compare Ack

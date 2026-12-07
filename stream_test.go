@@ -1,6 +1,7 @@
 package qotp
 
 import (
+	"bytes"
 	"io"
 	"net/netip"
 	"testing"
@@ -12,13 +13,15 @@ import (
 // TEST HELPERS
 // =============================================================================
 
-func setupStreamTest(t *testing.T) (connA *Conn, listenerB *Listener, connPair *ConnPair) {
+// setupDialTest returns a connection that has sent nothing yet: the next
+// flush is the handshake's first flight
+func setupDialTest(t *testing.T) (connA *Conn, listenerB *Listener, connPair *ConnPair) {
 	connPair = NewConnPair("alice", "bob")
 	listenerA, err := Listen(WithNetworkConn(connPair.Conn1), WithPrvKeyId(testPrvKey1))
 	assert.Nil(t, err)
 	listenerB, err = Listen(WithNetworkConn(connPair.Conn2), WithPrvKeyId(testPrvKey2))
 	assert.Nil(t, err)
-	connA, err = listenerA.dial(netip.AddrPort{}, testPrvKey2.PublicKey(), true)
+	connA, err = listenerA.dial(netip.AddrPort{}, nil)
 	assert.Nil(t, err)
 	assert.NotEmpty(t, connA)
 
@@ -26,6 +29,21 @@ func setupStreamTest(t *testing.T) (connA *Conn, listenerB *Listener, connPair *
 		connPair.Conn1.Close()
 		connPair.Conn2.Close()
 	})
+	return connA, listenerB, connPair
+}
+
+// setupStreamTest returns an established connection. The handshake has its
+// own tests; past it, one flush is one packet, which is what the stream
+// tests count.
+func setupStreamTest(t *testing.T) (connA *Conn, listenerB *Listener, connPair *ConnPair) {
+	connA, listenerB, connPair = setupDialTest(t)
+
+	key := bytes.Repeat([]byte{1}, 32)
+	connB, err := listenerB.newConn(connA.connId, netip.AddrPort{}, false, nil)
+	assert.Nil(t, err)
+	for _, c := range []*Conn{connA, connB} {
+		c.sndKey, c.rcvKey, c.hs, c.phase = key, key, nil, phaseReady
+	}
 	return connA, listenerB, connPair
 }
 
@@ -582,7 +600,7 @@ func TestStream_Unreliable_SkipsLostPacketEndToEnd(t *testing.T) {
 		listenerB.Flush(connPair.Conn2.localTime)
 		connPair.Conn2.localTime += 50 * msNano
 
-		// Return path (InitCryptoRcv + ACKs) delivered reliably, so the
+		// Return path (handshake replies + ACKs) delivered reliably, so the
 		// handshake completes and the sender learns what was received
 		_, _ = connPair.recipientToSenderAll()
 	}

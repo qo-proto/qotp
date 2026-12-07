@@ -168,7 +168,7 @@ func (sb *sender) queuePing(streamID uint32) {
 // =============================================================================
 
 // readyToSend moves the next packet from queued to in flight; nil if none
-func (sb *sender) readyToSend(streamID uint32, msgType cryptoMsgType, ack *ack, mtu int, reliable bool) (
+func (sb *sender) readyToSend(streamID uint32, ack *ack, mtu int, reliable bool) (
 	data []byte, offset uint64, isClose bool) {
 
 	sb.mu.Lock()
@@ -189,7 +189,7 @@ func (sb *sender) readyToSend(streamID uint32, msgType cryptoMsgType, ack *ack, 
 	}
 
 	if len(stream.queuedData) > 0 {
-		return sb.sendQueuedData(stream, msgType, ack, mtu, reliable)
+		return sb.sendQueuedData(stream, ack, mtu, reliable)
 	}
 
 	// Standalone FIN
@@ -203,22 +203,17 @@ func (sb *sender) readyToSend(streamID uint32, msgType cryptoMsgType, ack *ack, 
 		}
 
 		stream.closeSent = true
-		stream.inFlight[0].put(closeKey, &sendPacket{isClose: true, needsReTx: true})
+		stream.inFlight[0].put(closeKey, &sendPacket{data: []byte{}, isClose: true, needsReTx: true})
 		return []byte{}, closeKey.offset(), true
 	}
 
 	return nil, 0, false
 }
 
-func (sb *sender) sendQueuedData(stream *transmitBuffer, msgType cryptoMsgType, ack *ack, mtu int, reliable bool) (
+func (sb *sender) sendQueuedData(stream *transmitBuffer, ack *ack, mtu int, reliable bool) (
 	data []byte, offset uint64, isClose bool) {
 
-	// InitSnd carries no stream data; booking a zero-length packet for it
-	// would hold the zero-payload slot for an RTO and drop a queued ping
-	if msgType == initSnd {
-		return nil, 0, false
-	}
-	overhead := calcCryptoOverheadWithData(msgType, ack, stream.bytesSentOffset)
+	overhead := calcDataOverhead(ack, stream.bytesSentOffset)
 	if overhead > mtu {
 		return nil, 0, false
 	}
@@ -262,8 +257,7 @@ func (sb *sender) sendQueuedData(stream *transmitBuffer, msgType cryptoMsgType, 
 // never drain.
 func (sb *sender) readyToRetransmit(
 	streamID uint32, ack *ack, mtu, probeMtu int,
-	baseRTO uint64, msgType cryptoMsgType,
-	nowNano uint64, windowClosed bool) (data []byte, offset uint64, isClose bool, err error) {
+	baseRTO uint64, nowNano uint64, windowClosed bool) (data []byte, offset uint64, isClose bool, err error) {
 
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
@@ -317,8 +311,8 @@ func (sb *sender) readyToRetransmit(
 		mtu = probeMtu
 	}
 
-	overhead := calcCryptoOverheadWithData(msgType, ack, key.offset())
-	if overhead < 0 || overhead > mtu {
+	overhead := calcDataOverhead(ack, key.offset())
+	if overhead > mtu {
 		return nil, 0, false, errors.New("overhead larger than MTU")
 	}
 	maxData := mtu - overhead
@@ -488,17 +482,6 @@ func (sb *sender) checkStreamFullyAcked(streamID uint32) bool {
 	}
 
 	return !stream.inFlightAny() && stream.bytesSentOffset >= *stream.closeAtOffset
-}
-
-func (sb *sender) hasInFlight(streamID uint32) bool {
-	sb.mu.Lock()
-	defer sb.mu.Unlock()
-
-	stream := sb.streams[streamID]
-	if stream == nil {
-		return false
-	}
-	return stream.inFlightAny()
 }
 
 // getOffsetAcked is the contiguous acked offset: where in-flight begins

@@ -1,7 +1,7 @@
 package qotp
 
 import (
-	"encoding/hex"
+	"encoding/binary"
 	"net/netip"
 	"testing"
 
@@ -56,7 +56,7 @@ func TestDialString_ValidIPv4(t *testing.T) {
 	conn, err := l.Dial("127.0.0.1:9000")
 	assert.NoError(t, err)
 	assert.NotNil(t, conn)
-	assert.Equal(t, initSnd, conn.initMsgType)
+	assert.True(t, conn.initiator)
 }
 
 func TestDialString_ValidIPv6(t *testing.T) {
@@ -122,46 +122,7 @@ func TestDial_AddsToConnMap(t *testing.T) {
 }
 
 // =============================================================================
-// DIAL WITH CRYPTO TESTS
-// =============================================================================
-
-func TestDialWithCrypto_ValidKey(t *testing.T) {
-	l, err := Listen(WithSeed(seed1))
-	assert.NoError(t, err)
-	defer l.Close()
-
-	conn, err := l.DialWithCrypto("127.0.0.1:9000", prvIdBob.PublicKey())
-	assert.NoError(t, err)
-	assert.NotNil(t, conn)
-	assert.Equal(t, initCryptoSnd, conn.initMsgType)
-	assert.Equal(t, prvIdBob.PublicKey(), conn.pubKeyIdRcv)
-}
-
-func TestDialWithCrypto_NilKey(t *testing.T) {
-	l, err := Listen(WithSeed(seed1))
-	assert.NoError(t, err)
-	defer l.Close()
-
-	// nil key is accepted at dial time; error happens during encode
-	conn, err := l.DialWithCrypto("127.0.0.1:9000", nil)
-	assert.NoError(t, err)
-	assert.NotNil(t, conn)
-	assert.Nil(t, conn.pubKeyIdRcv)
-}
-
-func TestDialWithCrypto_AddrPort(t *testing.T) {
-	l, err := Listen(WithSeed(seed1))
-	assert.NoError(t, err)
-	defer l.Close()
-
-	conn, err := l.DialWithCrypto("127.0.0.1:9000", prvIdBob.PublicKey())
-	assert.NoError(t, err)
-	assert.NotNil(t, conn)
-	assert.Equal(t, initCryptoSnd, conn.initMsgType)
-}
-
-// =============================================================================
-// DIAL STRING WITH CRYPTO STRING TESTS
+// DIAL STATE TESTS
 // =============================================================================
 
 func TestDial_SetsCorrectState(t *testing.T) {
@@ -172,25 +133,37 @@ func TestDial_SetsCorrectState(t *testing.T) {
 	conn, err := l.Dial("127.0.0.1:9000")
 	assert.NoError(t, err)
 
-	assert.Equal(t, initSnd, conn.initMsgType, "dial without crypto should use initSnd")
-	assert.Equal(t, phaseCreated, conn.phase, "new connection should have phaseCreated")
-	assert.NotNil(t, conn.sndKeys.prvKeyEp, "dial should generate ephemeral key")
+	assert.True(t, conn.initiator)
+	assert.Equal(t, phaseInit, conn.phase)
+	assert.NotNil(t, conn.hs.prvKeyEp, "dial should generate ephemeral key")
+	assert.Equal(t, conn.hs.prvKeyEp.EncapsulationKey().Bytes(), conn.hs.pubKeyEp)
+	assert.Equal(t, binary.LittleEndian.Uint64(conn.hs.pubKeyEp), conn.connId, "the connId is the start of the ephemeral key")
+	assert.Nil(t, conn.hs.partIdRcv, "the peer's identity key is not known yet")
+	assert.Nil(t, conn.hs.wantIdRcv, "any identity key is accepted")
+	assert.False(t, conn.hs.complete())
+	_, proven := conn.PeerPubKeyHash()
+	assert.False(t, proven)
 	assert.NotNil(t, conn.snd, "dial should create send buffer")
 	assert.NotNil(t, conn.rcv, "dial should create receive buffer")
 	assert.NotNil(t, conn.streams, "dial should create streams map")
 	assert.Equal(t, l, conn.listener, "connection should reference listener")
 }
 
-func TestDialWithCrypto_SetsCorrectState(t *testing.T) {
+func TestDialWithHash_SetsCorrectState(t *testing.T) {
 	l, err := Listen(WithSeed(seed1))
 	assert.NoError(t, err)
 	defer l.Close()
+	lBob, err := Listen(WithSeed(seed2))
+	assert.NoError(t, err)
+	defer lBob.Close()
 
-	conn, err := l.DialWithCrypto("127.0.0.1:9000", prvIdBob.PublicKey())
+	conn, err := l.DialWithHash("127.0.0.1:9000", lBob.PubKeyHash())
 	assert.NoError(t, err)
 
-	assert.Equal(t, initCryptoSnd, conn.initMsgType, "dial with crypto should use initCryptoSnd")
-	assert.Equal(t, prvIdBob.PublicKey(), conn.pubKeyIdRcv, "dial with crypto should set pubKeyIdRcv")
+	hash := idBob
+	assert.Equal(t, hash, lBob.PubKeyHash())
+	assert.Equal(t, hash[:], conn.hs.wantIdRcv, "the peer's key must have this hash")
+	assert.Nil(t, conn.hs.partIdRcv, "and is still to be asked for")
 }
 
 func TestDial_GeneratesUniqueConnId(t *testing.T) {
@@ -205,19 +178,4 @@ func TestDial_GeneratesUniqueConnId(t *testing.T) {
 	assert.NoError(t, err)
 
 	assert.NotEqual(t, conn1.connId, conn2.connId, "each dial should generate unique connId")
-}
-
-func TestPubKeyFromHex(t *testing.T) {
-	key := generateTestKey(t)
-	hexStr := hex.EncodeToString(key.PublicKey().Bytes())
-
-	for _, in := range []string{hexStr, "0x" + hexStr} {
-		pubKey, err := PubKeyFromHex(in)
-		assert.NoError(t, err)
-		assert.Equal(t, key.PublicKey().Bytes(), pubKey.Bytes())
-	}
-	for _, bad := range []string{"", "not-hex!", "0x1234", hexStr + "00"} {
-		_, err := PubKeyFromHex(bad)
-		assert.Error(t, err, bad)
-	}
 }

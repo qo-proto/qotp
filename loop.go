@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"time"
 )
 
@@ -14,7 +15,8 @@ import (
 // =============================================================================
 
 // Listen reads and processes one packet. Returns the stream that received
-// data, or nil on timeout.
+// data, or nil on timeout or for a packet that carried none. An error is a
+// failure of the socket, never of a packet.
 func (l *Listener) Listen(timeoutNano uint64, nowNano uint64) (*Stream, error) {
 	n, rAddr, lAddr, elapsedNano, err := l.localConn.ReadFromUDPAddrPort(l.readBuf, timeoutNano, nowNano)
 	nowNano += elapsedNano // the arrival time
@@ -31,19 +33,34 @@ func (l *Listener) Listen(timeoutNano uint64, nowNano uint64) (*Stream, error) {
 		return nil, nil
 	}
 
-	encData := l.readBuf[:n]
-
-	if len(encData) < minPacketSize {
-		return nil, fmt.Errorf("packet too small: %d bytes", len(encData))
+	// A packet that cannot be processed is dropped: on an open port anyone
+	// can send anything, and it must not stop the loop
+	s, err := l.receive(l.readBuf[:n], rAddr, lAddr, nowNano)
+	if err != nil {
+		slog.Debug("packet dropped", slog.Any("error", err))
 	}
+	return s, nil
+}
+
+func (l *Listener) receive(encData []byte, rAddr netip.AddrPort, lAddr netip.Addr, nowNano uint64) (*Stream, error) {
 	header := encData[0]
 	if version := header & 0x1F; version != cryptoVersion {
-		return nil, errors.New("unsupported version")
+		return nil, fmt.Errorf("unsupported version: %d", version)
 	}
 	msgType := cryptoMsgType(header >> 5)
+	if len(encData) < minSize(msgType) {
+		return nil, fmt.Errorf("packet too small for message type %d: %d bytes", msgType, len(encData))
+	}
 
-	c, payload, sn, err := decodePacket(l, encData, rAddr, msgType)
-	if err != nil {
+	if isRequest(msgType) {
+		reply, err := l.answerRequest(encData, rAddr, msgType, nowNano)
+		if reply != nil {
+			err = l.localConn.WriteToUDPAddrPort(reply, rAddr, lAddr, nowNano)
+		}
+		return nil, err
+	}
+	c, payload, sn, err := l.decodePacket(encData, rAddr, msgType, nowNano)
+	if err != nil || c == nil {
 		return nil, err
 	}
 
@@ -53,42 +70,38 @@ func (l *Listener) Listen(timeoutNano uint64, nowNano uint64) (*Stream, error) {
 	if lAddr.IsValid() {
 		c.localAddr = lAddr
 	}
-
-	var p *payloadHeader
-	if len(payload) == 0 && msgType == initSnd { // InitSnd has no payload
-		p = &payloadHeader{}
-		payload = []byte{}
-	} else {
-		p, payload, err = decodeProto(payload)
-		if err != nil {
-			slog.Info("error decoding payload", slog.Any("error", err))
-			return nil, err
-		}
+	if payload == nil { // a handshake message, or nothing to process
+		return nil, nil
 	}
 
-	s, err := c.processIncomingPayload(p, payload, sn, nowNano)
+	p, payload, err := decodeProto(payload)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("decoding payload: %w", err)
 	}
-
-	// The initiator is ready on the init reply, the responder on the first
-	// Data message
-	if c.phase < phaseReady {
-		if c.isInitiator() {
-			if msgType == initRcv || msgType == initCryptoRcv {
-				c.phase = phaseReady
+	if msgType == initCtIdRcv {
+		// Its stream header only names the stream the answer travels on:
+		// there is no data in it, and nothing to acknowledge. Acknowledging
+		// nothing could be taken for the acknowledgement of a close at the
+		// same offset. The answer is our window, which any packet carries.
+		c.processIncomingPayload(p, nil, sn, nowNano)
+		c.rwndAnnounceDue = true
+		s := c.getOrCreateStream(p.streamId)
+		// A Data packet that arrived first can be opened now
+		if early, kept := l.early.remove(c.connId); kept {
+			if sEarly, _ := l.receive(early, rAddr, lAddr, nowNano); sEarly != nil {
+				return sEarly, nil
 			}
-		} else if msgType == data {
-			c.phase = phaseReady
 		}
+		return s, nil
 	}
-
-	return s, nil
+	return c.processIncomingPayload(p, payload, sn, nowNano), nil
 }
 
 // Flush sends one packet, round-robin over connections and streams, and
 // returns how long until the next send is due
 func (l *Listener) Flush(nowNano uint64) uint64 {
+	l.expireHalfOpen(nowNano)
+
 	minPacing := minDeadline
 	if l.connMap.size() == 0 {
 		return minPacing

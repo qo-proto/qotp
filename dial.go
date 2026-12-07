@@ -1,43 +1,33 @@
 package qotp
 
 import (
-	"crypto/ecdh"
+	"crypto/mlkem"
 	"encoding/binary"
-	"encoding/hex"
 	"errors"
 	"net"
 	"net/netip"
-	"strings"
 )
 
-// Dial opens a connection to addr ("host:port") with in-band key exchange:
-// one round trip before data flows
+// Dial opens a connection to addr ("host:port") and accepts whatever
+// identity key the peer presents: nothing ties the key to the peer that was
+// meant. Conn.PeerPubKeyHash tells afterwards who answered.
 func (l *Listener) Dial(addr string) (*Conn, error) {
 	remoteAddr, err := resolve(addr)
 	if err != nil {
 		return nil, err
 	}
-	return l.dial(remoteAddr, nil, false)
+	return l.dial(remoteAddr, nil)
 }
 
-// DialWithCrypto opens a connection to a peer whose identity key is known:
-// data flows at once, but the first packet has no forward secrecy
-func (l *Listener) DialWithCrypto(addr string, pubKeyIdRcv *ecdh.PublicKey) (*Conn, error) {
+// DialWithHash is Dial for a peer whose ID is known, from DNS for instance
+// (see Listener.PubKeyHash): the connection is made only with the peer whose
+// identity key has this hash
+func (l *Listener) DialWithHash(addr string, pubKeyHash [hashSize]byte) (*Conn, error) {
 	remoteAddr, err := resolve(addr)
 	if err != nil {
 		return nil, err
 	}
-	return l.dial(remoteAddr, pubKeyIdRcv, true)
-}
-
-// PubKeyFromHex parses an identity key as printed by a peer, with or
-// without a 0x prefix
-func PubKeyFromHex(s string) (*ecdh.PublicKey, error) {
-	b, err := hex.DecodeString(strings.TrimPrefix(s, "0x"))
-	if err != nil {
-		return nil, err
-	}
-	return ecdh.X25519().NewPublicKey(b)
+	return l.dial(remoteAddr, pubKeyHash[:])
 }
 
 func resolve(addr string) (netip.AddrPort, error) {
@@ -52,11 +42,17 @@ func resolve(addr string) (netip.AddrPort, error) {
 	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
 }
 
-func (l *Listener) dial(remoteAddr netip.AddrPort, pubKeyIdRcv *ecdh.PublicKey, withCrypto bool) (*Conn, error) {
-	prvKeyEp, err := generateKey()
+// dial creates the connection with a new ephemeral key, whose first 8 bytes
+// are the connId. Nothing is sent before the first Flush.
+func (l *Listener) dial(remoteAddr netip.AddrPort, wantIdRcv []byte) (*Conn, error) {
+	prvKeyEp, err := mlkem.GenerateKey768()
 	if err != nil {
 		return nil, err
 	}
-	connId := binary.LittleEndian.Uint64(prvKeyEp.PublicKey().Bytes())
-	return l.newConn(connId, remoteAddr, prvKeyEp, pubKeyIdRcv, nil, true, withCrypto)
+	hs := &handshake{
+		prvKeyEp:  prvKeyEp,
+		pubKeyEp:  prvKeyEp.EncapsulationKey().Bytes(),
+		wantIdRcv: wantIdRcv,
+	}
+	return l.newConn(binary.LittleEndian.Uint64(hs.pubKeyEp), remoteAddr, true, hs)
 }

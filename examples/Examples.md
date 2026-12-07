@@ -75,7 +75,7 @@ func main() {
     }
     defer listener.Close()
 
-    // Connect to server (in-band key exchange, 1-RTT)
+    // Connect to server (asks for its identity key first, then the handshake)
     conn, err := listener.Dial("127.0.0.1:8888")
     if err != nil {
         log.Fatal(err)
@@ -123,44 +123,80 @@ listener, err := qotp.Listen(
 )
 ```
 
-## Example 4: Deterministic Identity Key
+## Example 4: Deterministic Keys
 
-Use a seed to generate a reproducible identity key. Useful for:
-- Reconnecting with the same identity
-- Out-of-band key exchange (0-RTT)
+Use a seed to derive a peer's two keys, the identity key (ML-KEM-768) and the
+signing key (ML-DSA-65), from one secret. Useful for:
+- Keeping the same identity across restarts
+- Having a stable ID (the hash over both keys) that peers can check
 
 ```go
 // From raw bytes
-var seed [32]byte
+var seed [64]byte
 copy(seed[:], someBytes)
 listener, err := qotp.Listen(qotp.WithSeed(seed))
 
 // From a hex string in a config file
 b, _ := hex.DecodeString("1234567890abcdef...")
-listener, err := qotp.Listen(qotp.WithSeed([32]byte(b)))
+listener, err := qotp.Listen(qotp.WithSeed([64]byte(b)))
+
+// The listener's ID: 32 bytes, small enough for a DNS record
+id := listener.PubKeyHash()
 ```
 
-## Example 5: 0-RTT Connection (Out-of-band Keys)
+## Example 5: Knowing Who the Peer Is
 
-If you know the server's public key in advance, you can send data immediately without waiting for handshake.
+A peer's ID is a SHA3-256 hash over its identity key and its signing key. The
+identity keys themselves are 1184 bytes, too large to hand out beside an
+address, so the peers exchange them in the handshake and each proves that it
+holds its own.
 
 ```go
-// Server: use a deterministic key so clients can know it
-serverListener, _ := qotp.Listen(
-    qotp.WithListenAddr("0.0.0.0:8888"),
-    qotp.WithSeed(serverSeed),
-)
-// Server's public key can be shared out-of-band
+// Client: connect only to the peer with this ID, or the dial fails
+clientListener, _ := qotp.Listen(qotp.WithSeed(clientSeed))
+conn, err := clientListener.DialWithHash("127.0.0.1:8888", id)
 
-// Client: connect with the server's public key, as printed by the server
-clientListener, _ := qotp.Listen()
-pubKey, _ := qotp.PubKeyFromHex("0xaabbccdd...")
-conn, err := clientListener.DialWithCrypto("127.0.0.1:8888", pubKey)
-
-// Can send data immediately (0-RTT)
 stream := conn.Stream(0)
-stream.Write([]byte("instant message"))
+stream.Write([]byte("hello"))
 ```
+
+Both sides can ask who the peer is. The answer is there once the handshake
+has proven it:
+
+```go
+// Server, in the Loop callback
+if peer, proven := stream.PeerPubKeyHash(); proven {
+    fmt.Printf("request from %x\n", peer)
+}
+```
+
+A peer that should not be recognized from one connection to the next uses a
+listener without a seed: its keys, and so its ID, are new.
+
+### Signing what the protocol on top sends
+
+The ID also names the peer's signing key, which QOTP itself never uses or
+sends. A protocol on top signs with it, and anyone who has the signing key and
+the hash of the identity key can trace the signature to the ID, with or
+without a connection:
+
+```go
+// The signer: sends pubKeySig, pubKeyIdHash and the signature along
+prvKeySig := listener.PrvKeySig() // *mldsa.PrivateKey, ML-DSA-65
+sig, _ := prvKeySig.Sign(nil, msg, &mldsa.Options{})
+pubKeySig, pubKeyIdHash := prvKeySig.PublicKey().Bytes(), listener.PubKeyIdHash()
+
+// Anyone, later: is this signed by the peer with this ID?
+if qotp.PubKeyHash(pubKeyIdHash, pubKeySig) == id {
+    pk, _ := mldsa.NewPublicKey(mldsa.MLDSA65(), pubKeySig)
+    err := mldsa.Verify(pk, msg, sig, &mldsa.Options{})
+}
+```
+
+What is signed should include the signer's ID: the handshake proves that a
+peer holds its identity key, not its signing key. To use a signing key of your
+own, pass `qotp.WithPrvKeySig(key)`; without it and without a seed, the
+listener makes a new one.
 
 ## Example 6: Multiple Streams
 
@@ -265,7 +301,15 @@ listener, err := qotp.Listen(
 )
 ```
 
-Connections start at a conservative 1232 bytes and negotiate up to `min(local, remote)` maxPayload. Every packet carries the sender's `maxPayload`, so a path MTU change reaches the peer on the next packet.
+Connections start at a conservative 1232 bytes and negotiate up to `min(local, remote)` maxPayload. A peer sends its `maxPayload` on its packets until one of them has been acknowledged.
+
+A listener holds at most 4096 handshakes that peers have started and not finished, about 300 bytes each; above that the oldest is dropped. To change the limit:
+
+```go
+listener, err := qotp.Listen(
+    qotp.WithMaxHalfOpen(65536),
+)
+```
 
 ## Example 11: Wireshark Debugging
 
@@ -390,7 +434,7 @@ if stream.LatePackets() > 0 {
 }
 ```
 
-Close (FIN) and key updates are always reliable, even on unreliable streams.
+Close (FIN) is always reliable, even on unreliable streams.
 
 ---
 
@@ -403,8 +447,10 @@ Close (FIN) and key updates are always reliable, even on unreliable streams.
 | `Listen(options...)` | Create a new listener |
 | `WithListenAddr(addr)` | Bind to specific address |
 | `WithMaxPayload(maxPayload)` | Set max UDP payload (default: interfaceMTU - 48) |
-| `WithSeed(seed)` | Deterministic key from 32 bytes |
-| `WithPrvKeyId(key)` | Use specific private key |
+| `WithSeed(seed)` | Both keys from 64 bytes: a stable ID |
+| `WithPrvKeyId(key)` | Use a specific identity key (ML-KEM-768) |
+| `WithPrvKeySig(key)` | Use a specific signing key (ML-DSA-65) |
+| `WithMaxHalfOpen(n)` | Unfinished handshakes held (default 4096) |
 | `WithKeyLogWriter(w)` | Log keys for Wireshark |
 | `WithNetworkConn(conn)` | Custom network (for testing) |
 
@@ -417,17 +463,20 @@ Close (FIN) and key updates are always reliable, even on unreliable streams.
 | `Listen(timeout, now)` | Receive one packet (low-level) |
 | `Flush(now)` | Send pending data (low-level) |
 | `HasActiveStreams()` | Check for active streams |
-| `Dial("host:port")` | Connect, in-band key exchange (1-RTT) |
-| `DialWithCrypto("host:port", pubKey)` | Connect to a known identity key (0-RTT) |
-| `PubKeyFromHex(hex)` | Parse an identity key as printed by a peer (package function) |
+| `Dial("host:port")` | Connect to whoever answers at the address |
+| `DialWithHash("host:port", id)` | Connect only to the peer with this ID |
+| `PubKeyHash()` | The listener's ID: a hash over its identity key and its signing key |
+| `PubKeyIdHash()` | The hash of the identity key, handed out with a signature |
+| `PrvKeySig()` | The signing key, for the protocol on top |
 
 ### Connection Methods
 
-`Dial` and `DialWithCrypto` return a `*Conn`:
+`Dial` and `DialWithHash` return a `*Conn`:
 
 | Method | Description |
 |--------|-------------|
 | `Stream(id)` | Get or create stream |
+| `PeerPubKeyHash()` | The peer's ID, once the handshake has proven it |
 | `HasActiveStreams()` | Check for active streams |
 
 ### Stream Methods
@@ -438,7 +487,7 @@ Close (FIN) and key updates are always reliable, even on unreliable streams.
 | `Write(data)` | Queue data for sending |
 | `Close()` | Initiate graceful close |
 | `Ping()` | Send best-effort ping for RTT measurement |
-| `SetReliable(bool)` | Toggle retransmission (default true; set before first Write). Carried in the high bit of the wire stream ID, so IDs are limited to 2^31-1 |
+| `SetReliable(bool)` | Toggle retransmission (default true; set before first Write). Carried as a flag on every packet of the stream |
 | `SetGapTimeoutNano(nano)` | How long an unreliable stream waits for a missing packet before skipping it (default 100ms) |
 | `RTTNano()` | Smoothed RTT estimate (0 until first sample) |
 | `RTTVarNano()` | RTT variation (jitter) estimate |
@@ -480,13 +529,12 @@ constructors — is already unexported. The remaining judgement calls are below.
 | All `Dial*` methods | Connection establishment |
 | `Loop`, `Close`, `HasActiveStreams` | Core API |
 | Stream's `Read`, `Write`, `Close`, state checks | Core stream API |
-| `Ping`, `StreamID`, `ConnID` | Useful utilities |
+| `Ping`, `StreamID`, `ConnID`, `PeerPubKeyHash` | Useful utilities |
 
 ### Missing API (Consider Adding)
 
 | Method | Description |
 |--------|-------------|
-| `Listener.PublicKey()` | Get identity public key for sharing (needed for 0-RTT) |
 | `Listener.LocalAddr()` | Get listen address |
 
 ### Recommended Cleanup

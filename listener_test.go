@@ -3,13 +3,15 @@ package qotp
 import (
 	"bytes"
 	"context"
-	"crypto/ecdh"
+	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/rand"
+	"crypto/sha3"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	mrand "math/rand/v2"
 	"net/netip"
 	"strings"
 	"testing"
@@ -19,32 +21,15 @@ import (
 )
 
 var (
-	testPrvSeed1   = [32]byte{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
-	testPrvSeed2   = [32]byte{2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}
-	testPrvKey1, _ = ecdh.X25519().NewPrivateKey(testPrvSeed1[:])
-	testPrvKey2, _ = ecdh.X25519().NewPrivateKey(testPrvSeed2[:])
-
-	hexPubKey1 = fmt.Sprintf("0x%x", testPrvKey1.PublicKey().Bytes())
+	testPrvSeed1   = [mlkem.SeedSize]byte{1, 31: 1}
+	testPrvSeed2   = [mlkem.SeedSize]byte{2, 31: 2}
+	testPrvKey1, _ = mlkem.NewDecapsulationKey768(testPrvSeed1[:])
+	testPrvKey2, _ = mlkem.NewDecapsulationKey768(testPrvSeed2[:])
 )
 
 // =============================================================================
 // TEST HELPER
 // =============================================================================
-
-func testDecode(l *Listener, encData []byte, rAddr netip.AddrPort) (*Conn, []byte, cryptoMsgType, error) {
-	if len(encData) < minPacketSize {
-		return nil, nil, 0, fmt.Errorf("packet too small: %d bytes", len(encData))
-	}
-
-	header := encData[0]
-	if version := header & 0x1F; version != cryptoVersion {
-		return nil, nil, 0, errors.New("unsupported version")
-	}
-	msgType := cryptoMsgType(header >> 5)
-
-	c, payload, _, err := decodePacket(l, encData, rAddr, msgType)
-	return c, payload, msgType, err
-}
 
 func getTestRemoteAddrPort() netip.AddrPort {
 	addr, _ := netip.ParseAddr("127.0.0.1")
@@ -86,8 +71,52 @@ func TestListen_WithSeed(t *testing.T) {
 	listener, err := Listen(WithSeed(testPrvSeed1))
 	assert.NoError(t, err)
 	assert.NotNil(t, listener)
-	assert.Equal(t, testPrvKey1.PublicKey().Bytes(), listener.prvKeyId.PublicKey().Bytes())
+	assert.Equal(t, testPrvKey1.EncapsulationKey().Bytes(), listener.prvKeyId.EncapsulationKey().Bytes())
 	defer listener.Close()
+}
+
+// One seed gives both keys, and so the same ID every time
+func TestListen_WithSeed_BothKeys(t *testing.T) {
+	l1, err := Listen(WithNetworkConn(&testSocket{}), WithSeed(testPrvSeed1))
+	assert.NoError(t, err)
+	l2, err := Listen(WithNetworkConn(&testSocket{}), WithSeed(testPrvSeed1))
+	assert.NoError(t, err)
+	other, err := Listen(WithNetworkConn(&testSocket{}), WithSeed(testPrvSeed2))
+	assert.NoError(t, err)
+
+	assert.Equal(t, l1.PubKeyHash(), l2.PubKeyHash())
+	assert.Equal(t, l1.PrvKeySig().Bytes(), l2.PrvKeySig().Bytes())
+	assert.NotEqual(t, l1.PubKeyHash(), other.PubKeyHash())
+	assert.NotEqual(t, l1.PrvKeySig().Bytes(), other.PrvKeySig().Bytes())
+	assert.Len(t, l1.PrvKeySig().PublicKey().Bytes(), mldsa.MLDSA65PublicKeySize)
+}
+
+// The signing key is given, or the listener makes a new one. Either way the
+// ID names it, and what the listener hands out lets anyone compute that ID.
+func TestListen_SigningKey(t *testing.T) {
+	prvKeySig, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	assert.NoError(t, err)
+	given, err := Listen(WithNetworkConn(&testSocket{}), WithPrvKeyId(testPrvKey1), WithPrvKeySig(prvKeySig))
+	assert.NoError(t, err)
+	assert.Equal(t, prvKeySig, given.PrvKeySig())
+
+	random1, err := Listen(WithNetworkConn(&testSocket{}), WithPrvKeyId(testPrvKey1))
+	assert.NoError(t, err)
+	random2, err := Listen(WithNetworkConn(&testSocket{}), WithPrvKeyId(testPrvKey1))
+	assert.NoError(t, err)
+	assert.NotEqual(t, random1.PrvKeySig().Bytes(), random2.PrvKeySig().Bytes())
+	assert.NotEqual(t, random1.PubKeyHash(), random2.PubKeyHash(), "the same identity key, another signing key: another ID")
+	assert.Equal(t, random1.PubKeyIdHash(), random2.PubKeyIdHash())
+
+	for _, l := range []*Listener{given, random1, random2} {
+		assert.Equal(t, sha3.Sum256(testPrvKey1.EncapsulationKey().Bytes()), l.PubKeyIdHash())
+		assert.Equal(t, l.PubKeyHash(), PubKeyHash(l.PubKeyIdHash(), l.PrvKeySig().PublicKey().Bytes()))
+	}
+
+	notMLDSA65, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	assert.NoError(t, err)
+	_, err = Listen(WithNetworkConn(&testSocket{}), WithPrvKeySig(notMLDSA65))
+	assert.ErrorContains(t, err, "ML-DSA-65")
 }
 
 func TestListen_WithPrvKeyId(t *testing.T) {
@@ -114,15 +143,15 @@ func TestListen_WithMaxPayload_BelowFloor(t *testing.T) {
 	defer listener.Close()
 }
 
-// The key log exists so that DecryptWithSecrets can open a capture. Run both
-// handshakes through the real encode/decode path with a writer on each side
-// and check that what was logged actually decrypts what went over the wire.
+// The key log exists so that DecryptWithSecrets can open a capture. Run the
+// handshake with a writer on each side and check that what was logged
+// decrypts what went over the wire.
 func TestListen_KeyLog_DecryptsCapture(t *testing.T) {
-	// Returns the secret logged under label for connId, or nil.
-	logged := func(buf *bytes.Buffer, label string, connId uint64) []byte {
+	// Returns the secret logged for connId, or nil
+	logged := func(buf *bytes.Buffer, connId uint64) []byte {
 		for _, line := range strings.Split(buf.String(), "\n") {
 			f := strings.Fields(line)
-			if len(f) == 3 && f[0] == label && f[1] == fmt.Sprintf("%x", connId) {
+			if len(f) == 3 && f[0] == "QOTP_SHARED_SECRET" && f[1] == fmt.Sprintf("%x", connId) {
 				b, err := hex.DecodeString(f[2])
 				assert.NoError(t, err)
 				return b
@@ -130,84 +159,51 @@ func TestListen_KeyLog_DecryptsCapture(t *testing.T) {
 		}
 		return nil
 	}
-	newL := func(id *ecdh.PrivateKey, buf *bytes.Buffer) *Listener {
-		return &Listener{connMap: newSharedLinkedMap[uint64, *Conn](), prvKeyId: id,
-			maxPayload: 1452, keyLogWriter: buf}
-	}
-	userData := func(t *testing.T, plain []byte) []byte {
+	userData := func(plain []byte) []byte {
 		_, d, err := decodeProto(plain)
 		assert.NoError(t, err)
 		return d
 	}
-	rAddr := getTestRemoteAddrPort()
 
-	t.Run("0-RTT", func(t *testing.T) {
-		var logA, logB bytes.Buffer
-		lA, lB := newL(prvIdAlice, &logA), newL(prvIdBob, &logB)
-		cA, err := lA.dial(rAddr, prvIdBob.PublicKey(), true)
-		assert.NoError(t, err)
+	var logA, logB bytes.Buffer
+	lA, lB := createTestListeners()
+	lA.keyLogWriter, lB.keyLogWriter = &logA, &logB
 
-		// Alice -> Bob: InitCryptoSnd, sealed to Bob's identity key
-		p := &payloadHeader{maxPayload: 1452, streamId: 1}
-		initPkt, err := cA.encode(p, []byte("hello"), initCryptoSnd)
-		assert.NoError(t, err)
-		cB, _, _, err := decodePacket(lB, initPkt, rAddr, initCryptoSnd)
-		assert.NoError(t, err)
-		// Bob -> Alice: InitCryptoRcv, then Alice sends a Data packet
-		replyPkt, err := cB.encode(p, []byte("hi"), initCryptoRcv)
-		assert.NoError(t, err)
-		_, _, _, err = decodePacket(lA, replyPkt, rAddr, initCryptoRcv)
-		assert.NoError(t, err)
-		cA.phase = phaseReady
-		dataPkt, err := cA.encode(p, []byte("data"), data)
-		assert.NoError(t, err)
+	cA, err := lA.dial(getTestRemoteAddr(), nil)
+	assert.NoError(t, err)
+	now := uint64(secondNano)
+	cA.flushStream(cA.Stream(0), now)
+	assert.Nil(t, logged(&logA, cA.connId), "no key before the peer has answered")
+	receive(t, lB, sent(lA)...)
+	receive(t, lA, sent(lB)...)
+	cA.flushStream(cA.Stream(0), now)
+	initCtIdRcvPkt := sent(lA)[0]
+	receive(t, lB, initCtIdRcvPkt)
+	cB, _ := lB.connMap.get(cA.connId)
 
-		// Both sides logged both secrets, and they agree
-		ssId := logged(&logA, "QOTP_SHARED_SECRET_ID", cA.connId)
-		ss := logged(&logA, "QOTP_SHARED_SECRET", cA.connId)
-		assert.NotNil(t, ssId, "dialer must log the 0-RTT secret")
-		assert.NotNil(t, ss, "dialer must log the shared secret once the reply arrives")
-		assert.Equal(t, ssId, logged(&logB, "QOTP_SHARED_SECRET_ID", cA.connId))
-		assert.Equal(t, ss, logged(&logB, "QOTP_SHARED_SECRET", cA.connId))
+	// Both sides logged the session key, once, and they agree
+	key := logged(&logA, cA.connId)
+	assert.Equal(t, cA.sndKey, key)
+	assert.Equal(t, key, logged(&logB, cA.connId))
+	assert.Equal(t, 1, strings.Count(logA.String(), "\n"))
+	assert.Equal(t, 1, strings.Count(logB.String(), "\n"))
 
-		// ...and they open the capture
-		out, err := DecryptWithSecrets(initPkt, false, nil, ssId)
-		assert.NoError(t, err)
-		assert.Equal(t, []byte("hello"), userData(t, out))
-		out, err = DecryptWithSecrets(replyPkt, false, ss, nil)
-		assert.NoError(t, err)
-		assert.Equal(t, []byte("hi"), userData(t, out))
-		// A Data packet from the initiator is opened from the responder's side
-		out, err = DecryptWithSecrets(dataPkt, false, ss, nil)
-		assert.NoError(t, err)
-		assert.Equal(t, []byte("data"), userData(t, out))
-	})
+	// ...and it opens the capture, in both directions
+	p := &payloadHeader{maxPayload: 1452, streamId: 1}
+	fromA, err := cA.encode(p, []byte("hello"), data)
+	assert.NoError(t, err)
+	fromB, err := cB.encode(p, []byte("hi"), data)
+	assert.NoError(t, err)
 
-	t.Run("1-RTT", func(t *testing.T) {
-		var logA, logB bytes.Buffer
-		lA, lB := newL(prvIdAlice, &logA), newL(prvIdBob, &logB)
-		cA, err := lA.dial(rAddr, nil, false)
-		assert.NoError(t, err)
-
-		initPkt, err := cA.encode(nil, nil, initSnd)
-		assert.NoError(t, err)
-		cB, _, _, err := decodePacket(lB, initPkt, rAddr, initSnd)
-		assert.NoError(t, err)
-		p := &payloadHeader{maxPayload: 1452, streamId: 1}
-		replyPkt, err := cB.encode(p, []byte("hi"), initRcv)
-		assert.NoError(t, err)
-		_, _, _, err = decodePacket(lA, replyPkt, rAddr, initRcv)
-		assert.NoError(t, err)
-
-		ss := logged(&logA, "QOTP_SHARED_SECRET", cA.connId)
-		assert.NotNil(t, ss)
-		assert.Equal(t, ss, logged(&logB, "QOTP_SHARED_SECRET", cA.connId))
-		assert.Nil(t, logged(&logA, "QOTP_SHARED_SECRET_ID", cA.connId), "no identity secret without 0-RTT")
-
-		out, err := DecryptWithSecrets(replyPkt, false, ss, nil)
-		assert.NoError(t, err)
-		assert.Equal(t, []byte("hi"), userData(t, out))
-	})
+	out, err := DecryptWithSecrets(initCtIdRcvPkt, false, key)
+	assert.NoError(t, err)
+	assert.Empty(t, userData(out), "InitCtIdRcv carries no stream data")
+	out, err = DecryptWithSecrets(fromA, false, key)
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("hello"), userData(out))
+	out, err = DecryptWithSecrets(fromB, true, key)
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("hi"), userData(out))
 }
 
 func TestListen_WithNetworkConn(t *testing.T) {
@@ -225,7 +221,7 @@ func TestListen_MultipleOptions(t *testing.T) {
 	)
 	assert.NoError(t, err)
 	assert.NotNil(t, listener)
-	assert.Equal(t, testPrvKey1.PublicKey().Bytes(), listener.prvKeyId.PublicKey().Bytes())
+	assert.Equal(t, testPrvKey1.EncapsulationKey().Bytes(), listener.prvKeyId.EncapsulationKey().Bytes())
 	assert.Equal(t, 1300, listener.maxPayload)
 	defer listener.Close()
 }
@@ -278,7 +274,7 @@ func TestListener_newConn_DuplicateConnId(t *testing.T) {
 	assert.NotNil(t, conn1)
 
 	// Try to create connection with same connId - should fail
-	_, err = listener.newConn(conn1.connId, getTestRemoteAddrPort(), testPrvKey1, nil, nil, true, false)
+	_, err = listener.newConn(conn1.connId, getTestRemoteAddrPort(), true, &handshake{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "already exists")
 }
@@ -326,91 +322,53 @@ func TestListener_cleanupConn_StaleCursorFallsBack(t *testing.T) {
 }
 
 // =============================================================================
-// DECODE ERROR TESTS
+// BAD PACKET TESTS
 // =============================================================================
 
-func TestListener_Decode_EmptyBuffer(t *testing.T) {
-	l := &Listener{
-		connMap:    newSharedLinkedMap[uint64, *Conn](),
-		prvKeyId:   testPrvKey1,
-		maxPayload: testMaxPayload,
+// Whatever arrives on the socket, Listen reports no error: on an open port
+// anyone can send anything, and a packet that cannot be processed must not
+// stop the loop. It is dropped, and the listener goes on serving.
+func TestListener_Listen_DropsBadPackets(t *testing.T) {
+	connPair := NewConnPair("alice", "bob")
+	connPair.Conn1.bandwidth = 0 // packets arrive at once
+	l, err := Listen(WithNetworkConn(connPair.Conn2), WithPrvKeyId(testPrvKey2))
+	assert.NoError(t, err)
+
+	packet := func(msgType cryptoMsgType, version uint8, size int) []byte {
+		pkt := bytes.Repeat([]byte{0xFF}, size)
+		pkt[0] = uint8(msgType)<<5 | version
+		return pkt
+	}
+	bad := map[string][]byte{
+		"one byte":                   {0x00},
+		"stray datagram":             bytes.Repeat([]byte{0x42}, 50),
+		"another version":            packet(data, cryptoVersion+1, 100),
+		"request not padded":         packet(initReqIdRcv, cryptoVersion, conservativeMTU-1),
+		"key that is none":           packet(initKeyEp, cryptoVersion, conservativeMTU),
+		"identity key that is none":  packet(initKeyIdSnd, cryptoVersion, conservativeMTU),
+		"reply, no connection":       packet(initCtEp, cryptoVersion, minSize(initCtEp)),
+		"InitCtIdRcv, no connection": packet(initCtIdRcv, cryptoVersion, conservativeMTU),
+		"Data, no connection":        packet(data, cryptoVersion, 100),
+	}
+	for name, pkt := range bad {
+		assert.NoError(t, connPair.Conn1.WriteToUDPAddrPort(pkt, netip.AddrPort{}, netip.Addr{}, 0))
+		_, err := connPair.senderToRecipientAll()
+		assert.NoError(t, err)
+
+		s, err := l.Listen(minDeadline, connPair.Conn2.localTime)
+		assert.NoError(t, err, name)
+		assert.Nil(t, s, name)
+		assert.Equal(t, 0, l.connMap.size(), name)
+		assert.Equal(t, 0, connPair.nrOutgoingPacketsReceiver(), name)
 	}
 
-	_, _, _, err := testDecode(l, []byte{}, getTestRemoteAddrPort())
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "too small")
-}
-
-func TestListener_Decode_TooSmall(t *testing.T) {
-	l := &Listener{
-		connMap:    newSharedLinkedMap[uint64, *Conn](),
-		prvKeyId:   testPrvKey1,
-		maxPayload: testMaxPayload,
-	}
-
-	_, _, _, err := testDecode(l, []byte{0x00}, getTestRemoteAddrPort())
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "too small")
-}
-
-func TestListener_Decode_InvalidVersion(t *testing.T) {
-	l := &Listener{
-		connMap:    newSharedLinkedMap[uint64, *Conn](),
-		prvKeyId:   testPrvKey1,
-		maxPayload: testMaxPayload,
-	}
-
-	buf := make([]byte, minPacketSize)
-	buf[0] = 0x1F // Version 31 (invalid)
-
-	_, _, _, err := testDecode(l, buf, getTestRemoteAddrPort())
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported version")
-}
-
-func TestListener_Decode_ConnNotFound_InitRcv(t *testing.T) {
-	l := &Listener{
-		connMap:    newSharedLinkedMap[uint64, *Conn](),
-		prvKeyId:   testPrvKey1,
-		maxPayload: testMaxPayload,
-	}
-
-	buf := make([]byte, minPacketSize)
-	buf[0] = byte(initRcv) << 5
-
-	_, _, _, err := testDecode(l, buf, getTestRemoteAddrPort())
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "not found")
-}
-
-func TestListener_Decode_ConnNotFound_InitCryptoRcv(t *testing.T) {
-	l := &Listener{
-		connMap:    newSharedLinkedMap[uint64, *Conn](),
-		prvKeyId:   testPrvKey1,
-		maxPayload: testMaxPayload,
-	}
-
-	buf := make([]byte, minPacketSize)
-	buf[0] = byte(initCryptoRcv) << 5
-
-	_, _, _, err := testDecode(l, buf, getTestRemoteAddrPort())
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "not found")
-}
-
-func TestListener_Decode_ConnNotFound_Data(t *testing.T) {
-	l := &Listener{
-		connMap:    newSharedLinkedMap[uint64, *Conn](),
-		prvKeyId:   testPrvKey1,
-		maxPayload: testMaxPayload,
-	}
-
-	buf := make([]byte, minPacketSize)
-	buf[0] = byte(data) << 5
-
-	_, _, _, err := testDecode(l, buf, getTestRemoteAddrPort())
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "not found")
+	// Still serving: a request for the identity key is answered
+	assert.NoError(t, connPair.Conn1.WriteToUDPAddrPort(encodeInit(initReqIdRcv, 7, nil), netip.AddrPort{}, netip.Addr{}, 0))
+	_, err = connPair.senderToRecipientAll()
+	assert.NoError(t, err)
+	_, err = l.Listen(minDeadline, connPair.Conn2.localTime)
+	assert.NoError(t, err)
+	assert.Equal(t, 1, connPair.nrOutgoingPacketsReceiver())
 }
 
 // =============================================================================
@@ -421,7 +379,7 @@ func runDataTransferTest(t *testing.T, testDataSize int, maxIterations int,
 	dataLossFunc func(int) bool, ackLossFunc func(int) bool,
 	latencyNano uint64, testName string) {
 
-	connA, listenerB, connPair := setupStreamTest(t)
+	connA, listenerB, connPair := setupDialTest(t) // the handshake is part of the transfer
 
 	connPair.Conn1.latencyNano = latencyNano
 	connPair.Conn2.latencyNano = latencyNano
@@ -463,13 +421,13 @@ func runDataTransferTest(t *testing.T, testDataSize int, maxIterations int,
 				}
 			}
 
-			if len(toDrop) > 0 {
-				err = connPair.dropSender(toDrop...)
-				assert.NoError(t, err)
-			}
-
+			// Deliver first: dropping renumbers what is left in the queue
 			if len(toSend) > 0 {
 				_, err = connPair.senderToRecipient(toSend...)
+				assert.NoError(t, err)
+			}
+			if len(toDrop) > 0 {
+				err = connPair.dropSender()
 				assert.NoError(t, err)
 			}
 		}
@@ -508,13 +466,12 @@ func runDataTransferTest(t *testing.T, testDataSize int, maxIterations int,
 				}
 			}
 
-			if len(toDrop) > 0 {
-				err = connPair.dropReceiver(toDrop...)
-				assert.NoError(t, err)
-			}
-
 			if len(toSend) > 0 {
 				_, err = connPair.recipientToSender(toSend...)
+				assert.NoError(t, err)
+			}
+			if len(toDrop) > 0 {
+				err = connPair.dropReceiver()
 				assert.NoError(t, err)
 			}
 		}
@@ -541,11 +498,12 @@ func TestListener_DataTransfer_50PercentLoss(t *testing.T) {
 	maxRetry = 10
 	defer func() { maxRetry = 5 }()
 
-	runDataTransferTest(t, 10*1024, 1000,
-		func(counter int) bool { return counter%2 == 0 },
-		func(counter int) bool { return counter%2 == 0 },
-		50*msNano,
-		"50% Loss")
+	// A seeded coin, not every second packet: the handshake's first flight is
+	// two packets, and a strict alternation would lose the same one forever
+	coin := mrand.New(mrand.NewPCG(1, 2))
+	lose := func(int) bool { return coin.IntN(2) == 0 }
+
+	runDataTransferTest(t, 10*1024, 1000, lose, lose, 50*msNano, "50% Loss")
 }
 
 func TestListener_DataTransfer_10PercentLoss(t *testing.T) {
@@ -681,7 +639,7 @@ func TestListener_Bidirectional_MultipleStreams(t *testing.T) {
 	assert.NoError(t, err)
 	defer listenerBob.Close()
 
-	connAlice, err := listenerAlice.DialWithCrypto(listenerBob.localConn.LocalAddrString(), testPrvKey2.PublicKey())
+	connAlice, err := listenerAlice.DialWithHash(listenerBob.localConn.LocalAddrString(), listenerBob.PubKeyHash())
 	assert.NoError(t, err)
 
 	numStreams := 20

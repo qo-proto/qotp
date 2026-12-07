@@ -2,7 +2,7 @@ package qotp
 
 import (
 	"bytes"
-	"crypto/ecdh"
+	"crypto/mlkem"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,36 +12,55 @@ import (
 	"sync/atomic"
 )
 
-// secrets a direction accepts: the current one plus its neighbours while a
-// key change is in flight
-type secrets struct {
-	prev, cur, next []byte
+// handshake is what the dialing peer, Snd, holds until its session key is
+// settled. Each of the three ML-KEM key pairs gives one part of that key
+// (see part): Snd's ephemeral pair, for forward secrecy, and the identity
+// pair of each peer, which proves its owner.
+type handshake struct {
+	prvKeyEp  *mlkem.DecapsulationKey768 // opens ctEp
+	pubKeyEp  []byte
+	wantIdRcv []byte // the ID Rcv must have, nil for any
+
+	partEp, partIdSnd, partIdRcv []byte         // nil until the reply has arrived
+	ctIdRcv                      []byte         // made from Rcv's identity key, sent in InitCtIdRcv
+	idRcv                        [hashSize]byte // Rcv's ID
 }
 
-// keyState is the sending side: our ephemeral key and its replacement once a
-// rotation starts
-type keyState struct {
-	secrets
-	prvKeyEp     *ecdh.PrivateKey
-	prvKeyEpNext *ecdh.PrivateKey
+// complete reports whether all three parts of the session key are known
+func (h *handshake) complete() bool {
+	return h.partEp != nil && h.partIdSnd != nil && h.partIdRcv != nil
 }
 
-// rcvKeyState is the receiving side: the peer's public keys, and a private
-// key to answer the next rotation with
-type rcvKeyState struct {
-	secrets
-	prvKeyEpNext *ecdh.PrivateKey
-	pubKeyEp     *ecdh.PublicKey
-	pubKeyEpNext *ecdh.PublicKey
+// halfOpen is all the dialed peer, Rcv, keeps of a handshake that is not
+// finished: no connection, no key and no ciphertext, only the parts of the
+// session key it has made. It is held for an address nobody has proven, so
+// it is small, and the listener holds a limited number (see keepHalfOpen).
+type halfOpen struct {
+	remoteAddr netip.AddrPort // the handshake belongs to the address that started it
+	lastNano   uint64         // when its last request arrived
+	// One part for each reply sent: a repeated request draws a new
+	// ciphertext, and Rcv cannot tell which of the replies Snd goes on with
+	partsEp    [][]byte
+	partsIdSnd []idPart
+}
+
+// idPart is a part made from Snd's identity key, with the ID that key gives Snd
+type idPart struct {
+	part []byte
+	id   [hashSize]byte
 }
 
 type connPhase int
 
 const (
-	phaseCreated  connPhase = iota // nothing sent
-	phaseInitSent                  // init sent, awaiting reply
-	phaseReady                     // handshake complete
+	phaseInit  connPhase = iota // the session key is not known yet
+	phaseKeyed                  // Snd: session key derived, Rcv has yet to answer under it
+	phaseReady                  // the peer has proven that it holds the session key
 )
+
+// maxEarlyData is how many Data packets Snd sends along with InitCtIdRcv,
+// before Rcv has answered. If InitCtIdRcv is lost, Rcv can open none of them.
+const maxEarlyData = 1
 
 // conn is a connection to one peer, multiplexing streams.
 //
@@ -56,13 +75,21 @@ type Conn struct {
 	localAddr netip.Addr
 	listener  *Listener
 
-	snCrypto    uint64
-	pubKeyIdRcv *ecdh.PublicKey
-	sndKeys     *keyState
-	rcvKeys     *rcvKeyState
+	snCrypto uint64
+	hs       *handshake // the dialing peer's, nil once the handshake is over
+	// The session key seals both directions. Each ratchets on its own when
+	// its sequence numbers run out; the previous key still opens packets in
+	// flight across the peer's ratchet.
+	sndKey     []byte
+	rcvKey     []byte
+	rcvKeyPrev []byte
+	// The peer's ID, the hash of its identity key, once the handshake has
+	// proven it. Read by user goroutines.
+	peerId atomic.Pointer[[hashSize]byte]
 
-	initMsgType cryptoMsgType
-	phase       connPhase
+	initiator bool // this side dialed
+	phase     connPhase
+	earlyData int // Data packets sent before the peer answered, see maxEarlyData
 
 	streams      *sharedLinkedMap[uint32, *Stream]
 	snd          *sender
@@ -80,10 +107,10 @@ type Conn struct {
 	// to find out from a missing ACK after an RTO
 	rwndAnnounceDue bool
 
-	// Sequence number of the newest packet a window was taken from: the
-	// window is a snapshot of free space, so an older packet arriving late
-	// carries a stale one. Reset with the receive key, as the peer's
-	// sequence number restarts with it.
+	// The place, in the peer's sending order, of the newest packet a window
+	// was taken from (see decode): the window is a snapshot of free space,
+	// so an older packet arriving late carries a stale one. Reset with the
+	// receive key, as the peer's sequence number restarts with it.
 	rcvSnHigh uint64
 
 	lastReadTimeNano uint64
@@ -93,20 +120,20 @@ type Conn struct {
 	deliveredBytes atomic.Uint64
 
 	mtu int // current max UDP payload
+	// True until the peer is known to have our maxPayload: it has
+	// acknowledged a packet that carried it, or, for Snd, answered
+	// InitCtIdRcv. Until then every packet that can carry it does, as any
+	// of them may be the first to arrive: every packet with a stream header
+	// except a close (see streamMaxPayload). Those are also the packets
+	// that are acknowledged, so the answer is never left open.
+	maxPayloadDue bool
 	// Largest wire size an ACK for a first transmission has proven; an ACK
 	// for a retransmit could answer either send
 	mtuConfirmed  int
 	mtuDowngraded bool
 
-	// The pending key update is re-attached once per RTO until acked
-	kuLastSentNano uint64
-	kuSendCount    uint
-	// A flag rather than a phase: a phase excluded the connection from
-	// sending new data, so data stalled for a packet the ack could have
-	// ridden along on
-	kuAckDue bool
-
-	// Untracked init packets are re-sent with backoff in phaseInitSent
+	// The dialing peer re-sends its handshake flight with backoff until the
+	// peer answers
 	initLastSentNano uint64
 	initSendCount    uint
 
@@ -131,23 +158,13 @@ func (c *Conn) HasActiveStreams() bool {
 	return false
 }
 
-// kuPending reports a KEY_UPDATE we initiated that the peer has not acked yet.
-func (c *Conn) kuPending() bool {
-	return c.sndKeys.prvKeyEpNext != nil && c.sndKeys.next == nil
-}
-
-// kuAckPending reports a KEY_UPDATE_ACK we owe the peer.
-func (c *Conn) kuAckPending() bool {
-	return c.kuAckDue && c.rcvKeys.prvKeyEpNext != nil
-}
-
-// kuAttachDue reports whether the pending KEY_UPDATE should ride on the next
-// packet: on first send, then once per RTO until acked.
-func (c *Conn) kuAttachDue(nowNano uint64) bool {
-	if !c.kuPending() {
-		return false
+// PeerPubKeyHash is the peer's ID, the SHA3-256 of its identity key, and
+// false until the handshake has proven that the peer holds that key
+func (c *Conn) PeerPubKeyHash() ([hashSize]byte, bool) {
+	if id := c.peerId.Load(); id != nil {
+		return *id, true
 	}
-	return c.kuLastSentNano == 0 || nowNano-c.kuLastSentNano > c.rtoNano()
+	return [hashSize]byte{}, false
 }
 
 // =============================================================================
@@ -194,8 +211,9 @@ func (c *Conn) observeMTU(pkt *sendPacket) {
 	}
 }
 
-// negotiateMTU runs on every packet; a downgrade is permanent because the
-// path, not the peer's advertisement, decided it
+// negotiateMTU runs on every packet that carries the peer's maxPayload; a
+// downgrade is permanent because the path, not the peer's advertisement,
+// decided it
 func (c *Conn) negotiateMTU(remoteMaxPayload uint16) {
 	if c.mtuDowngraded {
 		return
@@ -211,10 +229,6 @@ func (c *Conn) negotiateMTU(remoteMaxPayload uint16) {
 // goroutine; c.mu keeps the finished check and the insert atomic against
 // cleanupStream, or a concurrent cleanup could resurrect a finished stream.
 func (c *Conn) getOrCreateStream(streamID uint32) *Stream {
-	if streamID > maxStreamID { // the high bit is the wire reliability marker
-		return nil
-	}
-
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -231,107 +245,227 @@ func (c *Conn) getOrCreateStream(streamID uint32) *Stream {
 // Packet decoding (receive path)
 // =============================================================================
 
-func decodePacket(l *Listener, encData []byte, rAddr netip.AddrPort, msgType cryptoMsgType) (*Conn, []byte, uint64, error) {
-	connId := binary.LittleEndian.Uint64(encData[headerSize : headerSize+connIdSize])
+// answerRequest is Rcv's side of the first flight: each request draws one
+// reply, smaller than the request, and Rcv sends nothing else until Snd has
+// proven its address. The packet has passed the minSize check.
+func (l *Listener) answerRequest(encData []byte, rAddr netip.AddrPort, msgType cryptoMsgType, nowNano uint64) ([]byte, error) {
+	connId := binary.LittleEndian.Uint64(encData[headerSize:])
 
-	switch msgType {
-	case initSnd, initCryptoSnd:
-		conn, payload, err := decodeInitPacket(l, encData, rAddr, connId, msgType)
-		return conn, payload, 0, err
-	case initRcv, initCryptoRcv, data:
-		conn, exists := l.connMap.get(connId)
-		if !exists {
-			return nil, nil, 0, fmt.Errorf("connection not found: %d", connId)
+	// Our identity key is public: answered and forgotten
+	if msgType == initReqIdRcv {
+		return encodeInit(initKeyIdRcv, connId, l.identity), nil
+	}
+	// A late repeat for a handshake that is finished, or our own request
+	// sent back to us
+	if _, exists := l.connMap.get(connId); exists {
+		return nil, nil
+	}
+
+	// A handshake belongs to the address that started it. The ciphertexts
+	// then only ever go to that address, so whoever finishes the handshake
+	// received them there: a forged source address cannot be made the
+	// destination of a connection.
+	h, exists := l.halfOpen.get(connId)
+	if !exists {
+		h = &halfOpen{remoteAddr: rAddr}
+	}
+	// Snd sends each of the two requests maxRetry+1 times at most
+	if h.remoteAddr != rAddr || len(h.partsEp)+len(h.partsIdSnd) >= 2*(int(maxRetry)+1) {
+		return nil, nil
+	}
+
+	// The key and the ciphertext are needed here and never again: what the
+	// session key takes of them is in the part
+	value := initValue(msgType, encData)
+	ct, secret, err := seal(value[:pubKeySize])
+	if err != nil {
+		return nil, fmt.Errorf("handshake request %d: %w", msgType, err)
+	}
+	replyType := initCtEp
+	if msgType == initKeyEp {
+		h.partsEp = append(h.partsEp, part(secret, value, ct))
+	} else {
+		h.partsIdSnd = append(h.partsIdSnd, idPart{part(secret, value, ct), idOf(value)})
+		replyType = initCtIdSnd
+	}
+	h.lastNano = nowNano
+	l.keepHalfOpen(connId, h)
+	return encodeInit(replyType, connId, ct), nil
+}
+
+// finishHandshake is Rcv's side of the third flight. InitCtIdRcv brings the
+// last ciphertext and is sealed under the session key: if it opens, Snd
+// holds both its private keys and received our ciphertexts at the address
+// the handshake belongs to. Its identity and its address are real, and only
+// now does it get a connection.
+func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort) (*Conn, []byte, error) {
+	connId := binary.LittleEndian.Uint64(encData[headerSize:])
+	h, exists := l.halfOpen.get(connId)
+	if !exists || h.remoteAddr != rAddr {
+		return nil, nil, fmt.Errorf("connection not found: %d", connId)
+	}
+
+	ct := initValue(initCtIdRcv, encData)
+	secret, err := l.prvKeyId.Decapsulate(ct)
+	if err != nil {
+		return nil, nil, fmt.Errorf("InitCtIdRcv: %w", err)
+	}
+	partIdRcv := part(secret, l.identity, ct)
+
+	// Normally there is one part of each kind, and one key to try. A forged
+	// packet opens under none and changes nothing: a ciphertext not made
+	// for our key decapsulates to noise, without an error.
+	for _, partEp := range h.partsEp {
+		for _, idSnd := range h.partsIdSnd {
+			key := sessionKey(partEp, idSnd.part, partIdRcv)
+			payload, _, err := decryptPacket(initCtIdRcv, encData, false, key)
+			if err != nil {
+				continue
+			}
+			conn, err := l.newConn(connId, rAddr, false, nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			conn.setSessionKey(key)
+			conn.ready(idSnd.id)
+			l.halfOpen.remove(connId)
+			return conn, payload, nil
 		}
+	}
+	return nil, nil, errors.New("InitCtIdRcv: no session key opens it")
+}
+
+// decodePacket handles everything but the requests: it returns the payload
+// of a sealed packet, nil if there is nothing further to process. The packet
+// has passed the minSize check.
+func (l *Listener) decodePacket(encData []byte, rAddr netip.AddrPort, msgType cryptoMsgType, nowNano uint64) (*Conn, []byte, uint64, error) {
+	connId := binary.LittleEndian.Uint64(encData[headerSize:])
+	conn, exists := l.connMap.get(connId)
+
+	switch {
+	case !exists && msgType == initCtIdRcv:
+		conn, payload, err := l.finishHandshake(encData, rAddr)
+		return conn, payload, 0, err
+	case !exists && msgType == data && l.keepEarly(connId, encData, rAddr):
+		return nil, nil, 0, nil
+	case !exists:
+		return nil, nil, 0, fmt.Errorf("connection not found: %d", connId)
+	case msgType == initCtIdRcv || msgType == data:
 		payload, sn, err := conn.decode(encData, msgType)
 		return conn, payload, sn, err
 	}
-	return nil, nil, 0, fmt.Errorf("unknown message type: %v", msgType)
+	return conn, nil, 0, conn.decodeReply(encData, msgType, nowNano)
 }
 
-func decodeInitPacket(l *Listener, encData []byte, rAddr netip.AddrPort, connId uint64, msgType cryptoMsgType) (*Conn, []byte, error) {
-	var pubKeyIdSnd, pubKeyEpSnd *ecdh.PublicKey
-	var senderMaxPayload uint16
-	var payload []byte
-	var err error
+// decodeReply is Snd's side of the second flight. The replies are not
+// authenticated: a forged one leads to a session key Rcv does not share, and
+// the handshake fails. With the last of the three the session key is known.
+func (c *Conn) decodeReply(encData []byte, msgType cryptoMsgType, nowNano uint64) error {
+	hs := c.hs
+	if hs == nil {
+		return nil // a straggler of a finished handshake, or not ours to take: we were dialed
+	}
 
-	switch msgType {
-	case initSnd:
-		pubKeyIdSnd, pubKeyEpSnd, senderMaxPayload, err = decryptInitSnd(encData)
+	// The first reply is the first RTT sample, so the timers of the rest of
+	// the handshake fit the path. Karn: not if the requests were re-sent,
+	// the reply could answer either send.
+	if c.phase == phaseInit && c.initSendCount == 1 && c.srtt == 0 && nowNano > c.initLastSentNano {
+		c.updateRTT(nowNano - c.initLastSentNano)
+	}
+
+	// A repeat changes nothing
+	value := initValue(msgType, encData)
+	switch {
+	case msgType == initCtEp && hs.partEp == nil:
+		secret, err := hs.prvKeyEp.Decapsulate(value)
 		if err != nil {
-			return nil, nil, fmt.Errorf("decrypt InitSnd: %w", err)
+			return fmt.Errorf("InitCtEp: %w", err)
 		}
-		payload = []byte{} // InitSnd carries no proto payload
-	case initCryptoSnd:
-		pubKeyIdSnd, pubKeyEpSnd, payload, err = decryptInitCryptoSnd(encData, l.prvKeyId)
+		hs.partEp = part(secret, hs.pubKeyEp, value)
+
+	case msgType == initCtIdSnd && hs.partIdSnd == nil:
+		secret, err := c.listener.prvKeyId.Decapsulate(value)
 		if err != nil {
-			return nil, nil, fmt.Errorf("decrypt InitCryptoSnd: %w", err)
+			return fmt.Errorf("InitCtIdSnd: %w", err)
 		}
-	default:
-		return nil, nil, errors.New("invalid init message type")
+		hs.partIdSnd = part(secret, c.listener.identity, value)
+
+	case msgType == initKeyIdRcv && hs.partIdRcv == nil:
+		id := idOf(value)
+		if hs.wantIdRcv != nil && !bytes.Equal(id[:], hs.wantIdRcv) {
+			return errors.New("InitKeyIdRcv: identity key does not have the expected hash")
+		}
+		ct, secret, err := seal(value[:pubKeySize])
+		if err != nil {
+			return fmt.Errorf("InitKeyIdRcv: %w", err)
+		}
+		hs.partIdRcv, hs.ctIdRcv, hs.idRcv = part(secret, value, ct), ct, id
 	}
 
-	conn, err := l.getOrCreateConn(connId, rAddr, pubKeyIdSnd, pubKeyEpSnd, false, msgType == initCryptoSnd)
-	if err != nil {
-		return nil, nil, err
+	if c.phase == phaseInit && hs.complete() {
+		c.setSessionKey(sessionKey(hs.partEp, hs.partIdSnd, hs.partIdRcv))
+		c.phase = phaseKeyed
+		c.initSendCount = 0 // the next flight is due now, with its own retries
 	}
-	// InitCryptoSnd carries the peer's maxPayload in the proto payload instead
-	if msgType == initSnd {
-		conn.negotiateMTU(senderMaxPayload)
-	}
-
-	sharedSecret, err := conn.sndKeys.prvKeyEp.ECDH(pubKeyEpSnd)
-	if err != nil {
-		return nil, nil, fmt.Errorf("ECDH: %w", err)
-	}
-	conn.sndKeys.cur = sharedSecret
-	conn.rcvKeys.cur = sharedSecret //initially, both are the same, as sync is for free
-	l.logSecret("QOTP_SHARED_SECRET", connId, sharedSecret)
-	if msgType == initCryptoSnd && l.keyLogWriter != nil {
-		if ssId, err := l.prvKeyId.ECDH(pubKeyEpSnd); err == nil {
-			l.logSecret("QOTP_SHARED_SECRET_ID", connId, ssId)
-		}
-	}
-	return conn, payload, nil
+	return nil
 }
 
-// decode returns the payload and, for Data packets, the sequence number that
-// orders it against other packets from the peer (0 for init packets).
+func (c *Conn) setSessionKey(key []byte) {
+	c.sndKey, c.rcvKey = key, key // initially the same; each direction ratchets on its own
+	c.listener.logSecret("QOTP_SHARED_SECRET", c.connId, key)
+}
+
+// ready ends the handshake: the peer has sealed a packet under the session
+// key, which only the holder of its identity key could derive. What is left
+// of the handshake goes, and with it the ephemeral key: forward secrecy from
+// here on.
+func (c *Conn) ready(peerId [hashSize]byte) {
+	c.peerId.Store(&peerId)
+	c.phase = phaseReady
+	c.hs = nil
+}
+
+// decode opens a sealed packet. It returns the payload, nil for a packet
+// that is dropped without being an error, and for a Data packet its place in
+// the peer's sending order: one more than its sequence number, or 0 if it
+// has none.
 func (c *Conn) decode(encData []byte, msgType cryptoMsgType) ([]byte, uint64, error) {
 	switch msgType {
-	case initRcv:
-		sharedSecret, pubKeyIdRcv, pubKeyEpRcv, payload, err := decryptInitRcv(encData, c.sndKeys.prvKeyEp)
-		if err != nil {
-			return nil, 0, fmt.Errorf("decrypt InitRcv: %w", err)
+	case initCtIdRcv:
+		if c.initiator {
+			return nil, 0, nil // not ours to take
 		}
-		c.pubKeyIdRcv = pubKeyIdRcv
-		c.rcvKeys.pubKeyEp = pubKeyEpRcv
-		c.rcvKeys.cur = sharedSecret
-		c.sndKeys.cur = sharedSecret
-		c.listener.logSecret("QOTP_SHARED_SECRET", c.connId, sharedSecret)
-		return payload, 0, nil
-
-	case initCryptoRcv:
-		sharedSecret, pubKeyEpRcv, payload, err := decryptInitCryptoRcv(encData, c.sndKeys.prvKeyEp)
-		if err != nil {
-			return nil, 0, fmt.Errorf("decrypt InitCryptoRcv: %w", err)
-		}
-		c.rcvKeys.pubKeyEp = pubKeyEpRcv
-		c.rcvKeys.cur = sharedSecret
-		c.sndKeys.cur = sharedSecret
-		c.listener.logSecret("QOTP_SHARED_SECRET", c.connId, sharedSecret)
-		return payload, 0, nil
+		// A repeat: the first one made this connection (see finishHandshake)
+		payload, _, err := decryptPacket(initCtIdRcv, encData, false, c.rcvKey)
+		return payload, 0, err
 
 	case data:
-		secrets := [][]byte{c.rcvKeys.cur}
-		if c.rcvKeys.prev != nil {
-			secrets = append(secrets, c.rcvKeys.prev)
+		// Snd before its session key is known: nothing can be opened
+		if c.rcvKey == nil {
+			return nil, 0, nil
 		}
-		if c.rcvKeys.next != nil {
-			secrets = append(secrets, c.rcvKeys.next)
+		payload, sn, err := decryptPacket(data, encData, c.initiator, c.rcvKey)
+		if err != nil {
+			// Around a ratchet a packet may still be in flight under the
+			// previous key. It is older than every packet under the current
+			// key, whatever its sequence number: it has no place in the order.
+			if payload, _, err = decryptPacket(data, encData, c.initiator, c.rcvKeyPrev); err == nil {
+				return payload, 0, nil
+			}
+			// A ratchet is not announced: the first packet that opens under
+			// the peer's next key is the announcement
+			next := ratchet(c.rcvKey)
+			if payload, sn, err = decryptPacket(data, encData, c.initiator, next); err != nil {
+				return nil, 0, err
+			}
+			c.rcvKeyPrev, c.rcvKey = c.rcvKey, next
+			c.rcvSnHigh = 0 // the peer's sequence number restarts with its key
 		}
-		return decryptData(encData, c.isInitiator(), secrets)
-
+		if c.phase == phaseKeyed {
+			c.ready(c.hs.idRcv)
+			c.maxPayloadDue = false // Rcv has opened InitCtIdRcv, which carried it
+		}
+		return payload, sn + 1, nil
 	}
 	return nil, 0, fmt.Errorf("unexpected message type: %v", msgType)
 }
@@ -341,71 +475,24 @@ func (c *Conn) decode(encData []byte, msgType cryptoMsgType) ([]byte, uint64, er
 // =============================================================================
 
 func (c *Conn) encode(p *payloadHeader, userData []byte, msgType cryptoMsgType) ([]byte, error) {
-	var encData []byte
-	var err error
-
-	switch msgType {
-	case initSnd:
-		_, encData, err = encryptInitSnd(
-			c.listener.prvKeyId.PublicKey(),
-			c.sndKeys.prvKeyEp.PublicKey(),
-			c.listener.maxPayload,
-		)
-	case initCryptoSnd:
-		packetData := encodeProto(p, userData)
-		_, encData, err = encryptInitCryptoSnd(
-			c.pubKeyIdRcv,
-			c.listener.prvKeyId.PublicKey(),
-			c.sndKeys.prvKeyEp,
-			c.snCrypto,
-			packetData,
-		)
-	case initRcv, initCryptoRcv, data:
-		packetData := encodeProto(p, userData)
-		encData, err = encryptPacket(
-			msgType,
-			c.connId,
-			c.sndKeys.prvKeyEp,
-			c.listener.prvKeyId.PublicKey(),
-			c.rcvKeys.pubKeyEp,
-			c.sndKeys.cur,
-			c.snCrypto,
-			c.isInitiator(),
-			packetData,
-		)
-	default:
-		return nil, errors.New("unknown message type")
+	var ct []byte
+	if msgType == initCtIdRcv {
+		if c.hs == nil {
+			return nil, errors.New("handshake is over")
+		}
+		ct = c.hs.ctIdRcv
 	}
-
+	encData, err := encryptPacket(msgType, c.connId, ct, c.sndKey, c.snCrypto, c.initiator, encodeProto(p, userData))
 	if err != nil {
 		return nil, err
 	}
 
-	if msgType != data {
-		c.phase = phaseInitSent
-	}
-
+	// A nonce must not repeat under one key, so the key is ratcheted before
+	// the sequence number can wrap. The peer follows by trying its next key
+	// (see decode).
 	c.snCrypto++
-	// Halfway to overflow: start a rotation. >= so a failed keygen retries.
-	if c.snCrypto >= 1<<46 && c.sndKeys.prvKeyEpNext == nil {
-		newKey, err := generateKey()
-		if err != nil {
-			return nil, err
-		}
-		c.sndKeys.prvKeyEpNext = newKey
-		c.kuLastSentNano = 0
-		c.kuSendCount = 0
-	}
-
-	if c.snCrypto == 1<<47 {
-		if c.sndKeys.next == nil {
-			return nil, errors.New("key rotation not completed before overflow")
-		}
-		c.sndKeys.prev = c.sndKeys.cur
-		c.sndKeys.cur = c.sndKeys.next
-		c.sndKeys.next = nil
-		c.sndKeys.prvKeyEp = c.sndKeys.prvKeyEpNext
-		c.sndKeys.prvKeyEpNext = nil
+	if c.snCrypto == snRatchet {
+		c.sndKey = ratchet(c.sndKey)
 		c.snCrypto = 0
 	}
 	return encData, nil
@@ -417,19 +504,7 @@ func (c *Conn) encode(p *payloadHeader, userData []byte, msgType cryptoMsgType) 
 
 // processIncomingPayload applies a decoded payload. userData is nil for an
 // ACK-only packet, empty for a ping, and the data otherwise.
-func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint64, nowNano uint64) (*Stream, error) {
-	if len(p.keyUpdatePub) == pubKeySize {
-		if err := c.handlePeerKeyUpdate(p.keyUpdatePub); err != nil {
-			return nil, fmt.Errorf("key update failed: %w", err)
-		}
-	}
-
-	if len(p.keyUpdatePubAck) == pubKeySize {
-		if err := c.handleKeyUpdateAck(p.keyUpdatePubAck); err != nil {
-			return nil, fmt.Errorf("key update failed: %w", err)
-		}
-	}
-
+func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint64, nowNano uint64) *Stream {
 	if p.maxPayload > 0 {
 		c.negotiateMTU(p.maxPayload)
 	}
@@ -442,6 +517,9 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	if p.ack != nil {
 		ackedPkt, lostCount := c.snd.acknowledgeRange(p.ack, c.lossEpochNano)
 		if ackedPkt != nil {
+			if !ackedPkt.isClose { // a close does not carry it
+				c.maxPayloadDue = false
+			}
 			c.dataInFlight -= int(p.ack.len)
 			c.deliveredBytes.Add(uint64(p.ack.len))
 			// Before updateMeasurements, which may end the round that
@@ -459,7 +537,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	}
 
 	if userData == nil { // ACK-only: no stream header
-		return nil, nil
+		return nil
 	}
 
 	s := c.getOrCreateStream(p.streamId)
@@ -468,7 +546,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 		if c.rcv.isFinished(p.streamId) {
 			c.rcv.queueAck(p.streamId, p.streamOffset, uint16(len(userData)))
 		}
-		return nil, nil
+		return nil
 	}
 
 	if p.unreliable {
@@ -480,7 +558,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 			c.rwndAnnounceDue = true
 		}
 		c.rcv.checkGap(s.streamID, nowNano, s.gapTimeoutNano.Load())
-	} else { // ping, close or key update: still ACKed
+	} else { // ping or close: still ACKed
 		c.rcv.queueAck(s.streamID, p.streamOffset, 0)
 	}
 
@@ -496,72 +574,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 		s.sndClosed.Store(true)
 	}
 
-	return s, nil
-}
-
-func (c *Conn) handlePeerKeyUpdate(peerNewPubKeyBytes []byte) error {
-	peerNewPubKey, err := ecdh.X25519().NewPublicKey(peerNewPubKeyBytes)
-	if err != nil {
-		return err
-	}
-
-	// Retransmit of a previous round's KEY_UPDATE, already rotated past
-	if c.rcvKeys.pubKeyEp != nil &&
-		bytes.Equal(c.rcvKeys.pubKeyEp.Bytes(), peerNewPubKeyBytes) {
-		return nil
-	}
-
-	// Retransmit of the current round's
-	if c.rcvKeys.pubKeyEpNext != nil &&
-		bytes.Equal(c.rcvKeys.pubKeyEpNext.Bytes(), peerNewPubKeyBytes) {
-		c.kuAckDue = true
-		return nil
-	}
-
-	// New KEY_UPDATE: rotate first if the previous one is still pending
-	if c.rcvKeys.next != nil {
-		c.rcvKeys.prev = c.rcvKeys.cur
-		c.rcvKeys.cur = c.rcvKeys.next
-		c.rcvKeys.next = nil
-		c.rcvKeys.prvKeyEpNext = nil
-		c.rcvKeys.pubKeyEp = c.rcvKeys.pubKeyEpNext
-		c.rcvKeys.pubKeyEpNext = nil
-		c.rcvSnHigh = 0 // the peer's sequence number restarts with its key
-	}
-
-	newPriv, err := generateKey()
-	if err != nil {
-		return err
-	}
-	c.rcvKeys.prvKeyEpNext = newPriv
-	c.rcvKeys.pubKeyEpNext = peerNewPubKey
-
-	newSecret, err := c.rcvKeys.prvKeyEpNext.ECDH(peerNewPubKey)
-	if err != nil {
-		return err
-	}
-	c.rcvKeys.next = newSecret
-
-	c.kuAckDue = true
-	return nil
-}
-
-func (c *Conn) handleKeyUpdateAck(peerNewPubKeyBytes []byte) error {
-	if c.sndKeys.prvKeyEpNext == nil || c.sndKeys.next != nil { // retransmit
-		return nil
-	}
-
-	peerNewPubKey, err := ecdh.X25519().NewPublicKey(peerNewPubKeyBytes)
-	if err != nil {
-		return err
-	}
-
-	newSecret, err := c.sndKeys.prvKeyEpNext.ECDH(peerNewPubKey)
-	if err != nil {
-		return err
-	}
-	c.sndKeys.next = newSecret
-	return nil
+	return s
 }
 
 // =============================================================================
@@ -571,6 +584,25 @@ func (c *Conn) handleKeyUpdateAck(peerNewPubKeyBytes []byte) error {
 // flushStream sends at most one packet for the stream and returns the bytes
 // of payload sent and how long until the next send is due.
 func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
+	// Until the handshake is over only Snd has a connection, and it sends
+	// the handshake first. Rcv answered each request as it arrived (see
+	// answerRequest) and sends nothing on a timer: it has no proof of the
+	// peer's address, and a forged one must not draw more than was sent.
+	idleNano := minDeadline // how long to wait when there is nothing to send
+	if c.phase != phaseReady {
+		dueNano, err := c.flushHandshake(s, nowNano)
+		if err != nil {
+			return 0, 0, err
+		}
+		if dueNano == 0 {
+			return 0, 0, nil // sent: come back at once for the Data packet behind it
+		}
+		idleNano = min(idleNano, dueNano)
+		if c.phase == phaseInit {
+			return 0, idleNano, nil
+		}
+	}
+
 	ack := c.rcv.getSndAck()
 
 	// Expired best-effort packets are dropped, not retransmitted
@@ -579,17 +611,13 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// Also here, not only on arrival, for a sender that went silent mid-gap
 	c.rcv.checkGap(s.streamID, nowNano, s.gapTimeoutNano.Load())
 
-	// A lost KEY_UPDATE_ACK needs no timer: the peer's re-sent KEY_UPDATE
-	// asks for it again
-	isKeyUpdateAck := c.kuAckPending()
-	kuSendDue := c.kuAttachDue(nowNano)
-	// Give up only when the next re-send is due, so the last one gets its
-	// full response window
-	if kuSendDue && c.kuSendCount >= maxRetry {
-		return 0, 0, errors.New("key update: max retry attempts exceeded")
-	}
-
 	isBlockedByRwnd := c.dataInFlight+c.mtu > int(c.rcvWndSize)
+
+	// A packet that still carries our maxPayload has that much less room
+	mtu, probeMtu := c.mtu, conservativeMTU
+	if c.maxPayloadDue {
+		mtu, probeMtu = mtu-maxPayloadSize, probeMtu-maxPayloadSize
+	}
 	if !isBlockedByRwnd {
 		c.rwndProbeNano = 0
 	}
@@ -602,41 +630,17 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		return c.sendControlPacket(s, ack, nowNano)
 	}
 
-	// encodeAndWrite attaches key-update pubkeys from connection state, so
-	// reserve their space here. The MTU probe keeps the same reservations.
-	msgType := c.msgType()
-	effectiveMtu := c.mtu
-	if kuSendDue {
-		effectiveMtu -= pubKeySize
-	}
-	if isKeyUpdateAck {
-		effectiveMtu -= pubKeySize
-	}
-	probeMtu := effectiveMtu - (c.mtu - conservativeMTU)
-
 	// Retransmits are not blocked by the receive window: the data was counted
 	// in dataInFlight when first sent, and the gap filler must get through or
 	// the peer can never drain. While the window is closed the sender holds
 	// everything except that one packet (see readyToRetransmit).
 	splitData, offset, isClose, err := c.snd.readyToRetransmit(
-		s.streamID, ack, effectiveMtu, probeMtu, c.rtoNano(), msgType, nowNano, isBlockedByRwnd)
+		s.streamID, ack, mtu, probeMtu, c.rtoNano(), nowNano, isBlockedByRwnd)
 	if err != nil {
 		return 0, 0, err
 	}
 	if splitData != nil {
 		return c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, false)
-	}
-
-	// Inits carrying tracked 0-RTT data retransmit above; untracked inits
-	// (InitSnd, empty dials, InitRcv) are re-sent here with the same backoff
-	if c.phase == phaseInitSent && !c.snd.hasInFlight(s.streamID) {
-		if nowNano-c.initLastSentNano > backoff(c.rtoNano(), c.initSendCount) {
-			if c.initSendCount >= maxRetry {
-				return 0, 0, errors.New("handshake: max retry attempts exceeded")
-			}
-			c.initSendCount++
-			return c.sendControlPacket(s, ack, nowNano)
-		}
 	}
 
 	// The window is only learned from ACKs, and a peer with nothing to
@@ -648,7 +652,7 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// up: a peer refusing data is behaving correctly, and only silence (the
 	// read deadline) ends the connection.
 	if isBlockedByRwnd {
-		if ack == nil && !kuSendDue {
+		if ack == nil {
 			if waited := nowNano - c.rwndProbeNano; waited < c.rtoNano() {
 				return 0, c.rtoNano() - waited, nil
 			}
@@ -657,17 +661,17 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		return c.sendControlPacket(s, ack, nowNano)
 	}
 
-	if c.phase == phaseReady || c.phase == phaseCreated {
-		splitData, offset, isClose := c.snd.readyToSend(s.streamID, msgType, ack, effectiveMtu, !s.unreliable.Load())
+	// Before the peer has answered, new data is limited to what goes out
+	// along with InitCtIdRcv
+	if c.phase == phaseReady || c.earlyData < maxEarlyData {
+		splitData, offset, isClose := c.snd.readyToSend(s.streamID, ack, mtu, !s.unreliable.Load())
 		if splitData != nil {
+			c.earlyData++
 			return c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, true)
-		}
-		if ack != nil || c.phase == phaseCreated || kuSendDue {
-			return c.sendControlPacket(s, ack, nowNano)
 		}
 	}
 
-	if ack != nil || isKeyUpdateAck {
+	if ack != nil {
 		return c.sendControlPacket(s, ack, nowNano)
 	}
 
@@ -678,15 +682,63 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		return c.sendControlPacket(s, nil, nowNano)
 	}
 
-	return 0, minDeadline, nil
+	return 0, idleNano, nil
 }
 
-func (c *Conn) encodeAndWrite(s *Stream, ack *ack, data []byte, offset uint64, isClose bool, nowNano uint64, trackInFlight bool) (int, uint64, error) {
-	isKeyUpdate := c.kuAttachDue(nowNano)
-	isKeyUpdateAck := c.kuAckPending()
+// flushHandshake sends Snd's handshake flight when it is due: at once the
+// first time, then with backoff until the peer answers. It returns how long
+// until the flight is due again, 0 if it was sent now.
+func (c *Conn) flushHandshake(s *Stream, nowNano uint64) (uint64, error) {
+	if c.initSendCount > 0 {
+		rto := c.rtoNano()
+		if c.phase == phaseInit && c.srtt == 0 { // no reply yet
+			rto = handshakeRTO
+		}
+		wait := backoff(rto, c.initSendCount-1)
+		if waited := nowNano - c.initLastSentNano; waited < wait {
+			return wait - waited, nil
+		}
+	}
+	if c.initSendCount > maxRetry {
+		return 0, errors.New("handshake: max retry attempts exceeded")
+	}
+	c.initSendCount++
+	c.initLastSentNano = nowNano
 
+	var flight [][]byte
+	if hs := c.hs; c.phase == phaseInit {
+		// The requests that are still unanswered
+		if hs.partEp == nil {
+			flight = append(flight, encodeInit(initKeyEp, c.connId, hs.pubKeyEp))
+		}
+		if hs.partIdSnd == nil {
+			flight = append(flight, encodeInit(initKeyIdSnd, c.connId, c.listener.identity))
+		}
+		if hs.partIdRcv == nil {
+			flight = append(flight, encodeInit(initReqIdRcv, c.connId, nil))
+		}
+	} else {
+		// The last ciphertext, sealed under the session key. It carries no
+		// stream data, only the header of the stream the peer answers on:
+		// its first packet ends the handshake here.
+		p := c.payloadHeader(s, nil, 0, false)
+		encData, err := c.encode(p, nil, initCtIdRcv)
+		if err != nil {
+			return 0, err
+		}
+		flight = append(flight, encData)
+	}
+
+	for _, encData := range flight {
+		if err := c.listener.localConn.WriteToUDPAddrPort(encData, c.remoteAddr, c.localAddr, nowNano); err != nil {
+			return 0, err
+		}
+	}
+	return 0, nil
+}
+
+func (c *Conn) payloadHeader(s *Stream, ack *ack, offset uint64, isClose bool) *payloadHeader {
 	p := &payloadHeader{
-		maxPayload:   uint16(c.listener.maxPayload),
 		rcvWnd:       c.rcv.freeAdvertise(),
 		isClose:      isClose,
 		unreliable:   s.unreliable.Load(),
@@ -694,19 +746,18 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, data []byte, offset uint64, i
 		streamId:     s.streamID,
 		streamOffset: offset,
 	}
-
-	if isKeyUpdate {
-		p.keyUpdatePub = c.sndKeys.prvKeyEpNext.PublicKey().Bytes()
+	if c.maxPayloadDue {
+		p.maxPayload = uint16(c.listener.maxPayload)
 	}
-	if isKeyUpdateAck {
-		p.keyUpdatePubAck = c.rcvKeys.prvKeyEpNext.PublicKey().Bytes()
-	}
+	return p
+}
 
-	encData, err := c.encode(p, data, c.msgType())
+func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint64, isClose bool, nowNano uint64, trackInFlight bool) (int, uint64, error) {
+	p := c.payloadHeader(s, ack, offset, isClose)
+	encData, err := c.encode(p, userData, data)
 	if err != nil {
 		return 0, 0, err
 	}
-
 	err = c.listener.localConn.WriteToUDPAddrPort(encData, c.remoteAddr, c.localAddr, nowNano)
 	if err != nil {
 		return 0, 0, err
@@ -717,24 +768,10 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, data []byte, offset uint64, i
 	// makes an RTT sample short, and the min filter keeps a short sample
 	// for its whole TTL. Erring early only inflates a sample, which the
 	// filter discards.
-	if data != nil {
-		c.snd.markSent(s.streamID, offset, uint16(len(data)), uint16(len(encData)), nowNano, c.acked)
+	if userData != nil {
+		c.snd.markSent(s.streamID, offset, uint16(len(userData)), uint16(len(encData)), nowNano, c.acked)
 	}
 
-	if isKeyUpdate {
-		if c.kuLastSentNano != 0 {
-			c.kuSendCount++ // an RTO passed without a KUAck: this is a re-send
-		}
-		c.kuLastSentNano = nowNano
-	}
-
-	if c.phase == phaseInitSent {
-		c.initLastSentNano = nowNano
-	}
-
-	if isKeyUpdateAck {
-		c.kuAckDue = false
-	}
 	c.rwndAnnounceDue = false // every packet carries the window
 
 	// Token-bucket pacing: the next send is scheduled from the previous
@@ -750,7 +787,7 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, data []byte, offset uint64, i
 	}
 	c.nextWriteTime = min(max(c.nextWriteTime, floor)+pacingNano, nowNano+burst)
 
-	dataLen := len(data)
+	dataLen := len(userData)
 	if trackInFlight && dataLen > 0 {
 		c.dataInFlight += dataLen
 	}
@@ -758,8 +795,8 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, data []byte, offset uint64, i
 	return dataLen, pacingNano, nil
 }
 
-// sendControlPacket sends a packet without stream data (ACK, key update,
-// handshake re-send, window probe). It is not tracked in the send buffer: a
+// sendControlPacket sends a packet without stream data (ACK, handshake
+// re-send, window probe). It is not tracked in the send buffer: a
 // tracked probe whose ACK was lost would hold the stream's one zero-payload
 // slot for an RTO and block the next probe.
 func (c *Conn) sendControlPacket(s *Stream, ack *ack, nowNano uint64) (int, uint64, error) {
@@ -768,25 +805,10 @@ func (c *Conn) sendControlPacket(s *Stream, ack *ack, nowNano uint64) (int, uint
 	// A receive-only connection never gets an RTT sample, so until the first
 	// one, carry a stream header and track the packet: the peer ACKs any
 	// packet with a stream header. Rides the ACK path because ACKs bypass
-	// the pacing gate.
-	if c.srtt == 0 && c.msgType() == data && c.snd.trackProbe(s.streamID) {
+	// the pacing gate. The same while our maxPayload is still due: only a
+	// packet with a stream header can carry it, and tell us that it arrived.
+	if (c.srtt == 0 || c.maxPayloadDue) && c.snd.trackProbe(s.streamID) {
 		return c.encodeAndWrite(s, ack, []byte{}, offset, false, nowNano, false)
 	}
 	return c.encodeAndWrite(s, ack, nil, offset, false, nowNano, false)
-}
-
-// =============================================================================
-// Helpers
-// =============================================================================
-
-// isInitiator reports whether this side dialed
-func (c *Conn) isInitiator() bool {
-	return c.initMsgType == initSnd || c.initMsgType == initCryptoSnd
-}
-
-func (c *Conn) msgType() cryptoMsgType {
-	if c.phase >= phaseReady {
-		return data
-	}
-	return c.initMsgType
 }
