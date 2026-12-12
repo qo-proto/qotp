@@ -8,7 +8,7 @@ QOTP is P2P-friendly, supporting UDP hole punching, multi-homing (packets from d
 
 ## Example
 
-The following [link](Examples.md) shows example usage. Here is the most basic example that echoes back whatever it receives.
+The following [link](examples/Examples.md) shows example usage. Here is the most basic example that echoes back whatever it receives.
 
 ```go
 package main
@@ -87,7 +87,7 @@ only mentions 9 primary RFCs and 48 extensions and informational RFCs, totalling
 
 ## Core Assumptions
 
-* Max RTT: Up to 30 seconds connection timeout (no hard RTT limit, but suspicious RTT > 30s logged)
+* Max RTT: Up to 30 seconds connection timeout (no hard RTT limit; an RTT sample above 30s is logged and discarded)
 * Packet identification: Stream offset (24 or 48-bit) + length (16-bit)
 * Max Payload: `interfaceMTU - 48` (typically 1452 for Ethernet; configurable via `WithMaxPayload`)
   * Connections start at `conservativeMTU` (1232) and negotiate up via the `maxPayload` field, which a peer sends until it has been acknowledged
@@ -214,8 +214,9 @@ A packet with a forged source address must not draw more traffic than it cost:
 - Until InitCtIdRcv opens, Rcv only answers requests, never on a timer. Snd's
   timers carry the handshake.
 - A connection belongs to the source address of the request that created it.
-  Requests for it from another address are ignored, so the ciphertexts only
-  ever go to that address, and so does the connection's data.
+  InitKeyEp and InitKeyIdSnd for it from another address are ignored, so the
+  ciphertexts only ever go to that address, and so does the connection's data.
+  InitReqIdRcv asks only for the public identity key and is answered to anyone.
 
 ### Encryption Layer
 
@@ -339,7 +340,7 @@ Note: The author is not a cryptographer. QOTP's approach was chosen for simplici
    - Nonce: 12 bytes deterministic
      - Bytes 0-5: Zero
      - Bytes 6-11: Sequence number (48-bit)
-     - Byte 0, bit 7 (MSB): 1=sender, 0=receiver (prevents nonce collision)
+     - Byte 0, bit 7 (MSB): 1 = dialing peer, 0 = dialed peer (prevents nonce collision)
    - Encrypt payload with ChaCha20-Poly1305
    - AAD: header (unencrypted packet prefix)
    - Output: ciphertext + 16-byte MAC
@@ -460,7 +461,7 @@ Bytes A+7/10+:    User Data
 The 8-bit receive window rides every packet, not just ACK-carrying ones: it
 describes the whole connection's receive buffer, and a sender blocked by it has
 nothing to acknowledge, so inside the ACK block it would be unreachable exactly
-when it matters. It encodes buffer capacity from 0 to ~896GB using logarithmic
+when it matters. It encodes buffer capacity from 0 to ~893 GB using logarithmic
 encoding with 8 substeps per power of 2:
 
 ### Flow Control and Congestion
@@ -500,11 +501,13 @@ bounds the data in flight, instead of growing a window until the queue
 overflows. As in BBRv2 the bound comes from congestion loss, so that a qotp
 flow yields to loss-based TCP and QUIC flows on a shared bottleneck, while
 random loss, which slowing down does not prevent, costs it little.
+[Tuning.md](Tuning.md) lists what each of the constants below changes, with
+measured examples.
 
 **Slow start**: `cwnd` starts at 10 packets and grows by what is ACKed
 (doubles per round trip). It ends at the first congestion loss, or after 3
-rounds in which the delivery rate grew by less than 25%; `cwnd` is then set
-to `BW_max × RTT_min`.
+rounds in which the delivery rate grew by less than 25%. Losses of packets
+sent before then do not reduce the window again.
 
 **After slow start**:
 
@@ -520,28 +523,33 @@ inflight_hi = max(min(inflight_hi, in_flight) × 0.85, inflight_hi / 2)
   `inflight_hi` by 5%. One drain round follows.
 - **Probe interval**: `0.4 × W` round trips or `cbrt(0.59 × W)` seconds,
   whichever comes first (`W` the window in packets): when a CUBIC flow of the
-  same window would have recovered from a loss. 0.63 of that while
-  `inflight_hi` is below where the last loss with a queue came.
+  same window would have recovered from a loss. The time is 0.63 of that
+  while `inflight_hi` is below where the last loss with a queue came.
 - A window that is less than half in use does not grow.
 
 **Which loss is congestion**:
 
 - **With a queue**: the smoothed RTT is `0.5ms + 6 × RTT_dev` above
   `RTT_floor`, the lowest smoothed RTT of the last two 5-second periods, or in
-  the top 30% of its range. The loss is congestion if at least 3 of the flow's
-  packets are queued, `min(cwnd, in_flight) × (SRTT − RTT_floor) / SRTT`
+  the top 30% of its range if that is 0.3ms or more. The loss is congestion if
+  at least 3 of the flow's packets are queued,
+  `min(cwnd, in_flight + 1 packet) × (SRTT − RTT_floor) / SRTT`
   (TCP Veno's estimate), less a credit of up to twice the loss rate seen
   without a queue. If loss is not at least twice as frequent with a queue as
   without one, the queue is jitter and the loss counts as one without.
-- **Without a queue**: the loss is the path's or a policer's. It reduces
-  `inflight_hi` to 75% and starts a loss test: the next packets, enough for 4
-  loss events at the path's loss rate. If at least half of them come, the loss
-  stayed and is the path's: up to twice its rate is tolerated from then on.
-  A loss event is all that is lost within `SRTT/2` of its first loss (TFRC's
-  loss event rate), so a burst is one event.
+- **Without a queue**: the loss is the path's or a policer's, and it reduces
+  `inflight_hi` to 75%.
+- **Loss test**: every reduction after slow start starts one: the next
+  packets, enough for 4 loss events at the path's loss rate. While it runs,
+  loss without a queue does not reduce again; a probe ends it. If at least
+  half of the expected events come, the loss stayed and is the path's: up to
+  twice its rate is tolerated from then on. A loss event is all that is lost
+  within `SRTT/2` of its first loss (TFRC's loss event rate), so a burst is
+  one event.
 - **Small buffers**: a probe that loses in 2 or more loss events, at more than
   3 times the rate between probes, filled a buffer too small to show as delay:
-  its growth is taken back.
+  its last step is taken back and the bound is reduced as for a congestion
+  loss.
 - **Regardless**: loss above 5% of the last 256 to 512 packets (10% from a
   window of 30 packets) is congestion; without a queue, at least what the loss
   test tolerates.
@@ -556,8 +564,9 @@ pacing_interval = packet_size × SRTT / (cwnd × 2)         in slow start
 
 Before the first RTT sample: 10 packets per `defaultRTO` (one per 20ms). A
 late wakeup may catch up at most 5 packets or 2ms of sending time, whichever
-is more; after the window held the sender back, 5 packets. On Linux, waits of
-up to 2ms end in `ppoll`, since the runtime's poller rounds them up to 1ms.
+is more; after the window held the sender back, 5 packets. On Linux the last
+millisecond of every wait (all of one under 2ms) is spent in `ppoll`, since the
+runtime's poller rounds waits up to whole milliseconds.
 
 **Measurements**:
 
@@ -565,7 +574,7 @@ up to 2ms end in `ppoll`, since the runtime's poller rounds them up to 1ms.
 SRTT    = (7/8) × SRTT + (1/8) × RTT_sample          (RFC 6298; feeds RTO)
 RTTVAR  = (3/4) × RTTVAR + (1/4) × |SRTT - RTT_sample|
 RTT_dev = (31/32) × RTT_dev + (1/32) × |SRTT - RTT_sample|   (queue margin)
-BW_sample = delivered_bytes_during_flight / RTT_sample  (delivery rate)
+BW_sample = bytes ACKed since the packet was sent / max(ACK interval, send interval)
 ```
 
 **Karn's algorithm**: ACKs of retransmitted packets are never measured — they
@@ -580,7 +589,7 @@ the best still-valid candidate takes over.
 **BW_max filter**: windowed maximum over the best sample of each of the last
 10 packet-timed rounds (not per-ACK), and after slow start also the best of
 this probe cycle and the one before, until a congestion loss. It is the
-pacing rate, and times `RTT_min` it caps the window.
+pacing rate, and 4 × it × `RTT_min` caps the window.
 
 **Rounds**: a round ends when all packets in flight at its start are ACKed
 (tracked via `ackedAtSend.bytes >= roundAckedTarget`).
@@ -592,10 +601,17 @@ RTO = min(SRTT + max(4 × RTTVAR, 100ms), 2000ms)
 Default RTO = 200ms (when no SRTT)
 
 Backoff: wait before retransmit n (n = 0..3) = min(RTO × 2^n, 2000ms)
-After a timeout every packet waits at least as many doublings as the latest
-timeout did, until an ACK for a packet sent only once gives a fresh RTT sample
-Max retransmit attempts: 4 (maxRetry), five sends in all, then the connection errors
+Each timeout (at most one per RTO) adds a doubling that every packet waits at
+least, up to 4, until an ACK for a packet sent only once gives a fresh RTT sample
+Max retransmit attempts: 4 (maxRetry), five sends in all, then the connection
+errors if the peer has been silent since the last send
 ```
+
+A packet's timer runs from its send, or from the latest ACK while no packet
+sent after it has been acknowledged (TCP restarts its timer with every ACK).
+Fast retransmit: a packet is lost once 3 later-sent packets are acknowledged,
+the last of them sent at least `RTT_min / 4` after it, so that reordering is
+not loss (RACK).
 
 **Example timing** (default RTO = 200ms):
 - Original send: t=0 (wait 200ms)
@@ -606,25 +622,26 @@ Max retransmit attempts: 4 (maxRetry), five sends in all, then the connection er
 - t=4600ms: out of attempts. If the peer has acknowledged nothing since
   t=3000ms the connection errors; otherwise the packet goes out again
 
-At the RTO ceiling of 2000ms every wait is 2000ms, and the connection errors
-after 10 seconds.
+At the RTO ceiling of 2000ms every wait is 2000ms, and a silent peer is given
+up after 10 seconds.
 
 Best-effort packets (unreliable data, pings) are never retransmitted: they
-are dropped from in-flight tracking one plain RTO after sending (no backoff)
-and counted as losses (data only).
+are dropped from in-flight tracking one plain RTO after sending (no backoff).
+Congestion control does not count them as lost.
 
 #### Flow Control
 
 **Receive Window**: 
-- Advertised in each ACK
+- Advertised on every packet
 - Calculated as: `max(0, buffer_capacity - current_buffer_usage)` (usage can briefly exceed capacity, see below)
-- Encoded logarithmically (8-bit → 896GB range)
-- Sender respects: `data_in_flight + packet_size ≤ rcv_window`
+- Encoded logarithmically (8-bit → 893 GB range)
+- Sender respects: `data_in_flight + MTU ≤ rcv_window`
 
 **Pacing**: 
 - Sender tracks `next_write_time`
 - Waits until `now ≥ next_write_time` before sending
-- Even ACK-only packets respect pacing (can send early if needed)
+- ACKs are not held by pacing: they go out at once but advance
+  `next_write_time` like any packet
 
 ### Stream Management
 
@@ -632,13 +649,9 @@ Stream IDs are application-chosen: any 32-bit value.
 
 #### Stream Lifecycle
 
-```
-Open → Active → Close_Requested → Closed (30s timeout)
-```
-
 **Stream States**:
 - `Open`: Normal read/write operations
-- `Closing` (`IsClosing()`): Close called, FIN sent, waiting for its acknowledgment
+- `Closing` (`IsClosing()`): Close called; the FIN goes out after the queued data and waits for its acknowledgment
 - `Closed` (`IsClosed()`): FIN acknowledged and the peer's FIN read; the loop drops the stream
 
 #### Close Protocol
@@ -704,14 +717,14 @@ where retransmitting stale data is worse than dropping it.
 - The `unreliable` bit is set on every packet of the stream; data packets
   are never retransmitted
 - Lost packets are dropped from in-flight tracking one RTO after sending
-  (no backoff) and counted as losses
+  (no backoff); congestion control does not count them
 - Close (FIN) remains reliable even on unreliable streams
 - ACKs are best-effort in both modes (sent once, never retransmitted)
 
 **Receiver side (gap skipping)**:
 - Any packet with the marker bit set marks the stream unreliable (sticky).
-  Because the marker rides the stream ID, losing a packet cannot leave the
-  receiver treating a best-effort stream as reliable
+  Because every packet of the stream carries the bit, losing a packet cannot
+  leave the receiver treating a best-effort stream as reliable
 - A head-of-line gap (lost packet) is skipped once it has been open longer
   than the gap timeout: delivery advances to the next buffered segment,
   or to the close offset when the tail of the stream was lost
@@ -740,7 +753,7 @@ where retransmitting stale data is worse than dropping it.
 **Connection Timeout**: 
 - 30 seconds of inactivity (no packets received)
 - Automatic cleanup after timeout
-- Configured via `ReadDeadLine` constant
+- Configured via the `readDeadline` variable
 - Unanswered handshake: the dialing peer re-sends its flight after 1 second,
   then with backoff, and the connection errors after `maxRetry` re-sends (9s
   without any reply). The dialed peer never re-sends on its own (see
@@ -762,8 +775,8 @@ where retransmitting stale data is worse than dropping it.
 - Tracks: queued data, in-flight data, ACKed data
 - Per-stream accounting
 - `queuedData`: data waiting to be sent (not yet transmitted)
-- `inFlight`: sent but not ACKed (LinkedMap keyed by offset+length)
-- Retransmission: oldest unACKed reliable packet on RTO; best-effort packets are dropped instead
+- `inFlight`: sent but not ACKed, one LinkedMap per retransmission generation, keyed by offset+length
+- Retransmission: the oldest expired reliable packet (RTO or fast retransmit); best-effort packets are dropped instead
 
 **Receive Buffer** (`receiver`):
 - Capacity: 16 MB (configurable constant `rcvBufferCapacity`)
@@ -823,19 +836,17 @@ per-component locks:
 
 - `sender.mu` / `receiver.mu`: send and receive buffers (shared: user
   `Write`/`Read` vs. the loop's send/receive)
-- `linkedMap.mu`: the stream/connection maps
-- `conn.mu`: the connection's stream map and receive-path processing, vs. user
-  calls to `Stream()` / `HasActiveStreams()`
-- `Listener.mu`: connection lifecycle
-- `Stream.mu`: `Read`/`Write` serialization
+- `sharedLinkedMap.mu`: the connection and stream maps
+- `conn.mu`: creating a stream vs. cleaning one up
+- Atomics: the stream close flags and settings, the RTT copies, the peer ID
+  and the delivered-bytes counter
 
 The **send path (`Flush` → `flushStream`) runs without `conn.mu`** and mutates
 connection-scalar state (measurements, `dataInFlight`, `phase`, sequence
 number) — this is safe only because it shares the loop goroutine with the
-receive path. Consequently the measurement getters (`RTTNano`, `RTTVarNano`)
-are safe only when called from the `Loop` callback, which runs on that same
-goroutine. The `LatePackets`/`LateBytes` counters, by contrast, are guarded by
-`receiver.mu` and safe from any goroutine.
+receive path. The measurement getters (`RTTNano`, `RTTVarNano`) read atomic
+copies and the `LatePackets`/`LateBytes` counters are guarded by
+`receiver.mu`, so both are safe from any goroutine.
 
 ### Error Handling
 
@@ -847,7 +858,7 @@ goroutine. The `LatePackets`/`LateBytes` counters, by contrast, are guarded by
 
 **Buffer Full**:
 - Send: `Write()` returns partial bytes written
-- Receive: Packet dropped with `RcvInsertBufferFull`
+- Receive: packet dropped and counted (`DroppedPackets`/`DroppedBytes`)
 
 **Connection Errors**:
 - RTO exhausted (4 retransmit attempts) and the peer silent since the last one: Connection closed with error
@@ -964,8 +975,11 @@ func (s *Stream) DroppedBytes() uint64
 // Address to listen on
 qotp.WithListenAddr("127.0.0.1:8888")
 
-// Custom max payload (default: interfaceMTU - 48, typically 1452)
-qotp.WithMaxPayload(1200)
+// Custom max payload (default: interfaceMTU - 48, typically 1452; at least 1232)
+qotp.WithMaxPayload(1400)
+
+// Most unfinished handshakes kept (default 4096); above it the oldest goes
+qotp.WithMaxHalfOpen(1024)
 
 // Pre-configured identity key (ML-KEM-768)
 qotp.WithPrvKeyId(privateKey)

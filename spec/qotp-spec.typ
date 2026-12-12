@@ -129,8 +129,9 @@ bytes; Rcv MUST ignore a shorter one. Until InitCtIdRcv
 opens, Rcv sends only replies, each smaller than its
 request, and none on a timer. A connection belongs to
 the source address of the request that created it: Rcv
-MUST ignore requests for it from any other, and sends
-to no other.
+MUST ignore InitKeyEp and InitKeyIdSnd for it from any
+other, and sends to no other. InitReqIdRcv asks only for
+the public identity key.
 
 The *connection ID* is the first 8 bytes of
 `pubKeyEp`, in the clear on every packet, so a receiver
@@ -189,7 +190,7 @@ result go on the wire. A packet must therefore carry at
 least 24 bytes of sealed payload, which the minimum
 sizes in §3 guarantee.
 
-To decrypt: recover `sn` (ChaCha20 keystream, counter
+To decrypt: recover `sn` (XChaCha20 keystream, counter
 1), rebuild the nonce, open the payload.
 
 *Key ratchet.* At sequence number `2^47` a sender
@@ -296,7 +297,7 @@ bounded number of attempts, the peer silent (Why, A.6).
 *Receive window.* Free space in the receiver's buffer,
 connection-wide, on every packet (§5). An 8-bit
 logarithm: 8 steps per power of two, 0 B to about
-896 GB. True only when built, so a sender MUST take it
+893 GB. True only when built, so a sender MUST take it
 from the newest packet seen, ordered by sequence
 number (§4).
 
@@ -334,8 +335,8 @@ congestion loss has shown, in the manner of BBR (Why,
 A.10). A sender MAY ignore a loss it can show was not
 caused by congestion (Why, A.11).
 
-Window and pacing count *bytes on the wire*, headers
-included. A packet carrying no payload yields an RTT
+Pacing and the bandwidth estimate count *bytes on the
+wire*, headers included. A packet carrying no payload yields an RTT
 sample but never a bandwidth sample: it was sent
 because there was nothing else to send, so its rate
 would measure the sender's idleness, not the link.

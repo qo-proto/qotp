@@ -349,9 +349,10 @@ acknowledged, as TCP restarts its timer with every ACK
 then the ACKs ahead of it are late as well, and another
 flow's burst can delay them by more than the RTO's
 margin: timers run from the send would all expire
-behind it. After a timeout every packet waits at least
-as many doublings as that one, until a packet sent once
-is acknowledged and gives a fresh RTT sample, or a path
+behind it. Each timeout, at most one per RTO, adds a
+doubling that every packet waits at least, until a
+packet sent once is acknowledged and gives a fresh RTT
+sample, or a path
 that has become slower than the RTO never yields one
 (Karn).
 
@@ -361,14 +362,15 @@ before it. A packet that is then still unacknowledged
 ends the connection only if the peer has acknowledged
 nothing during that wait. If it has, the path works
 and this packet was unlucky: at 20% loss each way one
-packet in two hundred loses all five sends, so a
+packet in 165 loses all five sends, so a
 megabyte rarely arrives without one. It goes out
 again. Silence ends a connection, not loss.
 
 Each peer takes its first RTT sample from the
 handshake: Snd from its requests to the first reply,
-Rcv from its replies to InitCtIdRcv, and neither if
-that flight was repeated. Without it a peer on a path
+none if it re-sent them; Rcv from the later of its
+replies to InitKeyEp and InitKeyIdSnd to InitCtIdRcv,
+none if either request came twice. Without it a peer on a path
 slower than the default RTO would retransmit every
 packet before its acknowledgement arrives, and a
 retransmitted packet never yields a sample.
@@ -447,8 +449,8 @@ low samples and latches onto high ones.
 The maximum is over the best sample of each of the
 last ten packet-timed rounds. It rises immediately and
 decays only as rounds retire. It is the rate the sender
-paces at, and times the minimum RTT a cap on the window
-(A.10). Paced at the estimate, the flow delivers the
+paces at, and four times it times the minimum RTT caps
+the window (A.10). Paced at the estimate, the flow delivers the
 estimate less its loss, and the estimate would sink
 round by round with it; so the best sample of the
 current probe cycle and the one before count too, until
@@ -459,7 +461,8 @@ the estimate but does not age it.
 A packet with no payload gives an RTT sample but never
 a bandwidth sample. It went out because there was
 nothing else to send, so its rate measures the
-sender's idleness. Everything counts wire bytes.
+sender's idleness. Pacing and the estimate count wire
+bytes; the window counts payload.
 
 = A.10 Congestion control
 
@@ -510,8 +513,8 @@ first. A fixed interval does not do: at 100 ms round
 trip, 4 s took 60% of a link shared with a TCP and a
 QUIC flow, and 8 s took 15%. A reduction takes more
 than a probe gives back, so while the bound is below
-where the last loss with a queue came, probes come at
-0.63 of the interval, two in the time CUBIC takes to
+where the last loss with a queue came, the time to the
+next probe is 0.63 of the usual, two in the time CUBIC takes to
 recover from twice the reduction. Not after a loss
 without a queue: a policer drops what is above its rate
 whatever the bound was.
@@ -521,8 +524,9 @@ twice the window per round trip so that pacing is never
 what holds it back. It ends at the first congestion
 loss, or once the delivery rate has failed to grow by a
 quarter for three rounds in a row; the window has by
-then outgrown the path for three round trips and is set
-back to bandwidth times minimum RTT. A window less than
+then outgrown the path for three round trips, and the
+losses of what it sent before do not reduce it again.
+A window less than
 half in use does not grow: it was never tested
 (RFC 7661). A retransmission timeout is a loss like any
 other, and the only kind there is when nothing later
@@ -541,8 +545,8 @@ drops. Before the first RTT sample the sender paces ten
 packets, TCP's initial window, over the default RTO.
 On Linux the runtime rounds a wait of less than a
 millisecond up to one, because epoll takes
-milliseconds, so waits of up to two milliseconds end in
-ppoll instead, on time to within the kernel's timer
+milliseconds, so the last millisecond of every wait is
+spent in ppoll instead, on time to within the kernel's timer
 slack. The queue check of A.11 needs that precision.
 
 = A.11 Which loss is congestion
@@ -566,7 +570,8 @@ its lifetime minimum all the time, and 5 ms of jitter
 with 1% loss then left 5 of 100 Mbit/s. A buffer too
 small to pass that margin still shows, because a buffer
 drops when it is full: the round trip around such a
-loss is in the top 30% of its recent range.
+loss is in the top 30% of its recent range, if that
+range is at least 0.3 ms.
 
 Random loss also falls while a queue shows, most often
 near the queue of the flow's own probe. Loss at up to
@@ -583,12 +588,13 @@ Loss without a queue is the path's or a policer's,
 which drops what is above its rate and has no queue to
 show. Slowing down tells them apart: random loss goes
 on, a rate limit's stops. So such a loss reduces the
-bound to 75% and starts a test: the packets after the
-reduction, as many as should bring four loss events at
+bound to 75%, and every reduction after slow start
+starts a test: the packets after the reduction, as many as should bring four loss events at
 the path's loss rate. If half of them come, the loss
 stayed, and up to twice the rate it stayed at is
-tolerated from then on, with a credit for a burst. The
-rate averages this test and the ones before, since
+tolerated from then on, with a credit for a burst.
+While a test runs, loss without a queue does not reduce
+again, and a probe ends the test. The rate averages this test and the ones before, since
 bursty loss shows in one test and not in the next.
 
 A loss event is all that is lost within half a round
@@ -607,8 +613,9 @@ A buffer of a millisecond or two shows neither as
 delay nor as a queue when the loss is reported, but it
 shows in a probe. A probe whose packets lose in two
 loss events or more, at more than three times the rate
-between probes, has filled such a buffer, and its
-growth is taken back as a congestion loss.
+between probes, has filled such a buffer: its last step
+is taken back and the bound is reduced as for a
+congestion loss.
 
 Above all this, loss above 5% of the last few hundred
 packets, 10% once the window holds 30 packets, is
@@ -663,10 +670,11 @@ exchange would.
 All protocol state belongs to one event loop and is
 touched without locks. Application goroutines reach the
 connection only through the send and receive buffers,
-each behind its own mutex, and through a few atomics:
-the stream close flags, the counters, and the
-per-stream settings the application may change while
-the loop runs. That is the whole concurrency model, and
+each behind its own mutex, the connection and stream
+maps, also locked, and a few atomics: the stream close
+flags, the counters, the RTT and peer ID copies, and
+the per-stream settings the application may change
+while the loop runs. That is the whole concurrency model, and
 it is why the loop can be reasoned about as sequential
 code.
 
@@ -697,7 +705,7 @@ reference implementation's, with their provenance.
   [the estimate before any RTT sample; RFC 6298's 1 s would stall the first loss recovery on a fast path],
   [handshake timeout, 1 s],
   [until the first reply the path is unknown, and a first flight re-sent too early costs three full packets and three replies; the first reply is an RTT sample, so a single lost packet is still repaired fast],
-  [RTO floor, 100 ms],
+  [RTO margin floor, 100 ms (RTO ≥ SRTT + 100 ms)],
   [below it, timers fire on jitter rather than loss],
   [RTO ceiling, 2 s],
   [bounds the backoff so a dead path is declared in seconds; unbounded doubling would reach a minute],
@@ -717,6 +725,6 @@ reference implementation's, with their provenance.
   [BBR's BtlBw window; with the best of the last two probe cycles it spans the rounds between probes (A.9)],
   [send and receive buffers, 16 MB],
   [cap the advertised window and the data in flight; enough to fill a 1 Gbit path to about 130 ms RTT],
-  [reorder gap, 100 ms],
+  [best-effort gap timeout, 100 ms],
   [a few typical RTTs: catches ordinary reordering, bounds the stall after a lost best-effort packet (A.12)],
 )

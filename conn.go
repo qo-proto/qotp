@@ -161,7 +161,7 @@ func (c *Conn) HasActiveStreams() bool {
 	return false
 }
 
-// PeerPubKeyHash is the peer's ID, the SHA3-256 of its identity key, and
+// PeerPubKeyHash is the peer's ID (see Listener.PubKeyHash), and
 // false until the handshake has proven that the peer holds that key
 func (c *Conn) PeerPubKeyHash() ([hashSize]byte, bool) {
 	if id := c.peerId.Load(); id != nil {

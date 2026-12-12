@@ -88,8 +88,8 @@ func (s *Stream) IsClosed() bool {
 // Call it before the first Write: the receiver's marking is sticky, so a
 // stream can be made best-effort but not reliable again. On an unreliable
 // stream lost ranges are removed from the byte stream after the gap timeout,
-// so the application must do its own framing. FIN and key updates are
-// always retransmitted.
+// so the application must do its own framing. The FIN is always
+// retransmitted.
 func (s *Stream) SetReliable(reliable bool) {
 	s.unreliable.Store(!reliable)
 }

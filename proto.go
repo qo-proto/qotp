@@ -59,7 +59,7 @@ type ack struct {
 }
 
 // The receive window is encoded logarithmically in one byte, 8 steps per
-// power of two: 1 = 128B, 18 = 1KB, 100 = 1MB, 255 = about 896GB.
+// power of two: 1 = 128B, 18 = 1KB, 100 = 1MB, 255 = about 893GB.
 
 func encodeRcvWindow(actualBytes uint64) uint8 {
 	if actualBytes == 0 {

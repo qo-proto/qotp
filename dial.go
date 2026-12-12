@@ -20,8 +20,8 @@ func (l *Listener) Dial(addr string) (*Conn, error) {
 }
 
 // DialWithHash is Dial for a peer whose ID is known, from DNS for instance
-// (see Listener.PubKeyHash): the connection is made only with the peer whose
-// identity key has this hash
+// (see Listener.PubKeyHash): the connection is made only with the peer that
+// has this ID
 func (l *Listener) DialWithHash(addr string, pubKeyHash [hashSize]byte) (*Conn, error) {
 	remoteAddr, err := resolve(addr)
 	if err != nil {

@@ -49,7 +49,7 @@ const (
 
 	footerDataSize = snSize + macSize // 22 bytes
 
-	minPacketSize = minDataSizeHdr + footerDataSize + minProtoSize // 42 bytes
+	minPacketSize = minDataSizeHdr + footerDataSize + minProtoSize // 40 bytes
 
 	// A sender ratchets its key when its sequence number reaches this
 	snRatchet = 1 << 47

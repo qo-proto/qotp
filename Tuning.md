@@ -1,0 +1,396 @@
+# Tuning Parameters
+
+The tunables are the package variables at the top of
+[measurement.go](measurement.go). They are not options: changing one means
+editing the source. For each one below: the default, what raising or lowering
+it changes, and an example. Examples are measured where a change showed in the
+experiments, and computed from the code otherwise.
+
+## How the examples were measured
+
+The link emulator in [experiments](experiments) shapes one direction of a
+link, and one variable was changed at a time (December 2026, the code of
+commit bc94785):
+
+- **Share**: QOTP, a TCP flow (CUBIC) and a QUIC flow (quic-go) upload over
+  the same bottleneck for 90 s. The number is QOTP's percentage of the bytes;
+  33% is a fair share.
+- **Alone**: QOTP by itself for 30 s, in Mbit/s.
+- **Startup**: QOTP by itself for 10 s, MB delivered at a few points in time,
+  three runs each.
+
+| Link | Path |
+|------|------|
+| a | 100 Mbit/s, 20 ms round trip |
+| b | 100 Mbit/s, 100 ms |
+| c | 10 Mbit/s, 20 ms |
+| g | 100 Mbit/s, 20 ms, buffer 1 MB (4 BDP) |
+| h | 20 Mbit/s, 200 ms |
+| i | 50 Mbit/s, 20 ms |
+| lb | 1 Mbit/s, 50 ms, buffer 15 kB (10 packets) |
+| xb | 100 Mbit/s, 20 ms, up to 20 ms extra delay, drawn every 2 ms |
+| fa, f, fq | 100 Mbit/s, 20 ms, buffer 60 kB, 30 kB, 96 kB |
+| ff | 50 Mbit/s, 100 ms, buffer 30 kB |
+| oa, od | policer at 100 Mbit/s, no queue: 20 ms and 125 kB bucket; 100 ms and 625 kB |
+| e, pc, o, pd | 100 Mbit/s, 20 ms, 1%, 2%, 3%, 5% random loss each way |
+| xs | e with up to 5 ms extra delay, drawn every 2 ms |
+| xl | 100 and 50 Mbit/s alternating every 5 s, 40 ms, 5 ms jitter, 0.1% loss (satellite-like) |
+| xm | 300 and 100 Mbit/s alternating every 3 s, 20 ms, 3 ms jitter, 0.1% loss (5G-like) |
+| v | a with 1% of the packets held back 5 ms and overtaken |
+| wa, xw | 50 Mbit/s, 10 ms, 3 ms jitter (per packet, per 2 ms), 1% loss in runs of 3, 0.5% overtaken by 2 ms |
+| jb | a with up to 20 ms jitter per packet, order kept |
+| xc | xb with 1% loss |
+| sb, sc | 50 Mbit/s, 600 ms; 20 Mbit/s, 600 ms, 1% loss |
+
+Buffers hold one BDP where no size is given.
+
+With the defaults, six runs each gave (share in %, alone in Mbit/s, the range
+of the six in brackets):
+
+```
+share  a 28 (27-30)  b 29 (25-37)  c 36 (35-37)  g 41 (39-47)  h 32 (25-39)
+       i 24 (23-27)  lb 26 (22-30)  xb 36 (34-39)  fa 28 (27-30)  f 32 (30-34)
+       fq 29 (28-30)  ff 32 (23-39)  oa 29 (22-35)  od 47 (29-66)
+alone  e 89 (87-90)  pc 88 (81-90)  o 86 (84-86)  pd 68 (64-70)  xs 73 (69-78)
+       xl 50 (45-53)  xm 101 (94-109)
+```
+
+A single run is only evidence where it lies well outside that range. b, h, ff
+and the policers vary most. Each changed value ran once; where an effect
+showed, it ran twice more, and two numbers for one value are that first run
+and the mean of the two after it. Startup and timer runs were repeated from
+the start, three and two times.
+
+## Slow start
+
+- **`startupGain`** = 200 (%). Slow start paces the window over half a
+  round trip, so that pacing never holds it back. Lower spreads each round's
+  packets wider. Example: on sb (600 ms) 4.6 MB instead of 5.1 MB was
+  delivered by 7 s at 150; 300 changed nothing measurable.
+- **`startupExitRounds`** = 3, **`startupGrowthPct`** = 125. Slow start also
+  ends after 3 rounds in a row in which the delivery rate grew by less than
+  25%. On a buffer of 1 BDP the first loss comes sooner: on a, b, f, h, lb
+  and sb, 1 or 6 rounds and 110% or 150% changed what was delivered by no more
+  than run-to-run noise. A deep buffer is where the rounds matter. Example:
+  on g (1 MB, 4 BDP) slow start overflowed the buffer at its end, and lost
+  870 packets with 3 or 6 rounds but 200 with 1, with the same bytes
+  delivered. 110% and 150% changed neither.
+- **`initialWindowPackets`** = 10. The window slow start begins with. It
+  matters on long paths, where slow start takes many round trips. Example,
+  delivered with 4, 10 and 32:
+
+  ```
+  b  (100 ms) by 1 s   0.7 / 1.4 / 3.4 MB
+  h  (200 ms) by 2 s   0.7 / 1.1 / 1.9 MB
+  sb (600 ms) by 7 s   2.7 / 5.1 / 10.7 MB
+  a  (20 ms)  by 0.5 s 3.9 / 4.3 / 4.6 MB
+  ```
+- **`initialWindowInterval`** = `defaultRTO / initialWindowPackets` = 20 ms.
+  The pacing before the first RTT sample. The handshake gives one unless it
+  was re-sent (Karn), so this paces only after a lost handshake packet.
+  Example: 10 packets take 200 ms whatever the path; at 5 ms they take 50 ms.
+
+## Window and pacing
+
+- **`cwndGainPct`** = 400 (%). The window cap, as a percentage of
+  `BW_max × RTT_min`. Pacing sets the rate; the cap only limits what is in
+  flight while ACKs are late (jitter, a rising round trip, a rate that has
+  dropped). Example: at 100 Mbit/s and 20 ms the BDP is 250 kB and the cap
+  1 MB. 200 and 800 made no consistent difference on these links.
+- **`minWindowPackets`** = 2. The least window (2 × 1232 bytes) and the least
+  `inflight_hi` after a reduction (2 packets of the current size). Example:
+  however much is lost, 2 packets stay in flight, which at 200 ms is
+  0.1 Mbit/s. 1 and 4 made no measurable difference on these links, not
+  even on lb (1 Mbit/s, a BDP of 5 packets).
+- **`maxBurstLen`** = 5, **`maxBurstNano`** = 2 ms. After a late wakeup the
+  sender catches up at most 5 packets or 2 ms of sending at once, whichever
+  is more. Fewer packets make a smoother flow, which loses less in small
+  buffers and takes more than TCP's share; more overflow small buffers at
+  every probe. Example, share with `maxBurstLen` 2, 5, 10, the mean of two
+  runs each beside a default run:
+
+  ```
+  fq 35 / 29 / 26   oa 38 / 25 / 25   fa 33 / 28 / 26   f 40 / 35 / 31
+  ```
+
+  The 2 ms matters at high rates: at 300 Mbit/s a packet takes 40 µs, so 5
+  packets are 0.2 ms, less than one wakeup interval (about 1 ms). 1 ms and
+  4 ms made no consistent difference on these links.
+
+## Reduction and probing
+
+- **`inflightBetaPct`** = 85, **`headroomPct`** = 90 (%). A congestion loss
+  sets `inflight_hi` to 85% of what was in flight, and the flow cruises at
+  90% of that: 0.765 of the loss point (a probe goes `probeStepPct` past it
+  instead). Higher keeps more of the bottleneck.
+  Example, share with 70, 85, 95 (`probeCubic` held at its default; in the
+  source it follows from these two):
+
+  ```
+  a 20 / 28 / 34   i 16 / 24 / 31   fa 21 / 28 / 39   ff 18 / 32 / 63
+  ```
+
+  And with `headroomPct` 80, 90, 100:
+
+  ```
+  b 25 / 29 / 43   f 28 / 32 / 49   fq 24 / 29 / 37
+  ```
+
+  At 80, alone on pd (5% loss) gave 56 Mbit/s instead of 68.
+- **`probeGain`** = 125 (%). The pacing gain of probe rounds, which builds
+  the queue that tells a probe's step is too much. Paced lower, a probe finds
+  less than random loss takes. Example: at 110, alone on o (3% loss) gave
+  76 Mbit/s instead of 86, and on pd 46 instead of 68. At 150, xl gave 32
+  instead of 50. Shares moved no consistent way.
+- **`probeStepPct`** = 105 (%). Each probe round without a congestion loss
+  raises `inflight_hi` by 5%. This is the strongest lever on the share.
+  Example, share with 102, 105, 115:
+
+  ```
+  a 20 / 28 / 41   h 16 / 32 / 56   oa 15 / 29 / 66   f 24 / 32 / 53
+  ```
+- **`probeRounds`** = 5. A probe takes at most 5 steps (1.05^5 = 1.28 of the
+  bound). Example, share with 2, 5, 10:
+
+  ```
+  a 21 / 28 / 35   f 20 / 32 / 43   oa 12 / 29 / 52
+  ```
+
+  With 2, alone on xm gave 60 Mbit/s instead of 101: its rate jumps from 100
+  to 300 Mbit/s every 6 s, and 2 steps per probe do not keep up.
+- **`drainGain`** = 75 (%). One round paced at 75% after a probe empties the
+  queue the probe built. Higher leaves some of it, which takes share on a
+  deep buffer. Example: at 95, g's share was 51 in the sweep, then 45 against
+  40 in two runs beside a default run; on b and f there was no consistent
+  change. 50 changed nothing measurable.
+- **`probeIntervalPct`** = 40. The next probe is due after `0.4 × W` round
+  trips, `W` the window in packets. Example: a window of 200 packets probes
+  every 80 round trips, 1.6 s at 20 ms. Share on short paths with 20, 40,
+  80:
+
+  ```
+  a 40 / 28 / 19   i 32 / 24 / 17   fq 41 / 29 / 22
+  ```
+
+  At 80, a raised rate is found later: alone, xl gave 19 and 41 Mbit/s
+  instead of 50, pd 47 and 51 instead of 68.
+- **`probeCubic`** = `(1 − 0.765) / 0.4` ≈ 0.59. The next probe is also due
+  after `cbrt(0.59 × W)` seconds, if that comes first: CUBIC's K, for
+  C = 0.4 and a reduction to 0.765. The time rules on long paths. Example:
+  on b (100 ms) a window of 1000 packets waits 400 round trips (40 s) by the
+  count, but
+  `cbrt(0.59 × 1000)` = 8.4 s by the time. Share with 0.3, 0.59, 1.2 on b
+  was 41, 29, 21 in the sweep; in two more runs beside a default run, b gave
+  34, 33, 26 and ff (also 100 ms) 46, 37, 32. On a, where the count rules,
+  there was no consistent change.
+- **`recoverPct`** = 63 (%). Below the bound of the last loss with a queue,
+  the time to the next probe is 63% of the usual (two probes per K of twice
+  the reduction: `cbrt(2) / 2`). Lower comes back sooner. Example: at 40,
+  xb's share was 46 in the sweep, then 40 against 35 in two runs beside a
+  default run, and ff's 53, then 40 against 37. 100 changed nothing
+  measurable.
+
+## Queue detection
+
+- **`queuedPackets`** = 3. A loss while a queue shows is congestion only if
+  at least 3 of the flow's packets are queued,
+  `min(cwnd, in_flight + 1 packet) × (SRTT − RTT_floor) / SRTT` (TCP
+  Veno). Higher ignores loss at short queues. Example: share on c (10 Mbit/s,
+  a BDP of 17 packets) with 1, 3, 10 was 25, 36, 53 in the sweep, and 28, 36,
+  54 in two more runs, each beside a default run. On b it made no consistent
+  difference.
+- **`queueDelayMin`** = 0.5 ms, **`queueJitterGain`** = 6. A queue shows when
+  the smoothed round trip is `0.5 ms + 6 × RTT_dev` above the floor. Lower
+  lets jitter pass for a queue, and then random loss counts as congestion.
+  Example, alone with `queueJitterGain` 3, 6, 12:
+
+  ```
+  xs (1% loss, 5 ms jitter)   51, 46 / 73 / 83, 82 Mbit/s
+  xm (0.1%, 3 ms jitter)      34, 63 / 101 / 114, 107
+  pd (5% loss)                51, 43 / 68 / 64, 65
+  ```
+
+  With `queueDelayMin` at 0.25 ms, xl alone gave 32 Mbit/s instead of 50; at
+  2 ms, xs gave 85 instead of 73 and xl 58 (single runs).
+- **`queuePeakPct`** = 70, **`queuePeakMin`** = 0.3 ms. A queue also shows
+  when the smoothed round trip is in the top 30% of its range, if the range
+  is 0.3 ms or more: a small buffer drops before the delay passes the margin
+  above. Example: f's 30 kB at 100 Mbit/s hold 2.4 ms of queue, and from
+  1.7 ms on it counts as one. 50 and 90, 0.1 ms and 1 ms gave no consistent
+  change on these links.
+- **`floorPeriodNano`** = 5 s. The floor is the lowest smoothed round trip of
+  this 5 s period and the one before. Longer keeps an old, low floor after
+  the path's delay has risen, so a queue shows where there is none; shorter
+  lets a standing queue become the floor sooner. Example: after the round
+  trip rises from 20 ms to 40 ms for good, a queue shows for 5 to 10 s. At
+  10 s, xm alone gave 76 Mbit/s instead of 101 (its rate changes every 3 s),
+  and g's share was 34 instead of 41. 2 s changed nothing measurable.
+
+## Random loss while a queue shows
+
+- **`clearLossGain`** = 2.0, **`lossCreditMax`** = 3.0. While a queue shows,
+  loss up to twice the rate seen without one is forgiven, from a credit of at
+  most 3 packets. A flow's own probe builds a queue, and random loss goes on
+  meanwhile. Example: with `clearLossGain` at 0, o (3% loss) alone gave 60
+  and 56 Mbit/s instead of 86, and xs 55 and 57 instead of 73. With
+  `lossCreditMax` at 1, o gave 68 and 74; 10 changed nothing measurable.
+- **`lossCorrelationPct`** = 200, **`correlationWindowPackets`** = 65536,
+  **`correlationMinPackets`** = 1000. If loss is not at least twice as
+  frequent while a queue shows as while none does, the queue is jitter, and
+  its loss is judged as loss without a queue. The rates are counted over the
+  last 32k to 64k packets, and need 1000 of each to be compared. Example: at
+  1% random loss, 1000 packets without a queue hold 10 losses. 100 and 400,
+  8k and 256k, 100 and 10k gave no consistent change on these links.
+
+## Loss without a queue: the loss test
+
+- **`lossTestBetaPct`** = 75 (%). A congestion loss without a queue reduces
+  `inflight_hi` to 75% instead of 85%: a policer drops above its rate
+  whatever the bound. Example: share on the policer oa with 50, 75, 90 was
+  14, 29, 57 in the sweep, and 21, 36, 63 in two more runs, each beside a
+  default run. On the shallow buffers f and fa there was no consistent
+  change.
+- **`lossTestEvents`** = 4, **`lossTestMinPackets`** = 64,
+  **`pathWindowPackets`** = 16384. Every reduction after slow start starts a
+  test that lasts long enough for 4 loss events at the path's rate, at least
+  64 packets and two windows. The rate is counted over the last 8k to 16k
+  packets. Example: at 1% loss in single packets, 400 packets, or two
+  windows if that is more. `lossTestEvents` 2 and 8, `lossTestMinPackets` 16
+  and 512, and `pathWindowPackets` 4k and 64k made no consistent difference.
+- **`persistGain`** = 2.0. A test finds the loss that stayed. Up to twice
+  that rate is tolerated from then on, and without a queue it is the floor
+  of the regardless limit below. Example, alone with 1, 2, 4 (for 1 and 4
+  the mean of the two later runs):
+
+  ```
+  pd (5% loss)        3 / 68 / 63 Mbit/s
+  e  (1% loss)       70 / 89 / 91
+  xs (1%, jitter)    46 / 73 / 87
+  ```
+- **`persistHorizon`** = 4096, **`persistCreditMin`** = 8. What is tolerated
+  is a credit of what 4096 packets lose at twice that rate, at least 8
+  packets. Example: at 1% loss, a credit of 82 packets. Alone with 1024 and
+  16384, xs gave 66, 60 and 88, 79 Mbit/s (73 by default), xm 77, 80 and
+  106, 110 (101). `persistCreditMin` 2 and 32 made no consistent difference.
+
+## Loss rate regardless of the queue
+
+- **`lossRatePct`** = 5, **`lossRateLargePct`** = 10, **`lossRateWindow`** =
+  30, **`lossWindowPackets`** = 512. Loss above 5% of the last 256 to 512
+  packets is congestion, queue or not; 10% from a window of 30 packets on.
+  A queue of a few packets does not show in the round trip. Example: lb's
+  window stays under 30 packets, and its share was 20, 26 and 67 with
+  `lossRatePct` 2, 5, 10; two more runs at 10 gave 56 and 60, and a default
+  run beside them 30. With `lossRateLargePct` at 5, a loss rate of 3% or 5%
+  crosses the limit by chance: alone, o (3%) gave 60 and 60 Mbit/s instead of
+  86, pd (5%) 38 and 43 instead of 68. With `lossWindowPackets` at 128 the
+  count is too short for the same reason: o gave 37 and 61, pd 51 and 50.
+  20 and 2048 changed nothing measurable, nor did `lossRateWindow` 10 and
+  100.
+
+## Small buffers
+
+- **`probeLossEvents`** = 2, **`probeLossRatio`** = 3,
+  **`cruiseWindowPackets`** = 8192. A probe that loses in 2 loss events or
+  more, at more than 3 times the rate between probes (counted over the last
+  4k to 8k packets), filled a buffer too small to show as delay: its last
+  step is taken back and the bound reduced. Example: a probe of 5 rounds at
+  1000 packets each sends 5000 packets; at a cruise loss rate of 0.1%, it
+  counts as a small buffer from 2 loss events and 16 lost packets on.
+  `probeLossEvents` 1 and 4, `probeLossRatio` 2 and 6 and
+  `cruiseWindowPackets` 2k and 32k made no consistent difference.
+
+## Retransmission
+
+- **`defaultRTO`** = 200 ms. The RTO before the first RTT sample, which the
+  handshake gives unless it was re-sent. It also paces the initial window
+  (`initialWindowInterval`). Example: on a 600 ms path after a re-sent
+  handshake, the first data packets go out again at 200 ms, before an ACK
+  could have come.
+- **`handshakeRTO`** = 1 s. How long the dialing peer waits for a reply
+  before it re-sends its handshake flight; doubled per attempt up to
+  `maxRTO`, `maxRetry + 1` sends in all. Example: unanswered, the flight goes
+  out at 0, 1, 3, 5 and 7 s, and the dial fails at 9 s. At 300 ms on a 600 ms
+  path, the flight (three 1232-byte packets, each drawing a reply) goes twice
+  before the reply comes, and the handshake gives no RTT sample.
+- **`minRTO`** = 100 ms. The floor of the RTO's margin above the smoothed
+  round trip, `RTO = SRTT + max(4 × RTTVAR, minRTO)`, not of the RTO. Example:
+  on a steady 20 ms path the RTO is 120 ms; with `minRTO` at 20 ms it is
+  40 ms. Lower costs little where the round trip varies, since
+  `4 × RTTVAR` takes over: with up to 20 ms jitter (jb), 20 ms gave 88 Mbit/s
+  against 85 and no extra bytes.
+  Higher waits longer for lost tail packets: alone on pd (5% loss) gave 69,
+  67 and 49 Mbit/s with 20, 100 and 300 ms.
+- **`maxRTO`** = 2 s. The ceiling of the RTO and of every backed-off wait.
+  Example: on a 600 ms path (RTO about 700 ms) a lost packet goes out again
+  at 0.7, 2.1, 4.1 and 6.1 s, and a silent peer is given up at 8.1 s. At 1 s:
+  0.7, 1.7, 2.7 and 3.7 s, given up at 4.7 s.
+- **`maxRetry`** = 4. Retransmissions of a packet before a silent peer ends
+  the connection. It also sets the handshake's sends (`maxRetry + 1`), the
+  backoff's cap (`maxRetry − 1` doublings), and which attempts go out at
+  1232 bytes if the packet is larger: the last 2 (`mtuProbeLastAttempts`).
+  Example at a 200 ms RTO:
+
+  ```
+  4  sends at 0, 0.2, 0.6, 1.4, 3.0 s, given up at 4.6 s
+  2  sends at 0, 0.2, 0.6 s, given up at 1.0 s
+  6  sends at 0, 0.2, 0.6, 1.4, 3.0, 5.0, 7.0 s, given up at 9.0 s
+  ```
+
+  The last two retransmissions go out at 1232 bytes, so with 2 every one
+  does.
+- **`fastRetxThreshold`** = 3, **`reorderWindowDiv`** = 4. A packet is lost
+  once 3 packets sent after it are acknowledged, the last of them sent at
+  least `RTT_min / 4` after it (RACK). A wider window keeps reordering from
+  counting as loss; a narrower one retransmits the overtaken packets. Example:
+  on v, where 1% of the packets are overtaken by 5 ms on a 20 ms path, the
+  window is right at the reordering, and the overtaken packets were mostly
+  sent twice:
+
+  ```
+  reorderWindowDiv     1000000 (none)   4 (5 ms)   1 (20 ms)
+  alone, Mbit/s              88            88          94
+  wire bytes over payload    7.2%          6.8%        5.4%
+  ```
+
+  On e, wa and xw the window made a difference of under 1% in bytes and none
+  in rate. `fastRetxThreshold` 2 and 6 changed neither on any of the four.
+- **`rttMinTTLNano`** = 10 s. How long an RTT sample counts towards
+  `RTT_min`. Example: after a route change from 20 ms to 60 ms the BDP is
+  taken from 20 ms for up to 10 s, so the window cap is `4 × BW × 20 ms`, 1.3
+  times the true BDP. That is still enough, since pacing, not the window,
+  sets the rate. The reorder window follows `RTT_min` too.
+
+## Deadlines
+
+- **`minDeadline`** = 100 ms. The longest the send loop sleeps when there is
+  nothing to send. Timers are checked only when it wakes, so with no traffic
+  an RTO fires up to 100 ms late. Example: on a 20 ms path (RTO 120 ms) a lost
+  last packet goes out again 120 to 220 ms after it was sent. Lower wakes an
+  idle listener more often (now 10 times a second).
+- **`readDeadline`** = 30 s. A connection that has heard nothing from its peer
+  for 30 s is closed, and an RTT sample above 30 s is discarded. Example: a
+  sender blocked by the receive window probes for ever, since a peer
+  refusing data is behaving correctly; if the peer is gone, this closes the
+  connection after 30 s.
+- **`halfOpenDeadline`** = 10 s. The dialed peer forgets an unfinished
+  handshake when no request has come for 10 s. Set shorter than the dialing
+  peer's retries, a handshake fails although it is still being retried.
+  Example: on a 600 ms path the RTO after the handshake's sample is
+  `0.6 + 4 × 0.3` = 1.8 s, so a lost InitCtIdRcv arrives again 2.4 s after
+  the last request. With 2 s, the dialed peer has forgotten the handshake
+  by then. Longer keeps abandoned handshakes longer, at most `WithMaxHalfOpen`
+  (1024) of them.
+
+## Constants
+
+These are constants, not variables, but they shape the same mechanisms:
+
+- **`filterLen`** = 10. The bandwidth estimate is the best of the last 10
+  rounds, and the RTT_min filter keeps up to 10 candidates. Example: after
+  the rate halves, the estimate holds the old rate for 10 rounds (and, after
+  slow start, for this probe cycle and the one before, until a congestion
+  loss).
+- **`mtuProbeLastAttempts`** = 2: see `maxRetry`.
+- **`conservativeMTU`** = 1232 bytes, the IPv6 minimum of 1280 less 48 bytes
+  of headers: the floor of the packet size and the unit of the windows above.
