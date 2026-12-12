@@ -425,6 +425,7 @@ only on evidence, never on loss:
 - An ACK for a **first transmission** confirms that size traverses the path. Once confirmed, loss is congestion and never lowers the MTU
 - A packet within `mtuProbeLastAttempts` (2) of giving up is retransmitted at `conservativeMTU`. The retransmit *is* the probe — no separate probe traffic
 - If that probe is acknowledged while the working size was never confirmed, the path cannot carry it: downgrade to `conservativeMTU`, log once, and stay there for the life of the connection. Later `maxPayload` advertisements cannot undo it
+- Only a packet that was cut down for the probe counts: one that was small from the start has failed at no size but its own
 
 Inferring an MTU problem from loss instead, as an earlier version did, made the
 MTU oscillate many times a second on any lossy path and re-split in-flight data

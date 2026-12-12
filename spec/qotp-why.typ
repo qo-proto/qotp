@@ -184,7 +184,9 @@ retransmitted at 1232 for its last two attempts. If one
 of those is acknowledged while no full-size first
 transmission ever was, the working size was never
 viable on this path, and the connection drops to 1232
-for its whole life. A size that was once confirmed by
+for its whole life. That takes a packet that was cut
+down for the probe: one that was small from the start
+has failed at no size but its own. A size that was once confirmed by
 an ACK is never downgraded: after that, loss is
 congestion, not an MTU problem. Only first
 transmissions confirm a size, because an ACK for a
@@ -339,6 +341,19 @@ count gave 20 of 100 Mbit/s, the window 94. A loss is
 found a quarter RTT later. Acknowledgements of
 retransmitted packets give no such evidence and no RTT
 sample: they could answer any of the sends (Karn).
+
+A packet's timer runs from its send, or from the
+latest ACK while no packet sent after it has been
+acknowledged, as TCP restarts its timer with every ACK
+(RFC 6298 5.3). ACKs come in sending order, so until
+then the ACKs ahead of it are late as well, and another
+flow's burst can delay them by more than the RTO's
+margin: timers run from the send would all expire
+behind it. After a timeout every packet waits at least
+as many doublings as that one, until a packet sent once
+is acknowledged and gives a fresh RTT sample, or a path
+that has become slower than the RTO never yields one
+(Karn).
 
 Five sends, the wait doubling from the RTO and capped
 at two seconds, and a last wait as long as the one
