@@ -32,6 +32,8 @@ type udpNetworkConn struct {
 	// Scratch buffer for the destination-address control message; nil when
 	// the platform cannot report it or the socket is bound to one address
 	oob []byte
+	// Scratch for readPrecise
+	pollFd [1]pollFd
 }
 
 func NewUDPNetworkConn(conn *net.UDPConn) NetworkConn {
@@ -48,6 +50,30 @@ func NewUDPNetworkConn(conn *net.UDPConn) NetworkConn {
 }
 
 func (c *udpNetworkConn) ReadFromUDPAddrPort(p []byte, timeoutNano, nowNano uint64) (int, netip.AddrPort, netip.Addr, uint64, error) {
+	if !preciseWait {
+		return c.readUntil(p, timeoutNano, nowNano)
+	}
+	// The wait is how the sender paces: it sleeps until the next send slot.
+	// Where the runtime cannot end a wait on time (see preciseWait), it has
+	// the wait up to the last millisecond, which it ends early, and the
+	// platform's own wait has the rest. A wait the runtime ended before
+	// that was cut short by TimeoutReadNow.
+	if timeoutNano >= 2*msNano {
+		n, addr, local, elapsed, err := c.readUntil(p, timeoutNano-msNano, nowNano)
+		if err == nil || !isTimeout(err) || elapsed < timeoutNano-msNano {
+			return n, addr, local, elapsed, err
+		}
+	}
+	return c.readPrecise(p, timeoutNano, nowNano)
+}
+
+func isTimeout(err error) bool {
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
+// readUntil is a read with the runtime's deadline
+func (c *udpNetworkConn) readUntil(p []byte, timeoutNano, nowNano uint64) (int, netip.AddrPort, netip.Addr, uint64, error) {
 	deadline := time.Unix(0, int64(nowNano+timeoutNano))
 	if err := c.conn.SetReadDeadline(deadline); err != nil {
 		return 0, netip.AddrPort{}, netip.Addr{}, 0, err

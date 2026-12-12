@@ -330,15 +330,33 @@ case.
 
 A packet is declared lost once three later packets have
 been acknowledged, QUIC's threshold, inherited from
-TCP's three duplicate ACKs. Acknowledgements of
+TCP's three duplicate ACKs, and the last of them was
+sent at least a quarter of the minimum RTT after it,
+TCP's RACK (RFC 8985). By count alone, a packet held
+back by a millisecond is lost at 100 Mbit/s, and every
+such loss slows the sender: with 2 ms of jitter the
+count gave 20 of 100 Mbit/s, the window 94. A loss is
+found a quarter RTT later. Acknowledgements of
 retransmitted packets give no such evidence and no RTT
 sample: they could answer any of the sends (Karn).
 
 Five sends, the wait doubling from the RTO and capped
-at two seconds. The final wait is one RTO, not the
-backed-off interval: there is no further retransmit to
-space out, and backing off there would only add eight
-RTOs to the time a dead path takes to surface.
+at two seconds, and a last wait as long as the one
+before it. A packet that is then still unacknowledged
+ends the connection only if the peer has acknowledged
+nothing during that wait. If it has, the path works
+and this packet was unlucky: at 20% loss each way one
+packet in two hundred loses all five sends, so a
+megabyte rarely arrives without one. It goes out
+again. Silence ends a connection, not loss.
+
+Each peer takes its first RTT sample from the
+handshake: Snd from its requests to the first reply,
+Rcv from its replies to InitCtIdRcv, and neither if
+that flight was repeated. Without it a peer on a path
+slower than the default RTO would retransmit every
+packet before its acknowledgement arrives, and a
+retransmitted packet never yields a sample.
 
 Best-effort packets, unreliable data and pings, are
 never retransmitted. They are dropped from tracking one
@@ -385,9 +403,7 @@ smallest sample still in the window takes over. The
 alternative, one value reset to the current sample at
 expiry, takes an inflated sample whenever a standing
 queue exists at that moment, and the floor then
-ratchets upward every ten seconds. BBR avoids that with
-a dedicated drain phase; the staircase avoids it
-without one.
+ratchets upward every ten seconds.
 
 A packet is stamped with the time before the write,
 not after. A stamp taken after the syscall can be late
@@ -415,79 +431,177 @@ low samples and latches onto high ones.
 
 The maximum is over the best sample of each of the
 last ten packet-timed rounds. It rises immediately and
-decays only as rounds retire. Rounds paced below the
-link rate, throttled or draining, are not retired:
-they measure the reduced rate, and retiring them would
-decay the estimate to the policy level and lower pacing
-further, a self-clamp seen live on short paths.
+decays only as rounds retire. It is the rate the sender
+paces at, and times the minimum RTT a cap on the window
+(A.10). Paced at the estimate, the flow delivers the
+estimate less its loss, and the estimate would sink
+round by round with it; so the best sample of the
+current probe cycle and the one before count too, until
+a congestion loss (BBRv2). A round in which the window
+was not in use measures the application: it may raise
+the estimate but does not age it.
 
 A packet with no payload gives an RTT sample but never
 a bandwidth sample. It went out because there was
 nothing else to send, so its rate measures the
-sender's idleness. Everything counts wire bytes, the
-unit pacing spends, so the estimate and the pacer
-cannot drift apart.
+sender's idleness. Everything counts wire bytes.
 
-= A.10 Pacing
+= A.10 Congestion control
 
-The sender never bursts; it spaces packets to a rate.
-The rate is the bandwidth estimate times a gain that
-depends on state, in the manner of BBR: startup grows
-at 2.885x per round, the classic 2 over ln 2, until
-three rounds in a row fail to grow by a probe's worth;
-steady state paces at 1.0x; every eight minimum-RTTs
-one round probes at 1.25x and the next drains at
-0.75x, so a probe that finds nothing leaves no queue
-behind.
+The sender works in the manner of BBR: it paces at the
+delivery rate it measures (A.9) and bounds the data in
+flight, instead of growing a window until the queue
+overflows. Pacing at a rate is what lets it carry a
+lossy path. A flow that cuts its window on every loss,
+as CUBIC does, carries 6 of 100 Mbit/s at 1% random
+loss, on a link with room for all of it.
 
-A standing queue is detected from delay, independently
-of the estimator that may have caused it: when the
-smoothed RTT exceeds the minimum by more than the
-larger of a quarter of the minimum and 5 ms, the
-sender drains until it falls back. The quarter is one
-probe round's overshoot, so a probe cannot trip its
-own detector. The 5 ms floor is the delay an AQM such
-as fq_codel or CAKE holds by design; on an 11 ms path
-that target alone is 44% of the minimum, and without
-the floor a healthy flow drained 27% of the time.
+A rate alone does not yield. A loss-based neighbour
+backs off on every loss while a pacer keeps its rate,
+and a version that reacted to loss only above a
+threshold took 65 to 85% of a link shared with one TCP
+and one QUIC flow. So, as in BBRv2, a congestion loss
+sets a bound on the data in flight to 85% of what was
+in flight, and the flow cruises at 90% of that bound:
+0.765 in all, between Reno's 0.5 and BBRv2's 0.85,
+which yields too little to a flow that joins. The bound
+falls once per round trip, however many packets a
+burst took (RFC 6582), and by no more than half at a
+time. The window is also capped at four times the
+bandwidth-delay product.
 
-Before the first bandwidth sample the sender paces ten
-packets per RTT, TCP's initial window, assuming the
-default RTO as the RTT until the first sample. A
-token bucket ten packets deep lets a late wakeup send
-a short burst instead of losing the slots: the loop
-sends one packet per wakeup and wakeups quantize to
-about a millisecond, so scheduling from "now" would cap
-throughput at one packet per wakeup.
+Probes raise the bound. A probe paces at 1.25 times
+the rate and raises the bound by 5% for each round the
+path takes without a congestion loss, for up to five
+rounds; one round at 0.75 then drains the queue it
+built. Five steps of 5% grow as much as one of 25%, but
+no step puts more than a twentieth of the window above
+what the path took. That matters at a policer, which
+has no queue for the excess and drops it from every
+flow, most of all from the bursts of a TCP flow: next
+to this flow, a TCP flow got 28 Mbit/s of a 100 Mbit/s
+policer with one step of 25%, and 35 with five (next to
+another TCP flow, 43). Paced at less than 1.25, a probe
+finds less bandwidth than random loss takes: at 1.05
+and 3% loss the rate fell from 62 to 47 Mbit/s.
 
-= A.11 Fairness
+A probe is due when a loss-based flow of the same
+window would have grown back after a loss: after 0.4
+round trips per packet of window, or after the time
+CUBIC takes whatever the round trip, cbrt(0.59 W)
+seconds for a window of W packets (RFC 9438's K for
+C = 0.4 and a reduction to 0.765), whichever comes
+first. A fixed interval does not do: at 100 ms round
+trip, 4 s took 60% of a link shared with a TCP and a
+QUIC flow, and 8 s took 15%. A reduction takes more
+than a probe gives back, so while the bound is below
+where the last loss with a queue came, probes come at
+0.63 of the interval, two in the time CUBIC takes to
+recover from twice the reduction. Not after a loss
+without a queue: a policer drops what is above its rate
+whatever the bound was.
 
-Delay-based pacing does not yield to loss-based flows:
-a CUBIC neighbour backs off on every loss while the
-pacer keeps sending at its measured rate, and the
-neighbour keeps yielding. The only signal that reveals
-the neighbour is the loss it shares with us, so a
-separate multiplier listens to loss.
+Slow start doubles the window per round trip, paced at
+twice the window per round trip so that pacing is never
+what holds it back. It ends at the first congestion
+loss, or once the delivery rate has failed to grow by a
+quarter for three rounds in a row; the window has by
+then outgrown the path for three round trips and is set
+back to bandwidth times minimum RTT. A window less than
+half in use does not grow: it was never tested
+(RFC 7661). A retransmission timeout is a loss like any
+other, and the only kind there is when nothing later
+gets through.
 
-Loss is judged per window of eight rounds, never per
-round: detections cluster into the round where their
-gap evidence completes, and retransmissions shrink the
-denominator. A window does not close until it holds
-enough packets for the 2% threshold to amount to one
-loss per round, 400 packets, so a slow path extends
-the window in time instead of never acting. A
-congested window multiplies the throttle by 0.75, a
-clean one by 1.25, capped at 1.0 and floored at 0.3 so
-the flow stays alive and keeps measuring. The same
-normal, probe, drain principle as pacing, per window
-instead of per round, with its own gains. Loss during
-startup ends startup instead of throttling: startup
-finds the ceiling by growing until the path objects, so
-that loss is the sender's own probe.
+Pacing is a token bucket: the next send is scheduled
+from the previous one, not from now. The loop sends on
+wakeups, which come about a millisecond apart, and
+scheduling from now would cap throughput at one packet
+per wakeup. A late wakeup may catch up five packets, or
+two milliseconds of sending where that is more. A
+sender that was held by its window was not late, and
+catches up only the five: the window opening would
+otherwise send a burst that a small shared buffer
+drops. Before the first RTT sample the sender paces ten
+packets, TCP's initial window, over the default RTO.
+On Linux the runtime rounds a wait of less than a
+millisecond up to one, because epoll takes
+milliseconds, so waits of up to two milliseconds end in
+ppoll instead, on time to within the kernel's timer
+slack. The queue check of A.11 needs that precision.
 
-Packets that were already in flight when the sender
-last responded do not count as new evidence, RFC
-6582's rule, so one burst causes one reduction.
+= A.11 Which loss is congestion
+
+Slowing down does not save a packet the path had room
+for. A loss is congestion if the flow has packets
+queued at the bottleneck, as TCP Veno asks: the window
+times the share of the round trip above its floor is
+the number of the flow's own packets waiting in a
+queue. With three or more, the bound is reduced. With
+fewer, the loss is the path's. Next to a TCP or QUIC
+flow the queue is full when a packet is dropped, so the
+sender reduces when they do.
+
+A queue shows when the smoothed round trip is half a
+millisecond plus six times its deviation above the
+floor. The floor is the lowest smoothed round trip of
+the last two five-second periods, not the lowest single
+sample: on a path with jitter the round trip is above
+its lifetime minimum all the time, and 5 ms of jitter
+with 1% loss then left 5 of 100 Mbit/s. A buffer too
+small to pass that margin still shows, because a buffer
+drops when it is full: the round trip around such a
+loss is in the top 30% of its recent range.
+
+Random loss also falls while a queue shows, most often
+near the queue of the flow's own probe. Loss at up to
+twice the rate seen without a queue is credited, a few
+packets at most. And if, over the long run, loss is not
+at least twice as frequent with a queue showing as
+without one, the queue does not cause it, and a loss is
+judged as one without a queue. That is jitter, which
+passes for a queue: 5 ms of it, changing every 2 ms,
+did so for a quarter of the ACKs, and with 1% loss the
+flow went from 32 to 76 of 100 Mbit/s with this rule.
+
+Loss without a queue is the path's or a policer's,
+which drops what is above its rate and has no queue to
+show. Slowing down tells them apart: random loss goes
+on, a rate limit's stops. So such a loss reduces the
+bound to 75% and starts a test: the packets after the
+reduction, as many as should bring four loss events at
+the path's loss rate. If half of them come, the loss
+stayed, and up to twice the rate it stayed at is
+tolerated from then on, with a credit for a burst. The
+rate averages this test and the ones before, since
+bursty loss shows in one test and not in the next.
+
+A loss event is all that is lost within half a round
+trip of its first loss, as in TFRC's loss event rate
+(RFC 5348): a burst is one event, and dense loss one
+per half round trip. Counted in packets, tests are
+sized for losses that come one at a time. With 0.5%
+loss in runs of 20, tests of 800 packets came where a
+run came every 4000: most saw none, the tolerated rate
+went to zero, and every run reduced the bound, for 42
+of 100 Mbit/s; counted in events, 54. Where other flows
+keep a shared policer dropping, the test sees that too,
+and the flow takes a share nearer to theirs.
+
+A buffer of a millisecond or two shows neither as
+delay nor as a queue when the loss is reported, but it
+shows in a probe. A probe whose packets lose in two
+loss events or more, at more than three times the rate
+between probes, has filled such a buffer, and its
+growth is taken back as a congestion loss.
+
+Above all this, loss above 5% of the last few hundred
+packets, 10% once the window holds 30 packets, is
+congestion whatever the delay says: a queue of a few
+packets does not show in the round trip. Without a
+queue the limit is at least what the test tolerates;
+with 3 to 5% random loss each way, a fixed limit held a
+flow at 1 Mbit/s of 100.
 
 = A.12 Best-effort streams
 
@@ -573,17 +687,19 @@ reference implementation's, with their provenance.
   [RTO ceiling, 2 s],
   [bounds the backoff so a dead path is declared in seconds; unbounded doubling would reach a minute],
   [retransmits, 4],
-  [five sends in all; with doubling and the ceiling, give up in 1.6 to 10 s by RTT: a dead path is known within ten seconds],
+  [five sends in all; with doubling and the ceiling, a silent peer is given up in 2.3 to 10 s by RTT],
   [unfinished handshake, 10 s],
   [kept as long as the dialing peer may still finish it: five sends at the RTO ceiling],
   [unfinished handshakes, 4096],
   [about 300 bytes each, held for unproven addresses; above it the oldest goes],
-  [probe and loss window, 8 RTTs],
-  [the length of BBR's ProbeBW gain cycle, reused as the window over which loss is judged (A.11)],
+  [queued packets, 3],
+  [TCP Veno's threshold for a loss to be congestion (A.11)],
+  [loss rate, 5% of 256 to 512 packets],
+  [above it loss is congestion whatever the delay says (A.11), 10% from a window of 30 packets; the counters are halved at 512],
   [min-RTT trusted, 10 s],
   [BBR's RTProp window; a minimum older than this may belong to a path that has since changed],
   [bandwidth filter, 10 rounds],
-  [BBR's BtlBw window: long enough to span a probe-drain cycle, short enough to forget a rate that is gone],
+  [BBR's BtlBw window; with the best of the last two probe cycles it spans the rounds between probes (A.9)],
   [send and receive buffers, 16 MB],
   [cap the advertised window and the data in flight; enough to fill a 1 Gbit path to about 130 ms RTT],
   [reorder gap, 100 ms],

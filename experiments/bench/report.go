@@ -40,7 +40,7 @@ func fetchServerReportTimeout(addr string, timeout time.Duration) (*bench.Server
 	}
 	defer ln.Close()
 
-	conn, err := ln.DialString(addr)
+	conn, err := ln.Dial(addr)
 	if err != nil {
 		return nil, err
 	}

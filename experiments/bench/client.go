@@ -112,7 +112,7 @@ func runClient(cfg config) {
 	}
 	addr := &cfg.addr
 
-	// Resolve once, here. qotp.DialString takes a literal address by design --
+	// Resolve once, here. qotp.Dial is given a literal address here --
 	// name resolution is the application's job -- and resolving once is right
 	// anyway: a name with several A records could otherwise send the three
 	// protocols to different hosts and quietly invalidate the comparison.

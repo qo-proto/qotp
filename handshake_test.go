@@ -318,6 +318,12 @@ func TestHandshake_FirstReplyIsRttSample(t *testing.T) {
 	assert.Equal(t, phaseKeyed, connA.phase)
 	assert.Equal(t, uint64(10*msNano), connA.srtt)
 
+	// Bob has one as well, from his replies to InitCtIdRcv. Without it a
+	// path slower than the default RTO would have him retransmit every
+	// packet, and a retransmitted packet never gives a sample.
+	connB, _ := n.b.connMap.get(connA.connId)
+	assert.Equal(t, uint64(10*msNano), connB.srtt)
+
 	// The first flight is lost and re-sent after the default RTO
 	n = newHsNet(t)
 	connA, err = n.a.dial(netip.AddrPort{}, nil)
@@ -329,6 +335,20 @@ func TestHandshake_FirstReplyIsRttSample(t *testing.T) {
 	}
 	assert.Equal(t, phaseKeyed, connA.phase)
 	assert.Equal(t, uint64(0), connA.srtt)
+
+	// Bob's replies are lost: he answers the requests twice, and cannot
+	// tell which answer InitCtIdRcv follows
+	n = newHsNet(t)
+	connA, err = n.a.dial(netip.AddrPort{}, nil)
+	assert.NoError(t, err)
+	connA.Stream(0)
+	n.step(nil, func([]byte) bool { return true })
+	for n.b.connMap.size() == 0 {
+		n.step(nil, nil)
+	}
+	connB, _ = n.b.connMap.get(connA.connId)
+	assert.Equal(t, phaseReady, connB.phase)
+	assert.Equal(t, uint64(0), connB.srtt)
 }
 
 // =============================================================================

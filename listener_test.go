@@ -495,8 +495,8 @@ func runDataTransferTest(t *testing.T, testDataSize int, maxIterations int,
 // =============================================================================
 
 func TestListener_DataTransfer_50PercentLoss(t *testing.T) {
+	defer func(was uint) { maxRetry = was }(maxRetry)
 	maxRetry = 10
-	defer func() { maxRetry = 5 }()
 
 	// A seeded coin, not every second packet: the handshake's first flight is
 	// two packets, and a strict alternation would lose the same one forever
@@ -611,13 +611,9 @@ func TestListener_DataTransfer_Reordering(t *testing.T) {
 }
 
 func TestListener_DataTransfer_ExtremeConditions(t *testing.T) {
+	defer func(retry uint, deadline uint64) { maxRetry, readDeadline = retry, deadline }(maxRetry, readDeadline)
 	maxRetry = 20
 	readDeadline = uint64(300 * secondNano)
-
-	defer func() {
-		maxRetry = 5
-		readDeadline = uint64(30 * secondNano)
-	}()
 
 	runDataTransferTest(t, 2*1024, 2000,
 		func(counter int) bool { return (counter-1)%5 < 3 },

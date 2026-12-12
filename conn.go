@@ -98,6 +98,9 @@ type Conn struct {
 	rcvWndSize   uint64
 
 	nextWriteTime uint64
+	// The congestion window has held back new data since the last data
+	// packet went out (see encodeAndWrite)
+	heldByWindow bool
 
 	// When the last receive-window probe went out; reset when the window
 	// opens so a fresh block probes at once
@@ -187,7 +190,9 @@ func (c *Conn) cleanupStream(streamID uint32) {
 
 // observeMTU moves the MTU only on evidence: an ACK for a first transmission
 // proves a size traverses the path; a probe-sized retransmit succeeding where
-// the working size repeatedly failed proves the working size does not.
+// the working size repeatedly failed proves the working size does not. That
+// takes a packet that was cut down for the probe: one that was small from
+// the start has failed at no size but its own.
 func (c *Conn) observeMTU(pkt *sendPacket) {
 	size := int(pkt.wireLen)
 
@@ -201,7 +206,7 @@ func (c *Conn) observeMTU(pkt *sendPacket) {
 	if c.mtuDowngraded || c.mtu <= conservativeMTU || c.mtuConfirmed >= c.mtu {
 		return
 	}
-	if pkt.sentCount >= maxRetry-mtuProbeLastAttempts && size <= conservativeMTU {
+	if pkt.shrunk && pkt.sentCount >= maxRetry-mtuProbeLastAttempts && size <= conservativeMTU {
 		slog.Warn("path does not carry the negotiated MTU; downgraded for this connection",
 			"was", c.mtu,
 			"confirmed", c.mtuConfirmed,
@@ -298,7 +303,7 @@ func (l *Listener) answerRequest(encData []byte, rAddr netip.AddrPort, msgType c
 // holds both its private keys and received our ciphertexts at the address
 // the handshake belongs to. Its identity and its address are real, and only
 // now does it get a connection.
-func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort) (*Conn, []byte, error) {
+func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort, nowNano uint64) (*Conn, []byte, error) {
 	connId := binary.LittleEndian.Uint64(encData[headerSize:])
 	h, exists := l.halfOpen.get(connId)
 	if !exists || h.remoteAddr != rAddr {
@@ -328,6 +333,12 @@ func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort) (*Conn,
 			}
 			conn.setSessionKey(key)
 			conn.ready(idSnd.id)
+			// From our reply to this packet is a round trip: the first RTT
+			// sample, or a path slower than the default RTO never yields
+			// one. Karn: not if a request was repeated.
+			if len(h.partsEp) == 1 && len(h.partsIdSnd) == 1 && nowNano > h.lastNano {
+				conn.updateRTT(nowNano - h.lastNano)
+			}
 			l.halfOpen.remove(connId)
 			return conn, payload, nil
 		}
@@ -344,7 +355,7 @@ func (l *Listener) decodePacket(encData []byte, rAddr netip.AddrPort, msgType cr
 
 	switch {
 	case !exists && msgType == initCtIdRcv:
-		conn, payload, err := l.finishHandshake(encData, rAddr)
+		conn, payload, err := l.finishHandshake(encData, rAddr, nowNano)
 		return conn, payload, 0, err
 	case !exists && msgType == data && l.keepEarly(connId, encData, rAddr):
 		return nil, nil, 0, nil
@@ -515,16 +526,23 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	}
 
 	if p.ack != nil {
-		ackedPkt, lostCount := c.snd.acknowledgeRange(p.ack, c.lossEpochNano)
+		ackedPkt, lostCount := c.snd.acknowledgeRange(p.ack, c.lossEpochNano, c.reorderWindowNano(), nowNano)
 		if ackedPkt != nil {
 			if !ackedPkt.isClose { // a close does not carry it
 				c.maxPayloadDue = false
 			}
+			c.inFlight = uint64(max(c.dataInFlight, 0))
 			c.dataInFlight -= int(p.ack.len)
 			c.deliveredBytes.Add(uint64(p.ack.len))
-			// Before updateMeasurements, which may end the round that
-			// evaluates the window; after, a burst was judged a window late
-			c.windowLostPackets += uint64(lostCount)
+			// The window answers every ACK, also one for retransmitted
+			// data: a congestion loss reduces it, anything else grows it.
+			// Before updateMeasurements, which may end the round this ACK
+			// belongs to.
+			if c.isCongestion(uint64(lostCount), uint64(c.mtu)) {
+				c.onLoss(uint64(c.mtu), nowNano)
+			} else {
+				c.onAck(uint64(p.ack.len))
+			}
 			// Karn: an ACK for retransmitted data is ambiguous, never measure it
 			if ackedPkt.sentCount == 0 && nowNano > ackedPkt.sentTimeNano {
 				c.updateMeasurements(nowNano-ackedPkt.sentTimeNano, ackedPkt, nowNano)
@@ -634,12 +652,21 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// in dataInFlight when first sent, and the gap filler must get through or
 	// the peer can never drain. While the window is closed the sender holds
 	// everything except that one packet (see readyToRetransmit).
+	timeouts := c.snd.timeouts
 	splitData, offset, isClose, err := c.snd.readyToRetransmit(
-		s.streamID, ack, mtu, probeMtu, c.rtoNano(), nowNano, isBlockedByRwnd)
+		s.streamID, ack, mtu, probeMtu, c.rtoNano(), c.rtoBackoff, nowNano, isBlockedByRwnd)
 	if err != nil {
 		return 0, 0, err
 	}
 	if splitData != nil {
+		if c.snd.timeouts != timeouts {
+			c.onRetransmitTimeout(nowNano)
+			// A timeout is a loss like one found by gap evidence, and the
+			// only kind there is when nothing later gets through
+			if c.snd.timeoutSentNano > c.lossEpochNano && c.isCongestion(1, uint64(c.mtu)) {
+				c.onLoss(uint64(c.mtu), nowNano)
+			}
+		}
 		return c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, false)
 	}
 
@@ -661,9 +688,14 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		return c.sendControlPacket(s, ack, nowNano)
 	}
 
-	// Before the peer has answered, new data is limited to what goes out
-	// along with InitCtIdRcv
-	if c.phase == phaseReady || c.earlyData < maxEarlyData {
+	// New data waits for room in the congestion window; the ACK that makes
+	// room wakes the loop. Before the peer has answered, new data is also
+	// limited to what goes out along with InitCtIdRcv.
+	isBlockedByCwnd := c.dataInFlight+c.mtu > int(c.cwnd) && c.dataInFlight > 0
+	if isBlockedByCwnd {
+		c.heldByWindow = true // see encodeAndWrite
+	}
+	if !isBlockedByCwnd && (c.phase == phaseReady || c.earlyData < maxEarlyData) {
 		splitData, offset, isClose := c.snd.readyToSend(s.streamID, ack, mtu, !s.unreliable.Load())
 		if splitData != nil {
 			c.earlyData++
@@ -778,12 +810,20 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint6
 	// nextWriteTime, not from now. The loop sends one packet per wakeup and
 	// wakeups quantize to about 1ms, so scheduling from now would discard
 	// every slot a late wakeup skipped and cap throughput at one packet per
-	// wakeup. Credit and debt are both capped at maxBurstLen.
+	// wakeup. Credit and debt are both capped at the bucket depth (see
+	// maxBurstLen). A sender held by its window was not late: it is owed
+	// the packet count only, or the window opening sends a burst that a
+	// small shared buffer drops.
 	pacingNano := c.calcPacing(uint64(len(encData)))
-	burst := maxBurstLen * pacingNano
+	burst := max(maxBurstLen*pacingNano, maxBurstNano)
+	owed := burst
+	if c.heldByWindow && len(userData) > 0 {
+		owed = maxBurstLen * pacingNano
+		c.heldByWindow = false
+	}
 	floor := uint64(0)
-	if nowNano > burst {
-		floor = nowNano - burst
+	if nowNano > owed {
+		floor = nowNano - owed
 	}
 	c.nextWriteTime = min(max(c.nextWriteTime, floor)+pacingNano, nowNano+burst)
 

@@ -289,8 +289,9 @@ have closed and no acknowledgements are outstanding.
 *Acknowledgement.* Each ACK names one packet by
 `(stream, offset, length)`. A packet is retransmitted
 when its timeout expires, or when three later packets
-have been acknowledged. A sender gives up after a
-bounded number of attempts (Why, A.6).
+have been acknowledged, the last sent at least
+`rttMin/4` after it. A sender gives up after a
+bounded number of attempts, the peer silent (Why, A.6).
 
 *Receive window.* Free space in the receiver's buffer,
 connection-wide, on every packet (§5). An 8-bit
@@ -323,23 +324,26 @@ one unprompted when it drops a packet for lack of space
 or drains well below what it announced; that may be
 lost, so it does not replace the probe.
 
-*Congestion control.* A sender paces packets: it
-measures the rate at which its bytes are acknowledged
-and spaces sends to match. Both the estimate and the
-pacing count *bytes on the wire*, headers included --
-mixing payload and wire bytes between the two makes
-them drift apart. A packet carrying no payload yields
-an RTT sample but never a bandwidth sample: it was sent
+*Congestion control.* A sender limits the data in
+flight and paces it instead of sending it in bursts. It
+SHOULD respond to congestion loss so that a flow takes
+no more of a shared bottleneck than a TCP flow would.
+The reference implementation paces at the measured
+delivery rate and bounds the data in flight by what
+congestion loss has shown, in the manner of BBR (Why,
+A.10). A sender MAY ignore a loss it can show was not
+caused by congestion (Why, A.11).
+
+Window and pacing count *bytes on the wire*, headers
+included. A packet carrying no payload yields an RTT
+sample but never a bandwidth sample: it was sent
 because there was nothing else to send, so its rate
 would measure the sender's idleness, not the link.
 
-A receive-only connection has no bandwidth estimate:
-it has nothing to pace.
-
-The estimator is an implementation matter, not part of
-this specification. What is required: pace, do not
-burst; measure in wire bytes; and never let the
-scheduled send time run unboundedly ahead of the clock.
+The algorithm is an implementation matter, not part of
+this specification. What is required: respond to loss;
+pace, do not burst; and never let the scheduled send
+time run unboundedly ahead of the clock.
 
 = 8. Constants
 

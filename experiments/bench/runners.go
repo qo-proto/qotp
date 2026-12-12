@@ -142,7 +142,7 @@ func runQOTP(addr string, dir bench.Dir, size uint64, until time.Time, prog *ato
 	}
 	defer ln.Close()
 
-	conn, err := ln.DialString(addr)
+	conn, err := ln.Dial(addr)
 	if err != nil {
 		return 0, err
 	}

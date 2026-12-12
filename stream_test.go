@@ -300,16 +300,14 @@ func TestStream_Retransmission_MaxRetriesRemovesConnection(t *testing.T) {
 	connA.listener.Flush(((200 + 400 + 800 + 1600) * msNano) + 4)
 	connPair.dropSender(0)
 
-	connA.listener.Flush(((200 + 400 + 800 + 1600 + 3200) * msNano) + 5)
-	connPair.dropSender(0)
-
-	// The final retransmit keeps its full response window (2s, capped):
-	// the connection must not be removed yet
-	connA.listener.Flush((6210 * msNano) + 5)
+	// The last retransmit keeps a full response window, as long as the wait
+	// before it: the connection must not be removed yet
+	connA.listener.Flush(((200 + 400 + 800 + 1600 + 1500) * msNano) + 4)
 	assert.Equal(t, 1, connA.listener.connMap.size(), "final retransmit still has its response window")
 
-	// Window expired without an ACK: connection is removed
-	connA.listener.Flush((8250 * msNano) + 5)
+	// Window expired, and the peer has acknowledged nothing in it: the
+	// connection is removed
+	connA.listener.Flush(((200 + 400 + 800 + 1600 + 1600) * msNano) + 5)
 	assert.Equal(t, 0, connA.listener.connMap.size(), "connection should be removed after max retries")
 }
 

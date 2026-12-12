@@ -1610,10 +1610,23 @@ func TestConn_MTU_DowngradesWhenOnlySmallGetsThrough(t *testing.T) {
 	c := createTestConn(true, true)
 	c.mtu = 1400 // raised on the peer's word, unconfirmed
 
-	c.observeMTU(&sendPacket{wireLen: conservativeMTU, sentCount: maxRetry - mtuProbeLastAttempts})
+	c.observeMTU(&sendPacket{wireLen: conservativeMTU, sentCount: maxRetry - mtuProbeLastAttempts, shrunk: true})
 
 	assert.Equal(t, conservativeMTU, c.mtu)
 	assert.True(t, c.mtuDowngraded)
+}
+
+// A packet that was small from the start has failed at no size but its own:
+// that it took several attempts says nothing about the MTU. On a path slower
+// than the RTO the first packets of a connection are such packets.
+func TestConn_MTU_SmallPacketIsNoProbe(t *testing.T) {
+	c := createTestConn(true, true)
+	c.mtu = 1400 // raised on the peer's word, unconfirmed
+
+	c.observeMTU(&sendPacket{wireLen: 51, sentCount: maxRetry - mtuProbeLastAttempts})
+
+	assert.Equal(t, 1400, c.mtu)
+	assert.False(t, c.mtuDowngraded)
 }
 
 // Once the working size is confirmed, a probe succeeding is just loss. Without
@@ -1624,7 +1637,7 @@ func TestConn_MTU_ConfirmedSizeSurvivesProbeSuccess(t *testing.T) {
 	c.mtu = 1400
 	c.observeMTU(&sendPacket{wireLen: 1400, sentCount: 0}) // proven to work
 
-	c.observeMTU(&sendPacket{wireLen: conservativeMTU, sentCount: maxRetry - mtuProbeLastAttempts})
+	c.observeMTU(&sendPacket{wireLen: conservativeMTU, sentCount: maxRetry - mtuProbeLastAttempts, shrunk: true})
 
 	assert.Equal(t, 1400, c.mtu, "a confirmed size must survive loss")
 	assert.False(t, c.mtuDowngraded)
@@ -1636,7 +1649,7 @@ func TestConn_MTU_DowngradeIsSticky(t *testing.T) {
 	c := createTestConn(true, true)
 	c.listener.maxPayload = 1400
 	c.mtu = 1400
-	c.observeMTU(&sendPacket{wireLen: conservativeMTU, sentCount: maxRetry - mtuProbeLastAttempts})
+	c.observeMTU(&sendPacket{wireLen: conservativeMTU, sentCount: maxRetry - mtuProbeLastAttempts, shrunk: true})
 	assert.True(t, c.mtuDowngraded)
 
 	for i := 0; i < 10; i++ {
@@ -2415,4 +2428,194 @@ func TestConn_RwndProbe_DeadPeerIsTornDown(t *testing.T) {
 	c.listener.Flush(nowNano + readDeadline + 1)
 	_, stillThere = c.listener.connMap.get(c.connId)
 	assert.False(t, stillThere, "read deadline must end a connection whose peer is gone")
+}
+
+// At a rate where maxBurstLen packets take less than a wakeup to send, a late
+// wakeup must be able to catch up maxBurstNano of sending. With a bucket of
+// maxBurstLen packets alone the rate is capped at maxBurstLen per wakeup.
+func TestConn_PacingBucket_ScalesWithRate(t *testing.T) {
+	c := createTestConn(true, true)
+	connPair := NewConnPair("a", "b")
+	c.listener.localConn = connPair.Conn1
+	c.remoteAddr = getTestRemoteAddr()
+	c.mtu = testMaxPayload
+	c.measurements = newMeasurements()
+	c.rcvWndSize = rcvBufferCapacity
+	c.state = ccAvoidance
+	c.srtt = 10 * msNano
+	c.cwnd = 300_000 // paced at 125% over 10ms: 300 Mbit/s
+	s := c.Stream(0)
+
+	nowNano := uint64(secondNano) // nextWriteTime is 0: a very late wakeup
+	sent := uint64(0)
+	for c.nextWriteTime <= nowNano && sent < 10_000 {
+		_, _, err := c.sendControlPacket(s, &ack{streamId: 0, offset: sent, len: 1}, nowNano)
+		assert.NoError(t, err)
+		sent++
+	}
+
+	assert.Greater(t, sent, 2*maxBurstLen, "bucket did not grow with the rate")
+	assert.LessOrEqual(t, c.nextWriteTime-nowNano, maxBurstNano, "debt is capped at the bucket depth")
+}
+
+// New data waits for room in the congestion window; a retransmission and an
+// ACK do not, and a connection with nothing in flight can always send.
+func TestConn_FlushStream_CwndBlocksNewData(t *testing.T) {
+	c := createTestConn(true, true)
+	connPair := NewConnPair("a", "b")
+	c.listener.localConn = connPair.Conn1
+	c.remoteAddr = getTestRemoteAddr()
+	c.mtu = testMaxPayload
+	c.measurements = newMeasurements()
+	c.rcvWndSize = rcvBufferCapacity
+	c.cwnd = uint64(2 * c.mtu)
+	s := c.Stream(0)
+	_, err := s.Write(make([]byte, 10*c.mtu))
+	assert.NoError(t, err)
+
+	// Steps longer than the pacing interval and, together, shorter than the
+	// RTO: neither pacing nor a retransmission is what happens here
+	nowNano := uint64(secondNano)
+	sent := 0
+	for range 5 {
+		n, _, err := c.flushStream(s, nowNano)
+		assert.NoError(t, err)
+		sent += n
+		nowNano += 30 * msNano
+	}
+	assert.Positive(t, sent)
+	assert.LessOrEqual(t, sent, int(c.cwnd), "no more in flight than the window")
+	assert.LessOrEqual(t, c.dataInFlight, int(c.cwnd))
+}
+
+// A sender held by its window is not late: when the window opens it sends
+// maxBurstLen packets at once, not the 2ms of sending a late wakeup may
+// catch up
+func TestConn_FlushStream_HeldByWindowIsNotLate(t *testing.T) {
+	burstAfter2ms := func(held bool) int {
+		c := createTestConn(true, true)
+		connPair := NewConnPair("a", "b")
+		c.listener.localConn = connPair.Conn1
+		c.remoteAddr = getTestRemoteAddr()
+		c.mtu = testMaxPayload
+		c.measurements = newMeasurements()
+		c.rcvWndSize = rcvBufferCapacity
+		c.updateRTT(10 * msNano)
+		c.state = ccAvoidance
+		c.bwMax = 100_000_000 / 8 // 100 Mbit/s: 17 full packets in 2ms
+		c.cwnd = uint64(100 * c.mtu)
+		if held {
+			c.cwnd = uint64(2 * c.mtu)
+		}
+		s := c.Stream(0)
+		_, err := s.Write(make([]byte, 100*c.mtu))
+		assert.NoError(t, err)
+
+		// Two packets go out. Then the loop is away for 2ms, or it comes
+		// back every half millisecond and finds the window full.
+		nowNano := uint64(secondNano)
+		for range 2 {
+			_, _, err := c.flushStream(s, nowNano)
+			assert.NoError(t, err)
+		}
+		for range 4 {
+			nowNano += msNano / 2
+			if held {
+				n, _, err := c.flushStream(s, nowNano)
+				assert.NoError(t, err)
+				assert.Zero(t, n)
+			}
+		}
+		c.cwnd = uint64(100 * c.mtu)
+		burst := 0
+		for range 50 {
+			n, _, err := c.flushStream(s, nowNano)
+			assert.NoError(t, err)
+			if n > 0 {
+				burst++
+			}
+		}
+		return burst
+	}
+
+	assert.Greater(t, burstAfter2ms(false), 2*int(maxBurstLen), "late: it catches up on the time")
+	assert.LessOrEqual(t, burstAfter2ms(true), int(maxBurstLen)+1, "held by the window: the packet count only")
+}
+
+// A timeout with nothing queued at the bottleneck leaves the window alone;
+// the RTO still backs off
+func TestConn_FlushStream_TimeoutWithoutQueueKeepsWindow(t *testing.T) {
+	c := createTestConn(true, true)
+	connPair := NewConnPair("a", "b")
+	c.listener.localConn = connPair.Conn1
+	c.remoteAddr = getTestRemoteAddr()
+	c.mtu = testMaxPayload
+	c.measurements = newMeasurements()
+	c.floorCur, c.srtt = 10*msNano, 10*msNano
+	c.rcvWndSize = rcvBufferCapacity
+	s := c.Stream(0)
+	_, err := s.Write(make([]byte, c.mtu))
+	assert.NoError(t, err)
+
+	nowNano := uint64(secondNano)
+	n, _, err := c.flushStream(s, nowNano)
+	assert.NoError(t, err)
+	assert.Positive(t, n)
+	cwnd := c.cwnd
+
+	nowNano += c.rtoNano() + msNano
+	n, _, err = c.flushStream(s, nowNano)
+	assert.NoError(t, err)
+	assert.Positive(t, n, "retransmitted")
+	assert.Equal(t, cwnd, c.cwnd)
+	assert.Equal(t, uint(1), c.rtoBackoff)
+}
+
+// A timeout reduces the window like any other congestion loss, once per
+// episode, and doubles the RTO for what is sent next
+func TestConn_FlushStream_TimeoutIsALossEpisode(t *testing.T) {
+	c := createTestConn(true, true)
+	connPair := NewConnPair("a", "b")
+	c.listener.localConn = connPair.Conn1
+	c.remoteAddr = getTestRemoteAddr()
+	c.mtu = testMaxPayload
+	c.measurements = newMeasurements()
+	// Half of the round trip is queue
+	c.floorCur, c.srtt = 10*msNano, 20*msNano
+	c.rcvWndSize = rcvBufferCapacity
+	s := c.Stream(0)
+	_, err := s.Write(make([]byte, 3*c.mtu))
+	assert.NoError(t, err)
+
+	// Four packets, the last one with the remainder
+	nowNano := uint64(secondNano)
+	for range 4 {
+		n, _, err := c.flushStream(s, nowNano)
+		assert.NoError(t, err)
+		assert.Positive(t, n)
+		nowNano += 30 * msNano
+	}
+	rto := c.rtoNano()
+	c.inFlight = uint64(9 * c.mtu) // more than the test sent: most of the window
+
+	// Nothing comes back
+	nowNano += rto
+	n, _, err := c.flushStream(s, nowNano)
+	assert.NoError(t, err)
+	assert.Positive(t, n, "retransmitted")
+	assert.Equal(t, uint64(9*c.mtu)*inflightBetaPct/100*headroomPct/100, c.cwnd)
+	assert.Equal(t, ccAvoidance, c.state)
+	assert.Equal(t, uint(1), c.rtoBackoff)
+
+	// The next ones were due as well, and now wait twice as long
+	nowNano += 30 * msNano
+	n, _, err = c.flushStream(s, nowNano)
+	assert.NoError(t, err)
+	assert.Zero(t, n)
+
+	nowNano += rto
+	n, _, err = c.flushStream(s, nowNano)
+	assert.NoError(t, err)
+	assert.Positive(t, n)
+	assert.Equal(t, uint64(9*c.mtu)*inflightBetaPct/100*headroomPct/100, c.cwnd, "sent before the reduction: the same episode")
 }

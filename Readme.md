@@ -65,7 +65,7 @@ func main() {
 - **Signatures anyone can check**: the ID also names an ML-DSA-65 signing key, so a protocol on top can sign what it sends and anyone can trace the signature to the ID, long after the connection
 - **One handshake**: three requests, three replies, and data flows one round trip after the dial. No 0-RTT, no packet that can be replayed
 - **No reflection**: until an address is proven, a peer sends one reply, smaller than the request, for each request it receives
-- **BBR congestion control**: Estimates network capacity via bottleneck bandwidth and RTT
+- **BBR-style congestion control**: paces at the measured delivery rate, bounds the data in flight by congestion loss, and tells random loss from congestion, so it carries lossy paths and shares a bottleneck with TCP and QUIC
 - **Connection-level flow control**: Congestion control at connection level, not per-stream
 - **Simple teardown**: FIN/ACK with timeout
 - **Compact**: ~3k LoC source code (find . -maxdepth 1 -type f ! -name '*_test.go' -print0 | xargs -0 tokei)
@@ -477,11 +477,13 @@ sender therefore emits an empty packet until the window reopens, and a receiver
 whose buffer drains well below what it last announced sends one unprompted.
 That update may be lost, so it does not replace the probe.
 
-Retransmission gives up after `maxRetry` attempts spaced by doubling backoff,
-plus one RTO to hear back from the last one — about 3s at a 200ms RTO, and
-never more than 10s. That final wait is deliberately not backed off: there is
-no further retransmit to space out, so using the backed-off interval would add
-8×RTO to how long a broken path takes to surface.
+A packet is out of attempts after `maxRetry` retransmits spaced by doubling
+backoff, and a last wait as long as the one before it — about 4.6s at a 200ms
+RTO, and never more than 10s. That ends the connection only if the peer has
+acknowledged nothing during that last wait. If it has, the path works and the
+packet was unlucky, which under heavy loss happens to some packet sooner or
+later: the packet goes out again, and the connection lives. Silence is what
+ends a connection, not loss.
 
 The probe repeats once per RTO and never gives up: a peer refusing data is
 behaving correctly, so there is no failure to count. The receiver also
@@ -490,39 +492,78 @@ announcement and the keepalive during a long block. A peer that has actually
 gone away is ended by the 30s read deadline instead — the probe reports zero
 bytes sent, so it cannot hold the connection open.
 
-#### BBR Congestion Control
+#### Congestion Control
 
-**State Machine**:
+In the manner of BBR: the sender paces at the delivery rate it measures and
+bounds the data in flight, instead of growing a window until the queue
+overflows. As in BBRv2 the bound comes from congestion loss, so that a qotp
+flow yields to loss-based TCP and QUIC flows on a shared bottleneck, while
+random loss, which slowing down does not prevent, costs it little.
+
+**Slow start**: `cwnd` starts at 10 packets and grows by what is ACKed
+(doubles per round trip). It ends at the first congestion loss, or after 3
+rounds in which the delivery rate grew by less than 25%; `cwnd` is then set
+to `BW_max × RTT_min`.
+
+**After slow start**:
 
 ```
-Startup → Normal, with a periodic probe cycle:
-Normal → Probe (1 round) → Drain (1 round) → Normal
+pacing rate = BW_max × gain                    gain: 1.0 cruise, 1.25 probe, 0.75 drain
+cwnd        = min(4 × BW_max × RTT_min, inflight_hi × 0.90)    × 1.05 instead of 0.90 in a probe
+congestion loss, once per round trip:
+inflight_hi = max(min(inflight_hi, in_flight) × 0.85, inflight_hi / 2)
+                                               × 0.75 for a loss without a queue
 ```
 
-**Pacing Gains**:
-- Startup: 289% (2.885x = 2/ln2) - aggressive growth
-- Normal: 100% (1.0x) - steady state
-- Probe: 125% (1.25x) - probe for spare bandwidth (one round)
-- Drain: 75% (0.75x) - drain the queue the probe built (one round)
+- **Probe**: up to 5 rounds; each round without congestion loss raises
+  `inflight_hi` by 5%. One drain round follows.
+- **Probe interval**: `0.4 × W` round trips or `cbrt(0.59 × W)` seconds,
+  whichever comes first (`W` the window in packets): when a CUBIC flow of the
+  same window would have recovered from a loss. 0.63 of that while
+  `inflight_hi` is below where the last loss with a queue came.
+- A window that is less than half in use does not grow.
 
-**State Transitions**:
+**Which loss is congestion**:
 
-1. **Startup → Normal**: 3 consecutive packet-timed rounds without a probe's worth (≥25%) of bandwidth growth
-2. **Normal → Probe**: Every 8 × RTT_min. A probe is one round at 1.25x pacing of normal data (no extra packets), immediately followed by one drain round at 0.75x, then back to 1.0x
+- **With a queue**: the smoothed RTT is `0.5ms + 6 × RTT_dev` above
+  `RTT_floor`, the lowest smoothed RTT of the last two 5-second periods, or in
+  the top 30% of its range. The loss is congestion if at least 3 of the flow's
+  packets are queued, `min(cwnd, in_flight) × (SRTT − RTT_floor) / SRTT`
+  (TCP Veno's estimate), less a credit of up to twice the loss rate seen
+  without a queue. If loss is not at least twice as frequent with a queue as
+  without one, the queue is jitter and the loss counts as one without.
+- **Without a queue**: the loss is the path's or a policer's. It reduces
+  `inflight_hi` to 75% and starts a loss test: the next packets, enough for 4
+  loss events at the path's loss rate. If at least half of them come, the loss
+  stayed and is the path's: up to twice its rate is tolerated from then on.
+  A loss event is all that is lost within `SRTT/2` of its first loss (TFRC's
+  loss event rate), so a burst is one event.
+- **Small buffers**: a probe that loses in 2 or more loss events, at more than
+  3 times the rate between probes, filled a buffer too small to show as delay:
+  its growth is taken back.
+- **Regardless**: loss above 5% of the last 256 to 512 packets (10% from a
+  window of 30 packets) is congestion; without a queue, at least what the loss
+  test tolerates.
+- A retransmission timeout is a loss like any other.
 
-**Queue feedback**: a standing queue means qotp is pacing faster than the link
-drains, so it drains at 0.75x until the delay falls back. The threshold is
-`rttMin + max(rttMin/4, 5ms)`, not a flat percentage: a bottleneck running
-fq_codel or CAKE deliberately holds a few milliseconds of delay, and on a short
-path that target is a large fraction of `rttMin`. A flat 25% allowance read a
-healthy AQM meeting its own target as congestion — measured draining 27% of the
-time on an 11ms path, where codel's 5ms target alone is 44% of `rttMin`.
+**Pacing**:
+
+```
+pacing_interval = packet_size / (BW_max × gain)           after slow start
+pacing_interval = packet_size × SRTT / (cwnd × 2)         in slow start
+```
+
+Before the first RTT sample: 10 packets per `defaultRTO` (one per 20ms). A
+late wakeup may catch up at most 5 packets or 2ms of sending time, whichever
+is more; after the window held the sender back, 5 packets. On Linux, waits of
+up to 2ms end in `ppoll`, since the runtime's poller rounds them up to 1ms.
 
 **Measurements**:
 
 ```
-SRTT   = (7/8) × SRTT + (1/8) × RTT_sample          (RFC 6298; feeds RTO)
-RTTVAR = (3/4) × RTTVAR + (1/4) × |SRTT - RTT_sample|
+SRTT    = (7/8) × SRTT + (1/8) × RTT_sample          (RFC 6298; feeds RTO)
+RTTVAR  = (3/4) × RTTVAR + (1/4) × |SRTT - RTT_sample|
+RTT_dev = (31/32) × RTT_dev + (1/32) × |SRTT - RTT_sample|   (queue margin)
 BW_sample = delivered_bytes_during_flight / RTT_sample  (delivery rate)
 ```
 
@@ -536,32 +577,22 @@ during queue buildup never displace the minimum; when the minimum expires,
 the best still-valid candidate takes over.
 
 **BW_max filter**: windowed maximum over the best sample of each of the last
-10 packet-timed rounds (not per-ACK). It rises immediately on a better sample
-but can only fall at round boundaries when old maxima age out. App-limited
-rounds produce low samples, which a max filter ignores automatically. The
-8-round probe interval and 10-round retention align: each probe's discovery
-survives until the next probe re-validates it.
+10 packet-timed rounds (not per-ACK), and after slow start also the best of
+this probe cycle and the one before, until a congestion loss. It is the
+pacing rate, and times `RTT_min` it caps the window.
 
 **Rounds**: a round ends when all packets in flight at its start are ACKed
 (tracked via `ackedAtSend.bytes >= roundAckedTarget`).
 
-**Pacing Calculation**:
-
-```
-pacing_interval = (packet_size × 1e9) / (BW_max × gain_percent / 100)
-```
-
-If no bandwidth estimate: use `SRTT / 10` or fallback to `defaultRTO / 10` (20ms)
-(≈10 packets per RTT, comparable to TCP's initial window).
-
 #### Retransmission (RTO)
 
 ```
-RTO = SRTT + 4 × RTTVAR
-RTO = clamp(RTO, 100ms, 2000ms)
+RTO = min(SRTT + max(4 × RTTVAR, 100ms), 2000ms)
 Default RTO = 200ms (when no SRTT)
 
 Backoff: wait before retransmit n (n = 0..3) = min(RTO × 2^n, 2000ms)
+After a timeout every packet waits at least as many doublings as the latest
+timeout did, until an ACK for a packet sent only once gives a fresh RTT sample
 Max retransmit attempts: 4 (maxRetry), five sends in all, then the connection errors
 ```
 
@@ -570,8 +601,9 @@ Max retransmit attempts: 4 (maxRetry), five sends in all, then the connection er
 - Retransmit 1: t=200ms (wait 400ms)
 - Retransmit 2: t=600ms (wait 800ms)
 - Retransmit 3: t=1400ms (wait 1600ms)
-- Retransmit 4: t=3000ms (wait 200ms: the final wait is one RTO)
-- Fail: t=3200ms, max retry exceeded
+- Retransmit 4: t=3000ms (wait 1600ms, as before it)
+- t=4600ms: out of attempts. If the peer has acknowledged nothing since
+  t=3000ms the connection errors; otherwise the packet goes out again
 
 At the RTO ceiling of 2000ms every wait is 2000ms, and the connection errors
 after 10 seconds.
@@ -817,7 +849,7 @@ goroutine. The `LatePackets`/`LateBytes` counters, by contrast, are guarded by
 - Receive: Packet dropped with `RcvInsertBufferFull`
 
 **Connection Errors**:
-- RTO exhausted (4 retransmit attempts): Connection closed with error
+- RTO exhausted (4 retransmit attempts) and the peer silent since the last one: Connection closed with error
 - Handshake unanswered after 4 init re-sends (9s): Connection closed with error
 - Identity key without the expected hash: ignored, the handshake does not proceed
 - 30-second inactivity: Connection closed

@@ -32,6 +32,7 @@ func (c *Conn) testUpdateMeasurements(rttNano uint64, ackLen uint16, ackedBytesA
 		sentTimeNano: sentTime,
 		ackedAtSend:  ackState{bytes: ackedBytesAtSend, timeNano: sentTime, sentNano: sentTime},
 	}
+	c.roundLimited = true // as onAck marks a round whose window was in use
 	c.updateMeasurements(rttNano, pkt, nowNano)
 }
 
@@ -298,7 +299,7 @@ func TestMeasurements_Bandwidth_MaintainsMaxDeliveryRate(t *testing.T) {
 }
 
 // =============================================================================
-// BBR STATE TRANSITION TESTS
+// SLOW START EXIT TESTS
 // =============================================================================
 
 func TestMeasurements_StartupToNormal_Transition(t *testing.T) {
@@ -316,8 +317,7 @@ func TestMeasurements_StartupToNormal_Transition(t *testing.T) {
 		conn.testUpdateMeasurements(50_000_000, 1000, delivered, uint64(2_000_000_000+i*500_000_000))
 	}
 
-	assert.NotEqual(t, ccStartup, conn.state, "should transition to normal after 3 non-increasing rounds")
-	assert.Equal(t, ccSteady, conn.state, "pacing gain should be 1.0x")
+	assert.Equal(t, ccAvoidance, conn.state, "3 rounds without growth end slow start")
 }
 
 func TestMeasurements_StartupToNormal_RemainsInStartup(t *testing.T) {
@@ -333,80 +333,6 @@ func TestMeasurements_StartupToNormal_RemainsInStartup(t *testing.T) {
 	}
 
 	assert.Equal(t, ccStartup, conn.state, "should remain in startup before 3 non-increasing rounds")
-}
-
-// =============================================================================
-// NORMAL STATE PACING TESTS
-// =============================================================================
-
-func TestMeasurements_NormalState_NormalRTT(t *testing.T) {
-	conn := newTestConnection()
-	conn.state = ccSteady
-	conn.bwMax = 10000
-	conn.lastProbeTimeNano = 1_200_000_000
-
-	// rttNano=200ms becomes rttMinNano; probe threshold = 200ms * 8 = 1.6s
-	// elapsed = 1.3s - 1.2s = 0.1s < 1.6s → normal gain
-	conn.srtt = 100_000_000
-	conn.testUpdateMeasurements(200_000_000, 1000, 0, 1_300_000_000)
-
-	assert.Equal(t, ccSteady, conn.state, "should be 100% when RTT is normal")
-}
-
-// =============================================================================
-// BANDWIDTH PROBING TESTS
-// =============================================================================
-
-func TestMeasurements_Probing_BeforeProbeTime(t *testing.T) {
-	conn := newTestConnection()
-	conn.state = ccSteady
-	conn.bwMax = 10000
-	conn.srtt = 100_000_000
-	conn.lastProbeTimeNano = 1_000_000_000
-
-	// rttNano=150ms becomes rttMinNano; probe threshold = 150ms * 8 = 1.2s
-	// elapsed = 1.5s - 1.0s = 0.5s < 1.2s → no probe
-	conn.testUpdateMeasurements(150_000_000, 1000, 0, 1_500_000_000)
-
-	assert.Equal(t, ccSteady, conn.state, "should not probe yet")
-}
-
-func TestMeasurements_Probing_AfterProbeTime(t *testing.T) {
-	conn := newTestConnection()
-	conn.state = ccSteady
-	conn.bwMax = 10000
-	conn.srtt = 100_000_000
-	conn.lastProbeTimeNano = 1_000_000_000
-
-	// rttNano=150ms becomes rttMinNano; probe threshold = 150ms * 8 = 1.2s
-	// elapsed = 2.3s - 1.0s = 1.3s > 1.2s → triggers probe
-	conn.testUpdateMeasurements(150_000_000, 1000, 0, 2_300_000_000)
-
-	assert.Equal(t, ccProbing, conn.state, "should probe with 1.25x gain")
-	assert.Equal(t, uint64(2_300_000_000), conn.lastProbeTimeNano, "should update probe time")
-	assert.Equal(t, uint64(2), conn.probeRoundsRemaining, "should set probe cycle rounds")
-}
-
-func TestMeasurements_Probing_CycleProbeDrainNormal(t *testing.T) {
-	conn := newTestConnection()
-	conn.state = ccSteady
-	conn.bwMax = 10000
-	conn.srtt = 100_000_000
-	conn.lastProbeTimeNano = 1_000_000_000
-
-	// Trigger the probe (elapsed 1.3s > 150ms * 8 = 1.2s)
-	conn.testUpdateMeasurements(150_000_000, 1000, 0, 2_300_000_000)
-	assert.Equal(t, ccProbing, conn.state, "probe round at 1.25x")
-
-	// Next completed round switches to drain
-	delivered := conn.acked.bytes
-	conn.testUpdateMeasurements(150_000_000, 1000, delivered, 2_500_000_000)
-	assert.Equal(t, ccDraining, conn.state, "drain round at 0.75x")
-
-	// Following completed round returns to normal
-	delivered = conn.acked.bytes
-	conn.testUpdateMeasurements(150_000_000, 1000, delivered, 2_700_000_000)
-	assert.Equal(t, ccSteady, conn.state, "back to 1.0x after drain")
 }
 
 // =============================================================================
@@ -438,7 +364,7 @@ func TestMeasurements_RTO_Minimum(t *testing.T) {
 
 	rto := conn.rtoNano()
 
-	assert.Equal(t, uint64(100*msNano), rto, "RTO should be capped at minimum 100ms")
+	assert.Equal(t, uint64(110*msNano), rto, "the margin above SRTT is at least minRTO")
 }
 
 func TestMeasurements_RTO_Maximum(t *testing.T) {
@@ -465,13 +391,24 @@ func TestMeasurements_Pacing_NoSRTT(t *testing.T) {
 	assert.Equal(t, initialWindowInterval/2, conn.calcPacing(conservativeMTU/2))
 }
 
-func TestMeasurements_Pacing_SRTTNoBandwidth(t *testing.T) {
+// The window is paced out over one round trip, faster by the gain
+func TestMeasurements_Pacing_SpreadsWindowOverRTT(t *testing.T) {
 	conn := newTestConnection()
-	conn.srtt = 100_000_000
+	conn.srtt = 100 * msNano
+	conn.cwnd = 10 * 1000
 
-	assert.Equal(t, uint64(10_000_000), conn.calcPacing(conservativeMTU),
-		"a full-size packet should cost SRTT/10 when no bandwidth")
-	assert.Equal(t, uint64(10_000_000)/2, conn.calcPacing(conservativeMTU/2))
+	assert.Equal(t, 100*msNano/10*100/startupGain, conn.calcPacing(1000), "slow start")
+	assert.Equal(t, conn.calcPacing(1000)/2, conn.calcPacing(500), "proportional to size")
+
+	// After slow start the delivery rate is paced, whatever the window
+	conn.state = ccAvoidance
+	conn.bwMax = 1_000_000
+	assert.Equal(t, uint64(msNano), conn.calcPacing(1000), "cruise")
+	conn.probePhase = ccProbe
+	assert.Equal(t, msNano*100/probeGain, conn.calcPacing(1000), "probe")
+	conn.probePhase = ccDrain
+	assert.Equal(t, msNano*100/drainGain, conn.calcPacing(1000), "drain")
+	assert.Equal(t, uint64(0), conn.calcPacing(0))
 }
 
 // An ACK is ~3% of a full packet, and must be charged as such: charging it a
@@ -487,36 +424,6 @@ func TestMeasurements_Pacing_InitialWindowIsByteProportional(t *testing.T) {
 		assert.Equal(t, full*44/conservativeMTU, ackSized, "srtt=%d", srtt)
 		assert.Less(t, ackSized*20, full, "an ACK must cost far less than a full packet")
 	}
-}
-
-func TestMeasurements_Pacing_WithBandwidth(t *testing.T) {
-	conn := newTestConnection()
-	conn.bwMax = 10000
-	conn.state = ccSteady
-
-	interval := conn.calcPacing(1000)
-
-	assert.Equal(t, uint64(100_000_000), interval, "should calculate correct interval")
-}
-
-func TestMeasurements_Pacing_WithGain(t *testing.T) {
-	conn := newTestConnection()
-	conn.bwMax = 10000
-	conn.state = ccProbing
-
-	interval := conn.calcPacing(1000)
-
-	assert.Equal(t, uint64(80_000_000), interval, "higher gain should reduce interval")
-}
-
-func TestMeasurements_Pacing_ZeroPacketSize(t *testing.T) {
-	conn := newTestConnection()
-	conn.bwMax = 10000
-	conn.state = ccSteady
-
-	interval := conn.calcPacing(0)
-
-	assert.Equal(t, uint64(0), interval)
 }
 
 // =============================================================================
@@ -535,14 +442,14 @@ func TestBackoff(t *testing.T) {
 		{"1x", base, 1, base * 2},
 		{"2x", base, 2, base * 4},
 		{"3x", base, 3, base * 8},
-		{"capped at maxRTO", base, 4, maxRTO},
+		{"capped at maxRTO", 500 * msNano, 3, maxRTO},
 		{"large rto capped", 1000 * msNano, 4, maxRTO},
 		{"zero base", 0, 3, 0},
 		{"tiny rto", 1, 2, 4},
 		// Past the last attempt the schedule stays put: giving up is the
 		// caller's decision, and its final try is owed a full window.
-		{"clamped to last attempt", base, maxRetry, maxRTO},
-		{"way past", base, 100, maxRTO},
+		{"clamped to last attempt", base, maxRetry, base << (maxRetry - 1)},
+		{"way past", base, 100, base << (maxRetry - 1)},
 		{"clamp visible with small rto", 1, 100, 1 << (maxRetry - 1)},
 	} {
 		assert.Equal(t, tc.want, backoff(tc.rto, tc.attempt), tc.name)
@@ -634,171 +541,784 @@ func TestMeasurements_ZeroPayloadPacketGivesNoBandwidthSample(t *testing.T) {
 	assert.Zero(t, c.bwMax, "but never a bandwidth sample")
 }
 
-// The drain threshold has to sit above the delay a bottleneck AQM deliberately
-// maintains. fq_codel targets 5ms; on a short path that is a large fraction of
-// rttMin, so a flat percentage reads a healthy AQM as congestion and keeps the
-// flow draining. The allowance is therefore proportional or the AQM target,
-// whichever is more generous.
-func TestMeasurements_QueueLimit(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		rttMin uint64
-		want   uint64
-	}{
-		{"long path: proportional dominates", 100 * msNano, 125 * msNano},
-		{"11ms path: AQM target dominates", 11400 * 1000, 16400 * 1000},
-		{"LAN: AQM target dominates by far", msNano, 6 * msNano},
-		{"boundary, 20ms: the two are equal", 20 * msNano, 25 * msNano},
-	} {
-		m := newMeasurements()
-		m.rttMinNano = tc.rttMin
-		assert.Equal(t, tc.want, m.queueLimit(), tc.name)
-	}
-
-	// No RTT sample yet: nothing to compare against, so never drain.
-	m := newMeasurements()
-	m.state = ccSteady
-	assert.Equal(t, uint64(math.MaxUint64), m.queueLimit())
-	m.srtt = 1 << 62
-	m.updateState(secondNano)
-	assert.NotEqual(t, ccDraining, m.state, "cannot judge a queue without a minimum")
-}
-
-// The case that was actually costing throughput: fq_codel holding its 5ms
-// target on an 11ms path used to read as congestion and drain at 0.75x.
-func TestMeasurements_HealthyAqmDoesNotDrain(t *testing.T) {
-	m := newMeasurements()
-	m.state = ccSteady
-	m.rttMinNano = 11400 * 1000 // measured on the real path
-	m.srtt = m.rttMinNano + 5*msNano
-
-	m.updateState(secondNano)
-	assert.NotEqual(t, ccDraining, m.state, "an AQM meeting its target is not congestion")
-
-	// A real standing queue still drains.
-	m.srtt = m.rttMinNano + 20*msNano
-	m.updateState(2 * secondNano)
-	assert.Equal(t, ccDraining, m.state)
-	assert.Equal(t, ccDraining, m.state)
-}
-
 // =============================================================================
-// FAIRNESS THROTTLE
+// CONGESTION WINDOW (CUBIC, RFC 9438)
 // =============================================================================
 
-// runThrottleWindow feeds one complete evaluation window, ending at nowNano.
-func runThrottleWindow(m *measurements, lost, acked, nowNano uint64) {
-	m.windowLostPackets += lost
-	m.windowAckedPackets += acked
-	for range cycleRounds {
-		m.updateThrottle(nowNano)
-	}
+const testMss = uint64(1000)
+
+func TestCwnd_SlowStartGrowsByAckedBytes(t *testing.T) {
+	m := newMeasurements()
+	start := m.cwnd
+
+	m.inFlight = start
+	m.onAck(testMss)
+	assert.Equal(t, start+testMss, m.cwnd, "one segment per segment ACKed: doubling per round trip")
 }
 
-func TestMeasurements_ThrottleRespondsToCongestion(t *testing.T) {
+// An application that sends less than the window has not tested it
+func TestCwnd_UnusedWindowDoesNotGrow(t *testing.T) {
 	m := newMeasurements()
-	m.state = ccSteady
+	start := m.cwnd
 
-	runThrottleWindow(&m, 200, 400, secondNano)
-	assert.Equal(t, throttleDrainGain, m.throttlePct, "a congested window backs off")
+	m.inFlight = start/2 - 1
+	m.onAck(testMss)
+	assert.Equal(t, start, m.cwnd)
+	assert.False(t, m.roundLimited)
 
-	// A clean window probes back up, one gain step at a time.
-	runThrottleWindow(&m, 0, 500, 2*secondNano)
-	assert.Equal(t, throttleDrainGain*throttleProbeGain/100, m.throttlePct)
+	m.state = ccAvoidance
+	m.onAck(testMss)
+	assert.Equal(t, start, m.cwnd)
 }
 
-func TestMeasurements_ThrottleIgnoresWeakEvidence(t *testing.T) {
+// A loss with nothing of ours queued at the bottleneck is not congestion
+func TestCongestion_NeedsQueuedPackets(t *testing.T) {
 	m := newMeasurements()
-	m.state = ccSteady
+	m.cwnd, m.inFlight = 100*testMss, 100*testMss
+	m.floorCur = 20 * msNano
 
-	// A window too small for the threshold to be a meaningful count stays
-	// open: 7 losses in 100 packets is 7%, but not evidence of anything.
-	runThrottleWindow(&m, 7, 93, secondNano)
-	assert.Equal(t, uint64(100), m.throttlePct)
-	assert.Equal(t, cycleRounds, m.windowRoundsDone, "window must stay open until it holds enough packets")
-
-	// Once it holds throttleMinPackets, those 7 losses are under 2%: clean.
-	runThrottleWindow(&m, 0, 300, 2*secondNano)
-	assert.Equal(t, uint64(100), m.throttlePct)
-	assert.Equal(t, uint64(0), m.windowLostPackets, "window must have closed")
-
-	// Enough losses, but well under the rate threshold: random loss on a lossy
-	// link must not read as congestion.
-	runThrottleWindow(&m, 10, 10_000, 2*secondNano)
-	assert.Equal(t, uint64(100), m.throttlePct)
-}
-
-func TestMeasurements_ThrottleFloor(t *testing.T) {
-	m := newMeasurements()
-	m.state = ccSteady
-	for i := range 20 {
-		runThrottleWindow(&m, 200, 400, uint64(i+1)*secondNano)
-	}
-	assert.Equal(t, throttleDrainMin, m.throttlePct, "the flow must stay alive")
-}
-
-// Startup's overshoot is how the ceiling gets found; it is not competition.
-func TestMeasurements_StartupLossEndsStartupWithoutThrottling(t *testing.T) {
-	m := newMeasurements()
-	assert.Equal(t, ccStartup, m.state)
-
-	runThrottleWindow(&m, 200, 400, secondNano) // 33% loss, as startup produces
-	assert.NotEqual(t, ccStartup, m.state, "a full pipe announcing itself ends startup")
-	assert.Equal(t, uint64(100), m.throttlePct, "our own probe is not congestion")
-
-	// Out of startup the response is normal again. The packets must postdate
-	// the epoch that exitStartup opened, or they are the same episode.
-	runThrottleWindow(&m, 200, 400, 2*secondNano)
-	assert.Equal(t, throttleDrainGain, m.throttlePct)
-}
-
-// A slow path carries few packets per round, so a fixed loss count would
-// demand an absurd loss rate before acting. The window extends in time
-// instead, and 2.5% loss is caught once enough packets have been seen.
-func TestMeasurements_ThrottleSlowPathExtendsWindow(t *testing.T) {
-	m := newMeasurements()
-	m.state = ccSteady
-
-	for i := range 9 { // 40 packets per cycleRounds, 1 lost: 2.5%
-		runThrottleWindow(&m, 1, 39, uint64(i+1)*secondNano)
-		assert.Equal(t, uint64(100), m.throttlePct, "not enough evidence yet")
-	}
-	runThrottleWindow(&m, 1, 39, 10*secondNano) // 400 packets, 10 lost
-	assert.Equal(t, throttleDrainGain, m.throttlePct, "2.5% over a full sample is congestion")
-}
-
-// Leaving startup discards the window in progress, so the overshoot that ended
-// startup cannot throttle the first steady-state window instead.
-func TestMeasurements_ExitStartupDiscardsWindow(t *testing.T) {
-	m := newMeasurements()
 	m.srtt = 20 * msNano
-	m.windowRoundsDone = cycleRounds - 1
-	m.windowLostPackets, m.windowAckedPackets = 500, 100
+	assert.False(t, m.isCongestion(1, testMss), "round trip at its minimum")
+
+	m.srtt = 20*msNano + 400*1000
+	assert.False(t, m.isCongestion(1, testMss), "two packets queued, and 0.4ms is timing noise")
+
+	m.srtt = 22 * msNano
+	assert.True(t, m.isCongestion(1, testMss), "nine packets queued")
+
+	m.cwnd = 20 * testMss
+	assert.False(t, m.isCongestion(1, testMss), "two packets queued")
+	assert.False(t, m.isCongestion(0, testMss), "nothing lost")
+}
+
+// Without a visible queue, loss is congestion once it is more than
+// lossRatePct of what was sent recently, or lossRateLargePct at a window
+// large enough for the other checks
+func TestCongestion_LossRate(t *testing.T) {
+	run := func(cwndPackets, every uint64) bool {
+		m := newMeasurements()
+		m.cwnd = cwndPackets * testMss
+		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		congested := false
+		for i := range 20 * lossWindowPackets {
+			lost := uint64(0)
+			if i%every == 0 {
+				lost = 1
+			}
+			congested = m.isCongestion(lost, testMss) || congested
+		}
+		return congested
+	}
+	assert.False(t, run(100, 100), "1%")
+	assert.False(t, run(100, 15), "7% at a large window")
+	assert.True(t, run(20, 15), "7% at a small window")
+	assert.True(t, run(100, 5), "20%")
+}
+
+// Loss at the rate seen without a queue is not held against a queue
+func TestCongestion_LossCredit(t *testing.T) {
+	m := newMeasurements()
+	m.cwnd, m.inFlight = 100*testMss, 100*testMss
+	m.floorCur, m.srtt = 20*msNano, 20*msNano
+	m.acked.timeNano = secondNano
+
+	// 1% without a queue
+	for i := range uint64(1000) {
+		lost := uint64(0)
+		if i%100 == 0 {
+			lost = 1
+		}
+		assert.False(t, m.isCongestion(lost, testMss))
+	}
+
+	// With one, the first loss after 100 packets is covered
+	m.srtt = 25 * msNano
+	for range 100 {
+		assert.False(t, m.isCongestion(0, testMss))
+	}
+	assert.False(t, m.isCongestion(1, testMss), "covered by the credit")
+	assert.True(t, m.isCongestion(3, testMss), "more than the credit")
+	assert.Zero(t, m.lossCredit, "a reduction clears the credit")
+}
+
+// Jitter raises how far above its minimum the round trip must be
+func TestCongestion_JitterMargin(t *testing.T) {
+	m := newMeasurements()
+	m.cwnd, m.inFlight = 100*testMss, 100*testMss
+	m.floorCur, m.srtt = 20*msNano, 25*msNano
+	assert.True(t, m.isCongestion(1, testMss))
+
+	m.rttDev = msNano
+	assert.False(t, m.isCongestion(1, testMss), "5ms is within 1.5ms + 6 x 1ms")
+}
+
+// A probe that loses clearly more than the rounds between probes has filled
+// a buffer too small to show as delay: its growth is taken back
+func TestProbe_LossWithoutDelay(t *testing.T) {
+	// The probe's 100 packets are reported 1ms apart; the first probeLost
+	// ACKs every `every` report a loss
+	probe := func(cruiseLost, probeLost, every uint64) (before, after, hiAtLoss uint64) {
+		m := newMeasurements()
+		m.state = ccAvoidance
+		m.cwnd, m.inFlight = 100*testMss, 100*testMss
+		m.inflightHi = 100 * testMss
+		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		m.probePhase, m.probeRound = ccProbe, probeRounds-1
+		m.cruise = lossCount{lost: cruiseLost, sent: 1000}
+		m.advancePhase(secondNano) // the probe's last round is over: its packets are reported next
+		// Each loss alone is tolerated (as loss the path has): the rule is
+		// for what no single loss shows
+		m.persistRate, m.persistCredit = 0.01, 10
+		for i := range uint64(100) {
+			m.acked.timeNano = secondNano + i*msNano
+			lost := uint64(0)
+			if i%every == 0 && i/every < probeLost {
+				lost = 1
+			}
+			assert.False(t, m.isCongestion(lost, testMss))
+		}
+		before = m.inflightHi
+		m.advancePhase(secondNano + 100*msNano)
+		return before, m.inflightHi, m.hiAtLoss
+	}
+
+	before, after, hiAtLoss := probe(0, 5, 20)
+	assert.Less(t, after, before*100/probeStepPct, "5% in the probe, none between")
+	assert.Equal(t, before*100/probeStepPct, hiAtLoss, "it recovers to the bound before the last step")
+
+	before, after, _ = probe(10, 2, 20)
+	assert.Equal(t, before, after, "2% in the probe, 1% between: random loss")
+
+	before, after, _ = probe(0, 1, 20)
+	assert.Equal(t, before, after, "a single packet")
+
+	before, after, _ = probe(0, 5, 1)
+	assert.Equal(t, before, after, "5 in a row, 4ms: one burst, one loss event")
+}
+
+// runAvoidance feeds ACKs for full windows, one round trip apart, and returns
+// the time at which the window first reached target
+func runAvoidance(m *measurements, target, rttNano, nowNano, limitNano uint64) uint64 {
+	m.srtt = rttNano
+	for ; nowNano < limitNano && m.cwnd < target; nowNano += rttNano {
+		for acked := uint64(0); acked < m.cwnd; acked += testMss {
+			m.inFlight = m.cwnd
+			m.onAck(testMss)
+		}
+	}
+	return nowNano
+}
+
+// Slow start that ends because the rate stopped growing has let the window
+// run ahead of the path for startupExitRounds round trips
+func TestCwnd_ExitStartupSetsWindowToBDP(t *testing.T) {
+	m := newMeasurements()
+	m.cwnd = 500_000
+	m.bwMax = 1_000_000 // bytes per second
+	m.rttMinNano = 100 * msNano
 
 	m.exitStartup(secondNano)
-	assert.Equal(t, uint64(0), m.windowRoundsDone)
-	assert.Equal(t, uint64(0), m.windowLostPackets)
-	assert.Equal(t, uint64(0), m.windowAckedPackets)
-	// The response time itself, with no RTT grace: packets sent after it went
-	// out at the reduced rate, so their loss is real evidence and must count.
-	assert.Equal(t, uint64(secondNano), m.lossEpochNano)
+	assert.Equal(t, ccAvoidance, m.state)
+	assert.Equal(t, uint64(100_000), m.cwnd, "one round trip of the measured rate")
+	assert.Equal(t, uint64(secondNano), m.lossEpochNano, "slow start's own losses do not reduce it again")
 
-	runThrottleWindow(&m, 0, 500, 2*secondNano)
-	assert.Equal(t, uint64(100), m.throttlePct)
+	// Never below the initial window, and never raised
+	m = newMeasurements()
+	m.bwMax, m.rttMinNano = 1000, msNano
+	m.exitStartup(secondNano)
+	assert.Equal(t, initialWindowPackets*conservativeMTU, m.cwnd)
 }
 
-// The measured regression: on a 100mbit/20ms path startup lost 34% of one
-// window and the transfer then ran with zero loss, yet the sender stayed
-// clamped for over two seconds.
-func TestMeasurements_IdlePathIsNotThrottledAfterStartup(t *testing.T) {
-	m := newMeasurements()
-
-	runThrottleWindow(&m, 752, 1460, secondNano) // the first window, as measured
-	assert.NotEqual(t, ccStartup, m.state)
-
-	for i := range 7 { // every remaining window of that transfer: no loss
-		runThrottleWindow(&m, 0, 1000, uint64(i+2)*secondNano)
+// A round in which the application did not fill the window says nothing about
+// the path and must not end slow start
+func TestCwnd_AppLimitedRoundsDoNotEndStartup(t *testing.T) {
+	c := newTestConnection()
+	pkt := func(ackedAtSend, sent uint64) *sendPacket {
+		return &sendPacket{data: make([]byte, 1000), wireLen: 1000, sentTimeNano: sent,
+			ackedAtSend: ackState{bytes: ackedAtSend, timeNano: sent, sentNano: sent}}
 	}
-	assert.Equal(t, uint64(100), m.throttlePct,
-		"an idle path must not hold the sender below its measured rate")
+	for i := range uint64(10) {
+		now := (i + 1) * secondNano
+		c.updateMeasurements(50*msNano, pkt(c.acked.bytes, now-50*msNano), now)
+	}
+	assert.Equal(t, ccStartup, c.state)
+}
+
+// =============================================================================
+// RTO BACKOFF CARRIES OVER (RFC 6298 5.5-5.7)
+// =============================================================================
+
+// The measured failure: RTO 103ms on a 100ms path, a competing flow fills the
+// queue, the RTT passes the RTO, every packet is retransmitted before its ACK
+// and none of them gives a sample that could raise the RTO again.
+func TestRTO_BackoffCarriesOverUntilFreshSample(t *testing.T) {
+	c := newTestConnection()
+	c.srtt, c.rttvar = 100*msNano, 0
+	rto := c.rtoNano()
+
+	c.onRetransmitTimeout(secondNano)
+	assert.Equal(t, uint(1), c.rtoBackoff)
+
+	// A burst of timeouts is one event
+	c.onRetransmitTimeout(secondNano + msNano)
+	assert.Equal(t, uint(1), c.rtoBackoff)
+
+	c.onRetransmitTimeout(secondNano + rto)
+	assert.Equal(t, uint(2), c.rtoBackoff)
+
+	// A packet sent once and acknowledged: the path is measured again
+	c.testUpdateMeasurements(250*msNano, 1000, 0, 3*secondNano)
+	assert.Equal(t, uint(0), c.rtoBackoff)
+	assert.Greater(t, c.rtoNano(), rto, "and the sample itself has raised the RTO")
+}
+
+func TestRTO_BackoffIsCapped(t *testing.T) {
+	c := newTestConnection()
+	c.srtt = 500 * msNano
+	for i := range uint64(20) {
+		c.onRetransmitTimeout((i + 1) * 10 * secondNano)
+	}
+	assert.Equal(t, maxRetry, c.rtoBackoff)
+}
+
+// The queue is measured against the lowest smoothed round trip of the last
+// two periods: a path whose round trip has changed is learned again
+func TestCongestion_FloorFollowsPath(t *testing.T) {
+	m := newMeasurements()
+	m.updateMeasurements(20*msNano, &sendPacket{}, secondNano)
+	assert.Equal(t, uint64(20*msNano), m.rttFloor())
+
+	for i := range uint64(100) {
+		m.updateMeasurements(40*msNano, &sendPacket{}, secondNano+floorPeriodNano/2+i)
+	}
+	assert.Equal(t, uint64(20*msNano), m.rttFloor(), "still within two periods")
+
+	for i := range uint64(3) {
+		m.updateMeasurements(40*msNano, &sendPacket{}, 2*secondNano+(i+1)*floorPeriodNano)
+	}
+	assert.InDelta(t, float64(40*msNano), float64(m.rttFloor()), float64(msNano))
+}
+
+// A congestion loss bounds the flight below what was in flight, and the
+// sender cruises below the bound
+func TestCwnd_LossSetsInflightHi(t *testing.T) {
+	m := newMeasurements()
+	m.cwnd, m.inFlight = 100*testMss, 90*testMss
+
+	m.onLoss(testMss, secondNano)
+	assert.Equal(t, 90*testMss*inflightBetaPct/100, m.inflightHi)
+	assert.Equal(t, m.inflightHi*headroomPct/100, m.cwnd)
+	assert.Equal(t, ccAvoidance, m.state, "loss ends slow start")
+	assert.Equal(t, uint64(secondNano), m.lossEpochNano, "packets sent before now are the same episode")
+
+	// More in flight than the bound, in a probe: the bound is what is cut
+	hi := m.inflightHi
+	m.inFlight = 2 * hi
+	m.onLoss(testMss, 2*secondNano)
+	assert.Equal(t, hi*inflightBetaPct/100, m.inflightHi)
+}
+
+func TestCwnd_LossFloor(t *testing.T) {
+	m := newMeasurements()
+	for i := range 50 {
+		m.onLoss(testMss, uint64(i+1)*secondNano)
+	}
+	assert.Equal(t, minWindowPackets*conservativeMTU, m.cwnd)
+}
+
+// The window is cwndGainPct of the BDP until a loss has set inflightHi
+func TestCwnd_BoundedByBDP(t *testing.T) {
+	m := newMeasurements()
+	m.state = ccAvoidance
+	m.bwMax, m.rttMinNano = 1_000_000, 100*msNano
+
+	m.setWindow()
+	assert.Equal(t, 100_000*cwndGainPct/100, m.cwnd)
+
+	m.inflightHi = 200_000
+	m.setWindow()
+	assert.Equal(t, 200_000*headroomPct/100, m.cwnd)
+}
+
+// stepped is hi after n clean rounds of a probe
+func stepped(hi, n uint64) uint64 {
+	for range n {
+		hi = hi * probeStepPct / 100
+	}
+	return hi
+}
+
+// Cruise until a probe is due, probe up to probeRounds rounds, drain one
+// round. Every clean round of the probe raises inflightHi, a congested one
+// ends it.
+func TestProbe_Cycle(t *testing.T) {
+	m := newMeasurements()
+	m.state = ccAvoidance
+	m.bwMax, m.rttMinNano = 1_000_000, 100*msNano
+	m.inflightHi = 100 * conservativeMTU
+
+	now := uint64(secondNano)
+	m.advancePhase(now)
+	assert.Equal(t, ccProbe, m.probePhase, "first probe is due at once")
+	assert.Equal(t, 100*conservativeMTU*probeStepPct/100, m.cwnd, "probe goes past inflightHi")
+
+	for range probeRounds - 1 {
+		m.advancePhase(now)
+		assert.Equal(t, ccProbe, m.probePhase, "a clean round: another step")
+	}
+	assert.Equal(t, stepped(100*conservativeMTU, probeRounds-1)*probeStepPct/100, m.cwnd)
+	m.advancePhase(now)
+	assert.Equal(t, ccDrain, m.probePhase)
+	assert.Equal(t, stepped(100*conservativeMTU, probeRounds), m.inflightHi, "clean probe")
+
+	m.advancePhase(now)
+	assert.Equal(t, ccCruise, m.probePhase)
+
+	// The probe's last round ran with 127 packets of window: the next one
+	// is 127 x 0.4 = 50 rounds after it, the drain round included
+	rounds := 0
+	for m.probePhase == ccCruise {
+		m.advancePhase(now)
+		rounds++
+	}
+	assert.Equal(t, 49, rounds)
+
+	m.advancePhase(now)
+	assert.Equal(t, ccProbe, m.probePhase)
+	m.onLoss(testMss, now)
+	hi := m.inflightHi
+	m.advancePhase(now)
+	assert.Equal(t, ccDrain, m.probePhase, "a congested round ends the probe")
+	assert.Equal(t, hi, m.inflightHi, "and takes no step")
+}
+
+// A probe takes more steps only while the bound is what holds the flow back:
+// not when it is above cwndGainPct of the BDP, nor before there is one
+func TestProbe_StepsWhileTheBoundHolds(t *testing.T) {
+	probe := func(hi uint64) *measurements {
+		m := newMeasurements()
+		m.state = ccAvoidance
+		m.bwMax, m.rttMinNano = 1_000_000, 100*msNano // the BDP cap is 400kB
+		if hi == 0 {
+			m.bwMax, hi = 0, math.MaxUint64 // neither a bandwidth estimate nor a bound
+		}
+		m.inflightHi = hi
+		m.advancePhase(secondNano)
+		assert.Equal(t, ccProbe, m.probePhase)
+		m.advancePhase(secondNano)
+		return &m
+	}
+
+	m := probe(300_000)
+	assert.Equal(t, ccProbe, m.probePhase, "300kB x 0.9 is below the cap: another step")
+
+	m = probe(450_000)
+	assert.Equal(t, ccDrain, m.probePhase, "450kB x 0.9 is above the cap: one step")
+	assert.Equal(t, uint64(450_000*probeStepPct/100), m.inflightHi)
+
+	m = probe(math.MaxUint64)
+	assert.Equal(t, ccDrain, m.probePhase, "no bound yet: one round")
+	assert.Equal(t, uint64(math.MaxUint64), m.inflightHi)
+
+	m = probe(0)
+	assert.Equal(t, ccDrain, m.probePhase, "no bound and no estimate: one round")
+}
+
+// On a long path the next probe is due when CUBIC would be back, whatever
+// the round trip
+func TestProbe_TimeLimit(t *testing.T) {
+	m := newMeasurements()
+	m.state = ccAvoidance
+	m.inflightHi = 800 * conservativeMTU
+	m.advancePhase(secondNano) // the probe
+	for m.probePhase == ccProbe {
+		m.advancePhase(secondNano) // its last round runs with 1021 packets of window
+	}
+	m.advancePhase(secondNano)    // drain
+	m.advancePhase(9300 * msNano) // cbrt(1021 x 0.59) = 8.4s after the probe
+	assert.Equal(t, ccCruise, m.probePhase)
+	m.advancePhase(9500 * msNano)
+	assert.Equal(t, ccProbe, m.probePhase)
+}
+
+// A round in which the window was not in use may raise the bandwidth
+// estimate but does not age it
+func TestBandwidth_UnusedWindowDoesNotAge(t *testing.T) {
+	m := newMeasurements()
+	m.roundBwBest, m.roundLimited = 1000, true
+	m.finishRound()
+
+	for range 2 * filterLen {
+		m.roundBwBest = 10
+		m.finishRound()
+	}
+	assert.Equal(t, uint64(1000), m.bwMax, "application sent little")
+
+	for range filterLen {
+		m.roundBwBest, m.roundLimited = 10, true
+		m.finishRound()
+	}
+	assert.Equal(t, uint64(10), m.bwMax, "the path gave little")
+}
+
+// Below lossRateWindow a loss rate above lossRatePct is congestion, unless no
+// queue shows and it is no more than persistGain times the loss the tests
+// found staying
+func TestCongestion_LossRateLimitAndThePathsLoss(t *testing.T) {
+	m := newMeasurements()
+	m.state = ccAvoidance
+	m.cwnd, m.inFlight, m.inflightHi = 20*testMss, 20*testMss, 20*testMss
+	m.floorCur, m.srtt = 20*msNano, 20*msNano
+	m.acked.timeNano = secondNano
+
+	m.recent = lossCount{lost: 30, sent: 500}
+	assert.True(t, m.isCongestion(1, testMss), "6%, above 5%")
+
+	m.recent = lossCount{lost: 30, sent: 500}
+	m.persistRate, m.persistCredit = 0.04, persistCreditMin
+	assert.False(t, m.isCongestion(1, testMss), "the tests found 4%: up to 8% is the path's")
+
+	m.recent = lossCount{lost: 28, sent: 500}
+	m.persistRate, m.persistCredit = 0.0299, persistCreditMin
+	assert.False(t, m.isCongestion(1, testMss), "5.8% is below 2 x 2.99%")
+
+	m.recent = lossCount{lost: 30, sent: 500}
+	m.persistRate, m.persistCredit = 0.04, persistCreditMin
+	m.srtt = 30 * msNano
+	assert.True(t, m.isCongestion(1, testMss), "with a queue the limit stays")
+}
+
+// After slow start, a loss without a queue reduces the window once, and the
+// packets after the reduction show whether the loss is the path's: if it
+// stays, it is not held against the flow again; if it stops, it was
+// congestion, as on a policer, which has no queue to show.
+func TestCongestion_LossWithoutQueueIsTested(t *testing.T) {
+	start := func() *measurements {
+		m := newMeasurements()
+		m.cwnd, m.inFlight, m.inflightHi = 100*testMss, 100*testMss, 100*testMss
+		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		m.acked.timeNano = secondNano
+		assert.False(t, m.isCongestion(1, testMss), "slow start ends by itself")
+
+		m.state = ccAvoidance
+		assert.True(t, m.isCongestion(1, testMss), "the first loss without a queue")
+		m.onLoss(testMss, m.acked.timeNano)
+		assert.Equal(t, 100*testMss*lossTestBetaPct/100, m.inflightHi)
+		assert.True(t, m.lossTest)
+		assert.Equal(t, uint64(200), m.testLen, "two windows: more than four losses' worth at the rate so far")
+		assert.False(t, m.isCongestion(1, testMss), "reduced already: now it is watched")
+		m.acked.timeNano += m.srtt + 1 // what was sent before the reduction is not part of the test
+		return &m
+	}
+
+	// The loss stays: 4 in 200 packets, 25ms apart (four loss events)
+	m := start()
+	for i := range uint64(200) {
+		m.acked.timeNano += msNano / 2
+		lost := uint64(0)
+		if i%50 == 25 {
+			lost = 1
+		}
+		assert.False(t, m.isCongestion(lost, testMss))
+	}
+	assert.False(t, m.lossTest)
+	assert.InDelta(t, 0.01, m.persistRate, 0.001, "half of the 2% found, half of the 0 before")
+	// 8% now: four times what stayed. The credit, 82 packets, covers a
+	// burst, and each loss takes three quarters of a packet more than
+	// twice the rate that stayed gives back.
+	tolerated := 0
+	for i := 0; ; i++ {
+		lost := uint64(0)
+		if i%12 == 0 {
+			lost = 1
+		}
+		if m.isCongestion(lost, testMss) {
+			break
+		}
+		tolerated += int(lost)
+	}
+	assert.InDelta(t, persistGain*0.01*persistHorizon/0.74, tolerated, 10, "more loss than stayed is not the path's")
+	assert.True(t, m.lossTestCut, "and the path is tested again")
+
+	// The loss stops
+	m = start()
+	for range uint64(200) {
+		assert.False(t, m.isCongestion(0, testMss))
+	}
+	assert.False(t, m.lossTest)
+	assert.Zero(t, m.persistRate)
+	assert.True(t, m.isCongestion(1, testMss), "it was congestion, and so is the next")
+}
+
+// The flow's own probe would bring back what a rate limit dropped: a test
+// that is still running when the probe starts ends there, and is judged by
+// the part that ran
+func TestCongestion_ProbeEndsLossTest(t *testing.T) {
+	run := func(sent, lost uint64) float64 {
+		m := newMeasurements()
+		m.state = ccAvoidance
+		m.cwnd, m.inFlight, m.inflightHi = 100*testMss, 100*testMss, 100*testMss
+		// Each loss its own event
+		m.lossTest, m.testLen, m.test = true, 200, lossCount{lost: lost, sent: sent, events: lost}
+		m.advancePhase(secondNano) // the probe is due
+		assert.Equal(t, ccProbe, m.probePhase)
+		assert.False(t, m.lossTest)
+		return m.persistRate
+	}
+	assert.Zero(t, run(100, 0), "half the test without a loss: it stopped")
+	assert.InDelta(t, 0.01, run(100, 2), 0.0001, "2 in 100 where 4 in 200 were due: it stayed")
+	assert.Zero(t, run(0, 0), "nothing seen")
+}
+
+// What is reported lost within half a round trip of an event's first loss is
+// one loss event: a burst is one, dense loss one per half round trip
+func TestCongestion_LossEvents(t *testing.T) {
+	m := newMeasurements()
+	m.state = ccStartup // no reductions, only the counting
+	m.cwnd, m.inFlight = 100*testMss, 100*testMss
+	m.floorCur, m.srtt = 20*msNano, 20*msNano
+	m.acked.timeNano = secondNano
+
+	// A run of 20 lost packets, reported over 5 ACKs 1ms apart
+	for range 5 {
+		m.acked.timeNano += msNano
+		m.isCongestion(4, testMss)
+	}
+	assert.Equal(t, uint64(20), m.path.lost)
+	assert.Equal(t, uint64(1), m.path.events, "one burst")
+
+	// A loss on every ACK, 1ms apart, for 200ms: a new event 11ms after the
+	// last one began
+	m.acked.timeNano += 100 * msNano
+	for range 200 {
+		m.acked.timeNano += msNano
+		m.isCongestion(1, testMss)
+	}
+	assert.Equal(t, uint64(1+19), m.path.events, "one per 11ms, not one for all")
+}
+
+// The test after a reduction is sized by how often loss events come, not by
+// how many packets they take: 0.5% in runs of 20 is a run in 4000 packets
+func TestCongestion_LossTestSizedByEvents(t *testing.T) {
+	// The test sees runs of 20, 8000 packets apart, each reported over 5
+	// ACKs; the ACKs are 0.1ms apart
+	run := func(runs int) float64 {
+		m := newMeasurements()
+		m.state = ccAvoidance
+		m.cwnd, m.inFlight = 100*testMss, 100*testMss
+		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		m.acked.timeNano = secondNano
+		m.path = lossCount{lost: 40, sent: 8000, events: 2}
+		m.startLossTest(testMss)
+		assert.Equal(t, uint64(16000), m.testLen, "four runs' worth, not 800 packets")
+
+		m.acked.timeNano += m.srtt + 1
+		for i := 0; m.lossTest; i++ {
+			m.acked.timeNano += msNano / 10
+			lost := uint64(0)
+			if i%8000 >= 4000 && i%8000 < 4005 && i/8000 < runs {
+				lost = 4
+			}
+			assert.False(t, m.isCongestion(lost, testMss), "a test: the reduction is made")
+		}
+		return m.persistRate
+	}
+	assert.InDelta(t, 0.0025/2, run(2), 0.0001, "both runs seen: the loss stayed")
+	assert.Zero(t, run(1), "one run where four were due: it stopped")
+}
+
+// A queue too short to pass the threshold still shows: a buffer drops when
+// it is full, so the round trip around its losses is at the top of its range
+func TestCongestion_QueueAtPeak(t *testing.T) {
+	m := newMeasurements()
+	m.cwnd, m.inFlight = 100*testMss, 100*testMss
+	m.floorCur, m.rttDev = 20*msNano, 200*1000 // threshold: 0.5ms + 6 x 0.2ms
+	m.ceilCur = 20*msNano + 1200*1000
+
+	m.srtt = 20*msNano + 1000*1000
+	assert.True(t, m.queueShows(), "1.0ms of a range of 1.2ms")
+	assert.True(t, m.isCongestion(1, testMss))
+
+	m.srtt = 20*msNano + 600*1000
+	assert.False(t, m.queueShows(), "the middle of the range: where random loss falls")
+
+	m.ceilCur, m.srtt = 20*msNano+200*1000, 20*msNano+190*1000
+	assert.False(t, m.queueShows(), "a range of 0.2ms is timing noise")
+}
+
+// Between probes the estimate is not left to decay with the loss rate: the
+// best sample of this probe cycle and of the one before count, until a
+// congestion loss
+func TestBandwidth_KeepsBestOfProbeCycles(t *testing.T) {
+	m := newMeasurements()
+	m.state = ccAvoidance
+	m.cwnd, m.inFlight, m.inflightHi = 100*testMss, 100*testMss, 100*testMss
+	m.roundsToProbe, m.probeAtNano = math.MaxUint64, math.MaxUint64
+	m.bwCycle[0] = 1000
+	for range 2 * filterLen {
+		m.roundLimited, m.roundBwBest = true, 960 // what arrives of 1000 at 4% loss
+		m.finishRound()
+	}
+	assert.Equal(t, uint64(1000), m.bwMax)
+
+	m.onLoss(testMss, secondNano)
+	m.roundLimited, m.roundBwBest = true, 960
+	m.finishRound()
+	assert.Equal(t, uint64(960), m.bwMax, "after a congestion loss: what the last rounds delivered")
+}
+
+// One reduction takes at most half the bound, however little is in flight
+// at that moment, and the next probe is not left where the window before
+// had put it
+func TestLoss_TakesAtMostHalfTheBound(t *testing.T) {
+	m := newMeasurements()
+	m.state = ccAvoidance
+	m.cwnd, m.inflightHi = 1000*conservativeMTU, 1000*conservativeMTU
+	m.inFlight = 10 * conservativeMTU
+	m.roundsToProbe, m.probeAtNano = 10_000, 100*secondNano
+
+	m.onLoss(conservativeMTU, secondNano)
+
+	assert.Equal(t, uint64(500*conservativeMTU), m.inflightHi)
+	assert.Equal(t, probeRoundsFor(500), m.roundsToProbe)
+	wait := uint64(math.Cbrt(500*probeCubic) * secondNano)
+	assert.Equal(t, secondNano+wait*recoverPct/100, m.probeAtNano, "cbrt(500 x 0.59) = 6.6s, recovering: 4.2s from now")
+}
+
+// A short queue has drained when its loss is known. The loss is then judged
+// as loss without a queue - but the reduction is the one for a queue if
+// there was one in the round the packet was sent in.
+func TestCongestion_QueueWhenThePacketWasSent(t *testing.T) {
+	start := func() *measurements {
+		m := newMeasurements()
+		m.state = ccAvoidance
+		m.cwnd, m.inFlight, m.inflightHi = 100*testMss, 100*testMss, 100*testMss
+		m.floorCur, m.srtt = 100*msNano, 100*msNano
+		m.acked.timeNano = secondNano
+		return &m
+	}
+
+	m := start()
+	assert.True(t, m.isCongestion(1, testMss))
+	assert.True(t, m.lossTestCut, "no queue then or now: a rate limit, or the path's own loss")
+
+	m = start()
+	m.srttRound = 104 * msNano
+	m.finishRound() // the round the lost packet was sent in
+	m.srttRound = 100 * msNano
+	assert.False(t, m.queueShows())
+	assert.True(t, m.queueShowed())
+	assert.True(t, m.isCongestion(1, testMss))
+	assert.False(t, m.lossTestCut)
+	m.onLoss(testMss, m.acked.timeNano)
+	assert.Equal(t, 100*testMss*inflightBetaPct/100, m.inflightHi)
+	assert.True(t, m.lossTest, "tested all the same")
+
+	m.finishRound()
+	m.finishRound()
+	assert.False(t, m.queueShowed(), "two rounds on")
+}
+
+// After a loss with a queue the probes come sooner until the bound is back
+// where the loss came, and stop there; after a loss without one they do not
+func TestProbe_RecoversToTheBoundOfTheLoss(t *testing.T) {
+	start := func(withoutQueue bool) *measurements {
+		m := newMeasurements()
+		m.state = ccAvoidance
+		m.rttMinNano = 100 * msNano
+		m.cwnd, m.inFlight, m.inflightHi = 1000*conservativeMTU, 1000*conservativeMTU, 1000*conservativeMTU
+		m.roundsToProbe, m.probeAtNano = math.MaxUint64, math.MaxUint64
+		m.lossTestCut = withoutQueue
+		m.onLoss(conservativeMTU, secondNano)
+		m.roundsToProbe = math.MaxUint64 // a long path: the time rule is the one that counts
+		return &m
+	}
+	usual := func(packets uint64) uint64 {
+		return uint64(math.Cbrt(float64(packets)*probeCubic) * secondNano)
+	}
+	probe := func(m *measurements, now uint64) (packets uint64) {
+		m.advancePhase(now) // cruise: the probe is due
+		assert.Equal(t, ccProbe, m.probePhase)
+		for m.probePhase == ccProbe {
+			packets = m.cwnd / conservativeMTU // the window of the probe's last round
+			m.advancePhase(now)
+		}
+		m.advancePhase(now) // drain
+		m.roundsToProbe = math.MaxUint64
+		return packets
+	}
+
+	m := start(false)
+	assert.Equal(t, uint64(1000*conservativeMTU), m.hiAtLoss)
+	assert.Equal(t, uint64(850*conservativeMTU), m.inflightHi)
+	assert.Equal(t, secondNano+usual(850)*recoverPct/100, m.probeAtNano, "5.0s instead of 7.9s")
+
+	now := m.probeAtNano
+	packets := probe(m, now)
+	assert.Equal(t, uint64(1000*conservativeMTU), m.inflightHi, "850 x 1.05^4 is past where the loss came: the probe ends there")
+	assert.Equal(t, now+usual(packets), m.probeAtNano, "back there: the usual wait")
+
+	now = m.probeAtNano
+	probe(m, now)
+	assert.Equal(t, stepped(1000*conservativeMTU, probeRounds), m.inflightHi, "and the usual steps")
+
+	// Two reductions: the first probe is short of the bound, the next is due early too
+	m = start(false)
+	m.inFlight = m.inflightHi
+	m.onLoss(conservativeMTU, 2*secondNano)
+	assert.Equal(t, uint64(850*conservativeMTU), m.hiAtLoss, "where the latest loss came")
+	hi := m.inflightHi
+	m.hiAtLoss = 1000 * conservativeMTU
+	now = m.probeAtNano
+	packets = probe(m, now)
+	assert.Equal(t, stepped(hi, probeRounds), m.inflightHi)
+	assert.Equal(t, now+usual(packets)*recoverPct/100, m.probeAtNano)
+
+	// A probe that was due by rounds comes at its usual time and takes its usual step
+	m = start(false)
+	m.roundsToProbe = 0
+	probe(m, m.probeAtNano-1)
+	assert.Equal(t, stepped(850*conservativeMTU, probeRounds), m.inflightHi)
+
+	m = start(true)
+	assert.Zero(t, m.hiAtLoss)
+	assert.Equal(t, uint64(1000*conservativeMTU*lossTestBetaPct/100), m.inflightHi)
+	assert.Equal(t, secondNano+usual(750), m.probeAtNano, "loss without a queue: the usual wait")
+	probe(m, m.probeAtNano)
+	assert.Equal(t, stepped(750*conservativeMTU, probeRounds), m.inflightHi)
+}
+
+// Loss no more frequent while a queue shows than while none does is the
+// path's: the queue verdicts were jitter. Loss that follows the queue is
+// congestion, and so is any while there is too little to tell.
+func TestCongestion_LossThatDoesNotFollowTheQueue(t *testing.T) {
+	run := func(queueLost, queueSent uint64) (bool, *measurements) {
+		m := newMeasurements()
+		m.state = ccAvoidance
+		m.cwnd, m.inFlight, m.inflightHi = 100*testMss, 100*testMss, 100*testMss
+		m.floorCur, m.srtt = 20*msNano, 25*msNano
+		m.acked.timeNano = 10 * secondNano
+		m.clear = lossCount{lost: 50, sent: 5000} // 1% without a queue
+		m.queue = lossCount{lost: queueLost, sent: queueSent}
+		m.persistCredit = 5 // the path's loss, as the tests found it
+		assert.True(t, m.queueShows())
+		return m.isCongestion(1, testMss), &m
+	}
+
+	r, m := run(20, 2000)
+	assert.False(t, r, "1% with a queue showing, 1% without: the path's loss")
+	assert.InDelta(t, 4.0, m.persistCredit, 0.001, "as loss without a queue: the tested rate covers it")
+
+	r, _ = run(100, 2000)
+	assert.True(t, r, "5% with a queue showing: the queue makes the loss")
+
+	r, _ = run(5, 500)
+	assert.True(t, r, "too little seen with a queue to tell")
+
+	// Counted over the long run: not cleared by a reduction, halved when full
+	m.onLoss(testMss, m.acked.timeNano)
+	assert.Equal(t, uint64(5000), m.clear.sent)
+	m.clear.sent = correlationWindowPackets - m.queue.sent - 1
+	m.isCongestion(0, testMss)
+	assert.InDelta(t, correlationWindowPackets/2, m.queue.sent+m.clear.sent, 1)
 }
