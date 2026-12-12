@@ -14,3 +14,4 @@ experiments/result*
 experiments/*.log
 experiments/*.json
 experiments/plots/
+.codehalter/
