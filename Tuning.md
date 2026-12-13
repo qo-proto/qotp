@@ -366,6 +366,14 @@ the start, three and two times.
   then gives 94 Mbit/s, as `reorderWindowDiv` 1 did. With 10% of the packets
   overtaken by 10 ms (100 Mbit/s, 20 ms path), alone: 94 Mbit/s instead of
   11 (TCP 71, QUIC 3).
+
+  When no new data waits to be sent, a packet is also lost `SRTT` plus this
+  window after it went out, once a packet sent after it is acknowledged: at
+  the end of a transfer there are no later packets to count. Example: 1 MB
+  at 100 Mbit/s on a 20 ms path with 1% loss took 0.61 s on average, and 18%
+  of the transfers over 1 s, waiting for RTOs; with it 0.26 s, none over
+  0.5 s. Using it while data waits too made a window cut on burst loss
+  (100 Mbit/s, 10 packets lost at once) twice as likely to stick.
 - **`rttMinTTLNano`** = 10 s. How long an RTT sample counts towards
   `RTT_min`. Example: after a route change from 20 ms to 60 ms the BDP is
   taken from 20 ms for up to 10 s, so the window cap is `4 × BW × 20 ms`, 1.3

@@ -582,7 +582,24 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	}
 
 	if p.ack != nil {
-		ackedPkt, lostCount := c.snd.acknowledgeRange(p.ack, c.lossEpochNano, c.reorderWindowNano(), nowNano)
+		ackedPkt, lostCount, retired := c.snd.acknowledgeRange(p.ack, c.lossEpochNano, c.reorderWindowNano(), nowNano)
+		// Packets the run shows received, whose own ACK was lost or is late:
+		// delivered, and growth, but no RTT and no rate sample
+		for _, pkt := range retired {
+			if !pkt.isClose {
+				c.maxPayloadDue = false
+			}
+			c.dataInFlight -= len(pkt.data)
+			c.deliveredBytes.Add(uint64(len(pkt.data)))
+			c.acked.bytes += uint64(pkt.wireLen)
+			c.onAck(uint64(len(pkt.data)))
+			c.observeMTU(pkt)
+		}
+		if len(retired) > 0 {
+			if ackStream := c.getOrCreateStream(p.ack.streamId); ackStream != nil && !ackStream.sndClosed.Load() && c.snd.checkStreamFullyAcked(p.ack.streamId) {
+				ackStream.sndClosed.Store(true)
+			}
+		}
 		if ackedPkt != nil {
 			if !ackedPkt.isClose { // a close does not carry it
 				c.maxPayloadDue = false
@@ -716,7 +733,12 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// in dataInFlight when first sent, and the gap filler must get through or
 	// the peer can never drain. While the window is closed the sender holds
 	// everything except that one packet (see readyToRetransmit).
-	timeouts := c.snd.timeouts
+	timeouts, timeLost := c.snd.timeouts, c.snd.timeLost
+	c.snd.lossDelayNano, c.snd.rttMinNano = 0, 0
+	if c.srtt > 0 {
+		c.snd.lossDelayNano = c.srtt + c.reorderWindowNano()
+		c.snd.rttMinNano = c.rttMinNano
+	}
 	splitData, offset, isClose, err := c.snd.readyToRetransmit(
 		s.streamID, ack, mtu, probeMtu, c.rtoNano(), c.rtoBackoff, nowNano, isBlockedByRwnd)
 	if err != nil {
@@ -730,6 +752,11 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 			if c.snd.timeoutSentNano > c.lossEpochNano && c.isCongestion(1, uint64(c.mtu)) {
 				c.onLoss(uint64(c.mtu), nowNano)
 			}
+		}
+		// A loss found by the time threshold counts as one found by the
+		// count, and is no timeout: the RTO stays
+		if c.snd.timeLost != timeLost && c.snd.timeLostSentNano > c.lossEpochNano && c.isCongestion(1, uint64(c.mtu)) {
+			c.onLoss(uint64(c.mtu), nowNano)
 		}
 		return c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, false)
 	}
@@ -776,6 +803,9 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		return c.sendControlPacket(s, nil, nowNano)
 	}
 
+	if due := c.snd.dueNano; due > nowNano {
+		idleNano = min(idleNano, due-nowNano)
+	}
 	return 0, idleNano, nil
 }
 

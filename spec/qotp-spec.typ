@@ -241,7 +241,7 @@ header. Sizes in bytes, in wire order:
 flags        1  always
 rcvWnd       1  always
 maxPayload   2  if kind 3
-ack          9  if kind 0 or ack (12 if extend)
+ack         11  if kind 0 or ack (14 if extend)
 streamHdr    7  if kind > 0      (10 if extend)
 data        ..
 ```
@@ -275,9 +275,25 @@ stream.
 *ACK block* -- one packet acknowledged per block.
 
 ```
-0..3  stream ID (u32)
-4..6  offset (u24; u48 if extend)
-7..8  length (u16)
+0..3   stream ID (u32)
+4..6   offset (u24; u48 if extend)
+7..8   length (u16)
+9..10  run (u16)
+```
+
+`run` is how many bytes right below `offset` the
+receiver holds without a gap, measured when the ACK is
+sent: every packet in `[offset - run, offset)` is
+acknowledged too, for when its own ACK was lost. It is
+0 for a best-effort stream. It is encoded like
+`rcvWnd`, but in 16 bits, and a receiver MUST round it
+down. It is exact below 4096, and above that it is
+rounded down by less than 1/2048, up to about 4.4 TB:
+
+```
+x = enc >> 11,  f = enc & 0x7FF
+x = 0:  value = enc
+else:   value = (2048 + f) << (x - 1)
 ```
 
 *Stream header.*
@@ -319,12 +335,17 @@ have closed and no acknowledgements are outstanding.
 = 7. Loss, flow and congestion
 
 *Acknowledgement.* Each ACK names one packet by
-`(stream, offset, length)`. A packet is retransmitted
+`(stream, offset, length)`, and its run the packets
+right below it (§5). A packet is retransmitted
 when its timeout expires, or when three later packets
 have been acknowledged, the last sent at least
 `rttMin/4` after it; that window doubles, up to
 `rttMin`, when an acknowledgement shows a
-retransmission was not needed. A sender gives up after
+retransmission was not needed. When the sender has no
+new data left to send, a packet is also lost when a
+packet sent after it has been acknowledged and it is
+still unacknowledged `srtt` plus that window after it
+was sent. A sender gives up after
 a bounded number of attempts if the peer has never
 acknowledged anything, and otherwise after 30 s of
 silence (Why, A.6).

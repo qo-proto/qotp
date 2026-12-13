@@ -149,6 +149,15 @@ func (m *linkedMap[K, V]) first() (K, V, bool) {
 	return zeroK, zeroV, false
 }
 
+func (m *linkedMap[K, V]) prev(key K) (K, V, bool) {
+	if node, exists := m.items[key]; exists && node.prev != m.head {
+		return node.prev.key, node.prev.value, true
+	}
+	var zeroK K
+	var zeroV V
+	return zeroK, zeroV, false
+}
+
 func (m *linkedMap[K, V]) next(key K) (K, V, bool) {
 	if node, exists := m.items[key]; exists && node.next != m.tail {
 		return node.next.key, node.next.value, true

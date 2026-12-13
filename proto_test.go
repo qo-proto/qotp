@@ -560,11 +560,11 @@ func TestProto_Overhead(t *testing.T) {
 	}{
 		{false, true, false, false, 2 + 4 + 3},
 		{false, true, true, false, 2 + 4 + 6},
-		{true, false, false, false, 2 + 4 + 3 + 2},
-		{true, false, true, false, 2 + 4 + 6 + 2},
-		{true, true, false, false, 2 + 4 + 3 + 2 + 4 + 3},
+		{true, false, false, false, 2 + 4 + 3 + 2 + 2},
+		{true, false, true, false, 2 + 4 + 6 + 2 + 2},
+		{true, true, false, false, 2 + 4 + 3 + 2 + 2 + 4 + 3},
 		{false, true, false, true, 2 + 2 + 4 + 3},
-		{true, true, true, true, 2 + 2 + 4 + 6 + 2 + 4 + 6},
+		{true, true, true, true, 2 + 2 + 4 + 6 + 2 + 2 + 4 + 6},
 	} {
 		assert.Equal(t, tc.want, calcProtoOverhead(tc.hasAck, tc.hasStream, tc.isExtend, tc.hasMaxPayload), "%+v", tc)
 	}

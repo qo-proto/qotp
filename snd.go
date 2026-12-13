@@ -36,6 +36,7 @@ type sendPacket struct {
 	sentCount    uint
 	ackGap       uint8 // later-sent originals ACKed, capped at fastRetxThreshold
 	isClose      bool
+	knownLost    bool // its latest send was for a loss, not for a timeout
 	needsReTx    bool
 	shrunk       bool // part of a packet that was split to fit a smaller size
 }
@@ -54,7 +55,16 @@ type sender struct {
 	lastAckNano   uint64
 	ackedSentNano uint64
 	sentNano      uint64
-	mu            sync.Mutex
+	// The time threshold (see readyToRetransmit), 0 before an RTT sample; and
+	// what it found: losses, and when the latest of them had gone out
+	lossDelayNano    uint64
+	rttMinNano       uint64 // see acknowledgeRange
+	timeLost         uint64
+	timeLostSentNano uint64
+	// When the next packet in flight is due for retransmission, 0 if none:
+	// the loop must wake for it, as nothing else may come
+	dueNano uint64
+	mu      sync.Mutex
 }
 
 func newSendBuffer(capacity int) *sender {
@@ -286,6 +296,8 @@ func (sb *sender) readyToRetransmit(
 	gen := -1
 	var key packetKey
 	var pkt *sendPacket
+	timeLost := false
+	sb.dueNano = 0
 	for g, m := range stream.inFlight {
 		k, p, ok := m.first()
 		// Step past best-effort entries (generation 0 only, never
@@ -311,11 +323,32 @@ func (sb *sender) readyToRetransmit(
 		if g == 0 && !overtaken && p.sentTimeNano < sb.sentNano {
 			start = max(start, sb.lastAckNano)
 		}
-		if !fastRetx && (start >= nowNano || nowNano-start <= rtoWithBackoff) {
+		// The time threshold (RFC 9002 6.1.2, RACK): a packet that a packet
+		// sent after it has overtaken, still unACKed a round trip and the
+		// reorder window after it went out, is lost. The count above needs
+		// packets sent after it, and at the end of a transfer there are none:
+		// it would wait for its RTO, and the next for a doubled one. Only
+		// there: while data waits to be sent, the count works, and the
+		// threshold also ending a burst early made a window cut on burst loss
+		// twice as likely to stick.
+		late := uint64(0)
+		if overtaken && sb.lossDelayNano > 0 && !fastRetx && len(stream.queuedData) == 0 {
+			late = p.sentTimeNano + sb.lossDelayNano
+		}
+		lost := late > 0 && nowNano >= late
+		if !fastRetx && !lost && (start >= nowNano || nowNano-start <= rtoWithBackoff) {
+			due := start + rtoWithBackoff + 1
+			if late > 0 {
+				due = min(due, late)
+			}
+			if sb.dueNano == 0 || due < sb.dueNano {
+				sb.dueNano = due
+			}
 			continue // not expired yet
 		}
 		if pkt == nil || p.sentTimeNano < pkt.sentTimeNano {
 			gen, key, pkt = g, k, p
+			timeLost = lost
 		}
 	}
 	if pkt == nil {
@@ -331,7 +364,13 @@ func (sb *sender) readyToRetransmit(
 		return nil, 0, false, errors.New("max retry attempts exceeded")
 	}
 	next := min(gen+1, int(maxRetry)) // the last generation is where it stays
-	if gen != 0 || pkt.ackGap < fastRetxThreshold {
+	if timeLost {
+		sb.timeLost++
+		sb.timeLostSentNano = 0 // a retransmit lost again is the loss already answered
+		if gen == 0 {
+			sb.timeLostSentNano = pkt.sentTimeNano
+		}
+	} else if gen != 0 || pkt.ackGap < fastRetxThreshold {
 		sb.timeouts++
 		// A retransmit timing out again is the loss already answered, as in
 		// TCP (RFC 5681: ssthresh is held on repeated timeouts): only a first
@@ -352,6 +391,7 @@ func (sb *sender) readyToRetransmit(
 	}
 	maxData := mtu - overhead
 
+	pkt.knownLost = timeLost || (gen == 0 && pkt.ackGap >= fastRetxThreshold)
 	if len(pkt.data) <= maxData {
 		stream.inFlight[gen].remove(key)
 		pkt.sentTimeNano = nowNano
@@ -378,6 +418,7 @@ func (sb *sender) splitAndRetransmit(
 		data:         leftData,
 		sentTimeNano: nowNano,
 		sentCount:    pkt.sentCount + 1,
+		knownLost:    pkt.knownLost,
 		needsReTx:    pkt.needsReTx,
 		shrunk:       true,
 	})
@@ -433,14 +474,16 @@ func (sb *sender) drainExpiredBestEffort(streamID uint32, baseRTO uint64, nowNan
 // A packet sent at or before lossEpochNano was in flight when we last
 // responded, so its loss is not new evidence (RFC 6582, RFC 9002 7.3.2).
 // That gates only the count; it is still retransmitted.
-func (sb *sender) acknowledgeRange(ack *ack, lossEpochNano, reorderWindowNano, nowNano uint64) (ackedPkt *sendPacket, lostCount int) {
+func (sb *sender) acknowledgeRange(ack *ack, lossEpochNano, reorderWindowNano, nowNano uint64) (ackedPkt *sendPacket, lostCount int, retired []*sendPacket) {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 
 	stream := sb.streams[ack.streamId]
 	if stream == nil {
-		return nil, 0
+		return nil, 0, nil
 	}
+	// The run first: a packet it shows received is not counted lost below
+	retired = sb.retireRun(stream, ack, nowNano)
 
 	key := createPacketKey(ack.offset, ack.len)
 
@@ -458,17 +501,56 @@ func (sb *sender) acknowledgeRange(ack *ack, lossEpochNano, reorderWindowNano, n
 		sb.size -= len(pkt.data)
 		sb.lastAckNano = nowNano
 		sb.ackedSentNano = max(sb.ackedSentNano, pkt.sentTimeNano)
-		return pkt, lostCount
+		return pkt, lostCount, retired
 	}
 
 	pkt, ok := stream.inFlightRemove(key)
 	if !ok {
-		return nil, 0
+		return nil, 0, retired
 	}
 
 	sb.size -= len(pkt.data)
-	sb.lastAckNano = nowNano // for a retransmit: it may answer either send, and overtakes nothing
-	return pkt, 0
+	sb.lastAckNano = nowNano
+	// For a retransmit it may answer either send. Coming a minimum round
+	// trip after the retransmit or later, it is taken to answer that, which
+	// overtakes what was sent before it (RACK, RFC 8985 6.2)
+	if pkt.knownLost && sb.rttMinNano > 0 && nowNano >= pkt.sentTimeNano+sb.rttMinNano {
+		sb.ackedSentNano = max(sb.ackedSentNano, pkt.sentTimeNano)
+	}
+	return pkt, 0, retired
+}
+
+// retireRun removes the in-flight packets with payload that the ACK's run
+// shows received in full: their own ACKs were lost or are late. What is still
+// in flight below the ACKed packet is few packets, and generation 0 is in
+// offset order, so its walk stops at the ACK's offset.
+func (sb *sender) retireRun(stream *transmitBuffer, ack *ack, nowNano uint64) []*sendPacket {
+	if ack.run == 0 {
+		return nil
+	}
+	low := ack.offset - min(ack.run, ack.offset)
+	var out []*sendPacket
+	for g, m := range stream.inFlight {
+		for k, p, ok := m.first(); ok; {
+			if g == 0 && k.offset() >= ack.offset {
+				break
+			}
+			nk, np, nok := m.next(k)
+			if uint16(k) > 0 && k.offset() >= low && k.offset()+uint64(uint16(k)) <= ack.offset {
+				m.remove(k)
+				sb.size -= len(p.data)
+				if g == 0 {
+					sb.ackedSentNano = max(sb.ackedSentNano, p.sentTimeNano)
+				}
+				out = append(out, p)
+			}
+			k, p, ok = nk, np, nok
+		}
+	}
+	if len(out) > 0 {
+		sb.lastAckNano = nowNano
+	}
+	return out
 }
 
 // markSent stamps the packet once it is built and written

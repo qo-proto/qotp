@@ -297,7 +297,32 @@ func (rb *receiver) getSndAck() *ack {
 	}
 	ack := rb.ackList[0]
 	rb.ackList = rb.ackList[1:]
+	// Measured when it goes out, so it holds what came since it was queued
+	if s := rb.streams[ack.streamId]; s != nil && !s.unreliable {
+		ack.run = s.receivedBelow(ack.offset)
+	}
 	return ack
+}
+
+// receivedBelow is how many bytes right below offset were received without
+// a gap: everything below nextInOrder, and the buffered segments
+func (s *reassemblyBuffer) receivedBelow(offset uint64) uint64 {
+	low := offset
+	if offset > s.nextInOrder {
+		if _, ok := s.segments.get(offset); !ok {
+			return 0 // not buffered (dropped past the close): no anchor
+		}
+		for k, v, ok := s.segments.prev(offset); ok && low > s.nextInOrder; k, v, ok = s.segments.prev(k) {
+			if k+uint64(len(v)) < low {
+				return offset - low // a gap
+			}
+			low = min(low, k)
+		}
+		if low > s.nextInOrder {
+			return offset - low
+		}
+	}
+	return offset
 }
 
 func (rb *receiver) hasPendingAcks() bool {

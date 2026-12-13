@@ -231,7 +231,7 @@ func TestSendBuffer_AcknowledgeRange_Basic(t *testing.T) {
 	sb.queueData(1, []byte("test"))
 	sb.readyToSend(1, nil, 1000, true)
 
-	pkt, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0)
+	pkt, _, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0)
 
 	assert.NotNil(t, pkt)
 	assert.Equal(t, 0, sb.streams[1].inFlightSize())
@@ -243,7 +243,7 @@ func TestSendBuffer_AcknowledgeRange_Duplicate(t *testing.T) {
 	sb.readyToSend(1, nil, 1000, true)
 	sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0)
 
-	pkt, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0)
+	pkt, _, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0)
 
 	assert.Nil(t, pkt, "a duplicate matches nothing in flight")
 }
@@ -251,7 +251,7 @@ func TestSendBuffer_AcknowledgeRange_Duplicate(t *testing.T) {
 func TestSendBuffer_AcknowledgeRange_NonexistentStream(t *testing.T) {
 	sb := newSendBuffer(1000)
 
-	pkt, _ := sb.acknowledgeRange(&ack{streamId: 999, offset: 0, len: 4}, 0, 0, 0)
+	pkt, _, _ := sb.acknowledgeRange(&ack{streamId: 999, offset: 0, len: 4}, 0, 0, 0)
 
 	assert.Nil(t, pkt, "an unknown stream matches nothing in flight")
 }
@@ -312,7 +312,7 @@ func TestSendBuffer_AcknowledgeRange_ReorderingIsNotLoss(t *testing.T) {
 	}
 	ackAll := func(sb *sender, offsets []uint64) (lost int) {
 		for _, off := range offsets {
-			_, l := sb.acknowledgeRange(&ack{streamId: 1, offset: off, len: 4}, 0, window, 0)
+			_, l, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: off, len: 4}, 0, window, 0)
 			lost += l
 		}
 		return lost
@@ -341,7 +341,7 @@ func TestSendBuffer_AcknowledgeRange_ReorderingIsNotLoss(t *testing.T) {
 	offsets = sendEvery(sb, 4, msNano)
 	lost := 0
 	for _, off := range offsets[1:] {
-		_, l := sb.acknowledgeRange(&ack{streamId: 1, offset: off, len: 4}, 0, 0, 0)
+		_, l, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: off, len: 4}, 0, 0, 0)
 		lost += l
 	}
 	assert.Equal(t, 1, lost)
@@ -649,7 +649,7 @@ func TestSendBuffer_AcknowledgeRange_ReturnsSentCount(t *testing.T) {
 	sb.readyToSend(1, nil, 1000, true)
 	sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 200, false) // one retransmit
 
-	ackedPkt, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0)
+	ackedPkt, _, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0)
 
 	assert.NotNil(t, ackedPkt)
 	assert.Equal(t, uint(1), ackedPkt.sentCount, "ack after retransmit must be flagged as ambiguous")
@@ -709,7 +709,7 @@ func TestSendBuffer_ReadyToRetransmit_OutOfAttempts_OnlyIfNeverAcked(t *testing.
 	// otherPacketAcked: the peer acknowledges a packet of another stream
 	otherPacketAcked := func() {
 		offset := send(2)
-		pkt, _ := sb.acknowledgeRange(&ack{streamId: 2, offset: offset, len: 4}, 0, 0, now)
+		pkt, _, _ := sb.acknowledgeRange(&ack{streamId: 2, offset: offset, len: 4}, 0, 0, now)
 		assert.NotNil(t, pkt)
 	}
 
@@ -1002,7 +1002,7 @@ func TestSendBuffer_AcknowledgeRange_ReturnsPacketInfo(t *testing.T) {
 	sb.readyToSend(1, nil, 1000, true)
 	sb.markSent(1, 0, 4, 44, 12345, ackState{bytes: 5000})
 
-	ackedPkt, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0)
+	ackedPkt, _, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0)
 
 	assert.NotNil(t, ackedPkt)
 	assert.Equal(t, uint64(12345), ackedPkt.sentTimeNano)
@@ -1178,7 +1178,7 @@ func sendFivePackets(t *testing.T) *sender {
 func ackLastThree(sb *sender, epochNano uint64) int {
 	total := 0
 	for _, off := range []uint64{8, 12, 16} {
-		_, lost := sb.acknowledgeRange(&ack{streamId: 1, offset: off, len: 4}, epochNano, 0, 0)
+		_, lost, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: off, len: 4}, epochNano, 0, 0)
 		total += lost
 	}
 	return total
@@ -1397,4 +1397,120 @@ func TestSendBuffer_ReadyToRetransmit_OvertakenOnAnotherStream(t *testing.T) {
 	d, offset, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, rto, 0, secondNano+410*msNano, false)
 	assert.NotNil(t, d, "overtaken by the packets of stream 2, however fresh the last ACK")
 	assert.Equal(t, uint64(0), offset)
+}
+
+// The time threshold: an original overtaken by a later one that was ACKed is
+// lost a round trip and the reorder window after it went out, whatever came
+// after it. It is no timeout, and the next due time is reported.
+func TestSendBuffer_TimeThreshold(t *testing.T) {
+	sb := newSendBuffer(1000)
+	sb.queueData(1, make([]byte, 12))
+	var offsets []uint64
+	for i := range 3 {
+		d, offset, _ := sb.readyToSend(1, nil, dataOverhead+4, true)
+		sb.markSent(1, offset, uint16(len(d)), 60, secondNano+uint64(i)*msNano, ackState{})
+		offsets = append(offsets, offset)
+	}
+	sb.lossDelayNano = 30 * msNano
+	// Packet 2 is ACKed; 0 and 1 are overtaken, by one packet only
+	sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[2], len: 4}, 0, 5*msNano, secondNano+22*msNano)
+
+	d, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, secondNano+29*msNano, false)
+	assert.Nil(t, d)
+	assert.Equal(t, uint64(secondNano+30*msNano), sb.dueNano, "due when the threshold runs out")
+
+	d, offset, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, secondNano+30*msNano, false)
+	assert.NotNil(t, d)
+	assert.Equal(t, offsets[0], offset)
+	assert.Equal(t, uint64(1), sb.timeLost)
+	assert.Equal(t, uint64(0), sb.timeouts)
+	assert.Equal(t, uint64(secondNano), sb.timeLostSentNano)
+
+	// Without the threshold the RTO decides
+	sb.lossDelayNano = 0
+	d, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, secondNano+31*msNano, false)
+	assert.Nil(t, d)
+	assert.Equal(t, uint64(secondNano+msNano+200*msNano+1), sb.dueNano)
+}
+
+// While data waits to be sent the count decides: the threshold is for the
+// end of a transfer
+func TestSendBuffer_TimeThreshold_OnlyAtTheEnd(t *testing.T) {
+	sb := newSendBuffer(1000)
+	sb.queueData(1, make([]byte, 16))
+	var offsets []uint64
+	for i := range 3 {
+		d, offset, _ := sb.readyToSend(1, nil, dataOverhead+4, true)
+		sb.markSent(1, offset, uint16(len(d)), 60, secondNano+uint64(i)*msNano, ackState{})
+		offsets = append(offsets, offset)
+	}
+	sb.lossDelayNano = 30 * msNano
+	sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[2], len: 4}, 0, 5*msNano, secondNano+22*msNano)
+
+	d, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, secondNano+30*msNano, false)
+	assert.Nil(t, d, "4 bytes wait to be sent")
+	assert.Equal(t, uint64(secondNano+200*msNano+1), sb.dueNano, "the RTO decides")
+
+	d, offset, _ := sb.readyToSend(1, nil, dataOverhead+4, true)
+	sb.markSent(1, offset, uint16(len(d)), 60, secondNano+30*msNano, ackState{})
+	d, offset, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, secondNano+30*msNano, false)
+	assert.NotNil(t, d)
+	assert.Equal(t, offsets[0], offset)
+	assert.Equal(t, uint64(1), sb.timeLost)
+}
+
+// A retransmit's ACK that comes a minimum round trip after it overtakes what
+// went out before it, a retransmit as well; one that comes sooner may answer
+// the first send, and so may one for a retransmit that a timeout sent: the
+// first send may only be late
+func TestSendBuffer_TimeThreshold_RetransmitOvertakes(t *testing.T) {
+	// Packets 0 and 1 go out again, 0 before 1: for a loss, when packet 2
+	// overtook them, or for a timeout
+	setup := func(forLoss bool) (*sender, []uint64) {
+		sb := newSendBuffer(1000)
+		sb.queueData(1, make([]byte, 12))
+		var offsets []uint64
+		for range 3 {
+			d, offset, _ := sb.readyToSend(1, nil, dataOverhead+4, true)
+			sb.markSent(1, offset, uint16(len(d)), 60, secondNano, ackState{})
+			offsets = append(offsets, offset)
+		}
+		now := uint64(secondNano + 300*msNano)
+		if forLoss {
+			sb.lossDelayNano, sb.rttMinNano = 30*msNano, 20*msNano
+			now = secondNano + 30*msNano
+		}
+		sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[2], len: 4}, 0, 5*msNano, secondNano+20*msNano)
+		for i := range 2 {
+			d, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, now, false)
+			assert.NotNil(t, d)
+			sb.markSent(1, offsets[i], 4, 60, now+uint64(i)*msNano, ackState{})
+		}
+		sb.lossDelayNano, sb.rttMinNano = 30*msNano, 20*msNano
+		return sb, offsets
+	}
+
+	// 1's retransmit is ACKed 25ms after it went out: 0's retransmit, sent
+	// before it, is lost once the threshold runs out, and not as a timeout
+	sb, offsets := setup(true)
+	sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[1], len: 4}, 0, 5*msNano, secondNano+56*msNano)
+	timeouts := sb.timeouts
+	d, offset, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, secondNano+60*msNano, false)
+	assert.NotNil(t, d)
+	assert.Equal(t, offsets[0], offset)
+	assert.Equal(t, timeouts, sb.timeouts)
+	assert.Equal(t, uint64(0), sb.timeLostSentNano, "a retransmit lost again is no new evidence")
+
+	// ACKed 10ms after: it may be the first send's, and 0 waits
+	sb, offsets = setup(true)
+	sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[1], len: 4}, 0, 5*msNano, secondNano+41*msNano)
+	d, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, secondNano+60*msNano, false)
+	assert.Nil(t, d)
+
+	// Sent again for a timeout: the first send may be in a queue, and its
+	// ACK may come any time
+	sb, offsets = setup(false)
+	sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[1], len: 4}, 0, 5*msNano, secondNano+326*msNano)
+	d, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, secondNano+340*msNano, false)
+	assert.Nil(t, d)
 }

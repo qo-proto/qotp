@@ -500,10 +500,19 @@ Next 2:           maxPayload (16-bit) [kind 3]
 Next 4:           ACK Stream ID (32-bit) [kind 0, or ack]
 Next 3/6:         ACK Offset (24 or 48-bit) [kind 0, or ack]
 Next 2:           ACK Length (16-bit) [kind 0, or ack]
+Next 2:           ACK Run (16-bit, encoded) [kind 0, or ack]
 Bytes A-A+3:      Stream ID (32-bit) [kinds 1-3]
 Bytes A+4-A+6/9:  Stream Offset (24 or 48-bit) [kinds 1-3]
 Bytes A+7/10+:    User Data
 ```
+
+**ACK run.** Every ACK also says how many bytes right below its offset the
+receiver holds without a gap, measured when the ACK goes out (0 on a
+best-effort stream). The sender drops every packet in that span from its
+retransmit list as delivered, without an RTT or rate sample, so a lost ACK no
+longer costs a retransmit or a loss. It is encoded like the receive window, in
+16 bits: exact below 4096, above that rounded down by less than 1/2048, up to
+about 4.4 TB. Rounded down, it never claims a byte that did not arrive.
 
 #### Receive Window Encoding
 
@@ -671,6 +680,14 @@ not loss (RACK). The window doubles, up to `RTT_min`, whenever an ACK comes
 sooner after a retransmission than `RTT_min / 2`: that ACK is for the
 original, which had been overtaken, not lost (RFC 8985).
 
+At the end of a transfer there are no later packets to count. So when no new
+data waits to be sent, a packet is also lost once a later-sent packet has been
+acknowledged and it is still unacknowledged `SRTT` plus the reorder window after
+it went out (RACK's time threshold). That counts as a loss, not a timeout: the
+RTO does not back off. An ACK for a retransmit sent for a loss, arriving at least
+`RTT_min` after it, counts as a later-sent packet too. The loop wakes when the
+next packet is due, instead of at its next poll.
+
 **Example timing** (default RTO = 200ms):
 - Original send: t=0 (wait 200ms)
 - Retransmit 1: t=200ms (wait 400ms)
@@ -837,7 +854,7 @@ where retransmitting stale data is worse than dropping it.
 - Per-stream accounting
 - `queuedData`: data waiting to be sent (not yet transmitted)
 - `inFlight`: sent but not ACKed, one LinkedMap per retransmission generation, keyed by offset+length
-- Retransmission: the oldest expired reliable packet (RTO or fast retransmit); best-effort packets are dropped instead
+- Retransmission: the oldest expired reliable packet (RTO, fast retransmit or time threshold); best-effort packets are dropped instead
 
 **Receive Buffer** (`receiver`):
 - Capacity: 16 MB (configurable constant `rcvBufferCapacity`)
@@ -869,9 +886,9 @@ Enables O(1) in-flight packet tracking and ACK processing.
 receive window, and 2 bytes more while it still carries `maxPayload`):
 - No ACK, 24-bit offset: 9 bytes
 - No ACK, 48-bit offset: 12 bytes
-- With ACK, 24-bit offset: 18 bytes
-- With ACK, 48-bit offset: 24 bytes
-- ACK-only (no stream header), 24-bit offset: 11 bytes
+- With ACK, 24-bit offset: 20 bytes
+- With ACK, 48-bit offset: 26 bytes
+- ACK-only (no stream header), 24-bit offset: 13 bytes
 
 **Total Minimum Overhead** (Data message with payload):
 - Best case: 40 bytes (9 + 6 + 16 + 9 transport header)

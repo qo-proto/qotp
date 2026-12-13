@@ -396,6 +396,37 @@ Mbit/s, the doubling 94. Acknowledgements of
 retransmitted packets give no such evidence and no RTT
 sample: they could answer any of the sends (Karn).
 
+The count needs packets sent after the lost one, and
+at the end of a transfer there are none: the last
+packets lost waited for their RTO, the next for a
+doubled one. Slow start overshoots into exactly that
+end, and 1 MB at 100 Mbit/s with 1% loss took over a
+second in 18% of the transfers. So when no new data
+waits to be sent, a packet is also lost once a packet
+sent after it has been acknowledged and it is still
+unacknowledged a smoothed RTT plus the reorder window
+after it went out, RACK's time threshold (RFC 8985,
+RFC 9002 6.1.2): then none took over 0.5 s. While data
+waits, the count works; used there too, the threshold
+also ended bursts early, and made a window cut on burst
+loss twice as likely to stick.
+
+An ACK can be lost too, and then its packet looks lost:
+it is retransmitted, and counted as a loss. So every
+ACK carries the run, the bytes right below it that the
+receiver holds without a gap, and the sender retires
+every packet inside it, as delivered but with no RTT
+sample. At 10% ACK loss a megabyte took 0.86 s instead
+of 1.6 (median, simulated). Several ranges on the ACK,
+as QUIC's ACK frame and TCP's SACK carry, help more
+where data is lost as well, but cost a count and an
+entry per range; the run is one field on every ACK,
+with no flag. Two bytes, not
+one: in one byte, rounded down by up to an eighth, the
+packets right above a hole whose own ACKs were lost
+fall out of it, and with 10% loss each way the slowest
+tenth took 23% longer.
+
 A packet's timer runs from its send, or from the
 latest ACK while no packet sent after it has been
 acknowledged, as TCP restarts its timer with every ACK

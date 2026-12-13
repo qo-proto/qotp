@@ -56,6 +56,31 @@ type ack struct {
 	streamId uint32
 	offset   uint64
 	len      uint16
+	run      uint64 // bytes right below offset received without a gap, rounded down (see encodeAckRun)
+}
+
+// The run is on every ACK: if the ACKs of the packets below were lost, it
+// acknowledges them. It is encoded logarithmically, as the receive window, in
+// two bytes: 5 bits of exponent and 11 of fraction, exact below 4096 and
+// rounded down by less than 1/2048 above, 0xFFFF = about 4.4TB. Rounded down,
+// it never claims a byte that did not arrive.
+func encodeAckRun(n uint64) uint16 {
+	if n < 2048 {
+		return uint16(n)
+	}
+	highBit := bits.Len64(n) - 1
+	if highBit > 41 {
+		return 0xFFFF
+	}
+	return uint16(highBit-10)<<11 | uint16(n>>(highBit-11))&0x7FF
+}
+
+func decodeAckRun(e uint16) uint64 {
+	exp := e >> 11
+	if exp == 0 {
+		return uint64(e)
+	}
+	return uint64(0x800|e&0x7FF) << (exp - 1)
 }
 
 // The receive window is encoded logarithmically in one byte, 8 steps per
@@ -143,6 +168,8 @@ func encodeProto(p *payloadHeader, userData []byte) []byte {
 		offset += putOffsetVarint(encoded[offset:], p.ack.offset, isExtend)
 		binary.LittleEndian.PutUint16(encoded[offset:], p.ack.len)
 		offset += 2
+		binary.LittleEndian.PutUint16(encoded[offset:], encodeAckRun(p.ack.run))
+		offset += 2
 	}
 
 	if hasStream {
@@ -182,7 +209,7 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 	}
 
 	if hasAck {
-		ackSize := 4 + offsetSize(isExtend) + 2 // streamId + offset + len
+		ackSize := 4 + offsetSize(isExtend) + 2 + 2 // streamId + offset + len + run
 		if len(data) < offset+ackSize {
 			return nil, nil, errors.New("payload too small for ack")
 		}
@@ -193,6 +220,8 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 		p.ack.offset = offsetVarint(data[offset:], isExtend)
 		offset += offsetSize(isExtend)
 		p.ack.len = binary.LittleEndian.Uint16(data[offset:])
+		offset += 2
+		p.ack.run = decodeAckRun(binary.LittleEndian.Uint16(data[offset:]))
 		offset += 2
 	}
 
@@ -220,7 +249,7 @@ func calcProtoOverhead(hasAck, hasStream, isExtend, hasMaxPayload bool) int {
 		overhead += maxPayloadSize
 	}
 	if hasAck {
-		overhead += 4 + offsetSize(isExtend) + 2 // streamId + offset + len
+		overhead += 4 + offsetSize(isExtend) + 2 + 2 // streamId + offset + len + run
 	}
 	if hasStream {
 		overhead += 4 + offsetSize(isExtend) // streamId + offset
