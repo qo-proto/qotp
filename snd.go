@@ -322,17 +322,24 @@ func (sb *sender) readyToRetransmit(
 		return nil, 0, false, nil
 	}
 
-	// Out of attempts: that ends the connection if the peer has been silent
-	// since this packet last went out (an ACK in the same clock tick counts
-	// as heard). If it acknowledged anything, the path works and the packet
-	// was unlucky, and it goes out again.
-	if pkt.sentCount >= maxRetry && sb.lastAckNano < pkt.sentTimeNano {
+	// Out of attempts: a peer that has acknowledged nothing yet is not there,
+	// and that ends the connection. Once it has, the path worked: the packet
+	// was unlucky, or the path is out for a while, and it goes out again. A
+	// peer silent for readDeadline ends the connection (see Flush), as QUIC's
+	// idle timeout does.
+	if pkt.sentCount >= maxRetry && sb.lastAckNano == 0 {
 		return nil, 0, false, errors.New("max retry attempts exceeded")
 	}
 	next := min(gen+1, int(maxRetry)) // the last generation is where it stays
 	if gen != 0 || pkt.ackGap < fastRetxThreshold {
 		sb.timeouts++
-		sb.timeoutSentNano = pkt.sentTimeNano
+		// A retransmit timing out again is the loss already answered, as in
+		// TCP (RFC 5681: ssthresh is held on repeated timeouts): only a first
+		// transmission's timeout is new evidence
+		sb.timeoutSentNano = 0
+		if gen == 0 {
+			sb.timeoutSentNano = pkt.sentTimeNano
+		}
 	}
 
 	if pkt.sentCount >= maxRetry-mtuProbeLastAttempts && probeMtu < mtu {

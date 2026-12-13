@@ -136,8 +136,8 @@ func (n *hsNet) run(want int, lostAB, lostBA func([]byte) bool) {
 // The flow
 // =============================================================================
 
-// Three requests, three replies, then InitCtIdRcv with one Data packet
-// behind it. After Bob's answer both sides send normally.
+// Three requests, three replies, then InitCtIdRcv alone, even with data
+// waiting. After Bob's answer both sides send normally.
 func TestHandshake_Flow(t *testing.T) {
 	n := newHsNet(t)
 	connA, err := n.a.dial(netip.AddrPort{}, nil)
@@ -158,12 +158,11 @@ func TestHandshake_Flow(t *testing.T) {
 	}
 	assert.Empty(t, n.gotB)
 
-	// Flights 3 and 4: the first stream data, one round trip after the dial
+	// Flights 3 and 4: no stream data before Bob has answered
 	n.step(nil, nil)
-	assert.Equal(t, []cryptoMsgType{initCtIdRcv, data}, n.types(n.sentA[3:]), "one Data packet until Bob answers")
+	assert.Equal(t, []cryptoMsgType{initCtIdRcv}, n.types(n.sentA[3:]), "no Data packet until Bob answers")
 	assert.Equal(t, 1130, len(n.sentA[3]))
-	assert.Equal(t, conservativeMTU, len(n.sentA[4]))
-	assert.Equal(t, testData[:1190], n.gotB)
+	assert.Empty(t, n.gotB)
 	connB, _ := n.b.connMap.get(connA.connId)
 	assert.Equal(t, phaseReady, connB.phase, "InitCtIdRcv proves Alice to Bob")
 	assert.Equal(t, phaseKeyed, connA.phase, "Bob's answer is still on its way")
@@ -172,10 +171,12 @@ func TestHandshake_Flow(t *testing.T) {
 	}
 	assert.NotEmpty(t, n.sentB[3:])
 
-	// From here on: Data only
+	// The first stream data, two round trips after the dial. From here on:
+	// Data only
 	n.run(len(testData), nil, nil)
 	assert.Equal(t, testData, n.gotB)
-	for _, encData := range n.sentA[5:] {
+	assert.Equal(t, phaseReady, connA.phase)
+	for _, encData := range n.sentA[4:] {
 		assert.Equal(t, data, msgTypeOf(encData), "no handshake packet is sent again")
 	}
 
@@ -480,39 +481,9 @@ func TestHandshake_EveryPacketDuplicated(t *testing.T) {
 	assert.Equal(t, 1, n.b.connMap.size())
 }
 
-// The Data packet overtakes InitCtIdRcv: Bob cannot open it yet and keeps
-// it until InitCtIdRcv arrives, so Alice does not have to send it again
-func TestHandshake_DataOvertakesInitCtIdRcv(t *testing.T) {
-	n := newHsNet(t)
-	connA, err := n.a.dial(netip.AddrPort{}, nil)
-	assert.NoError(t, err)
-	testData := createTestData(500)
-	_, err = connA.Stream(0).Write(testData)
-	assert.NoError(t, err)
-
-	n.step(nil, nil)
-	for range 4 {
-		n.a.Listen(minDeadline, n.pair.Conn1.localTime)
-	}
-	for range 4 {
-		n.a.Flush(n.pair.Conn1.localTime)
-	}
-	q := n.pair.Conn1.writeQueue
-	assert.Equal(t, 2, len(q))
-	assert.Equal(t, initCtIdRcv, msgTypeOf(q[0].data))
-	q[0], q[1] = q[1], q[0]
-
-	n.run(len(testData), nil, nil)
-	assert.Equal(t, testData, n.gotB)
-	assert.Equal(t, []cryptoMsgType{data, initCtIdRcv}, n.types(n.sentA[3:5]))
-	for _, encData := range n.sentA[5:] {
-		assert.Less(t, len(encData), 100, "only acknowledgements follow, no retransmission")
-	}
-}
-
-// A close without data is a Data packet of its own behind InitCtIdRcv. When
-// it is lost, Bob's answer to InitCtIdRcv must not pass for its
-// acknowledgement: Alice has to send the close again.
+// A close without data is a Data packet of its own. When it is lost, Bob's
+// answer to InitCtIdRcv must not pass for its acknowledgement: Alice has to
+// send the close again.
 func TestHandshake_CloseWithoutData_Lost(t *testing.T) {
 	n := newHsNet(t)
 	connA, err := n.a.dial(netip.AddrPort{}, nil)
@@ -527,6 +498,112 @@ func TestHandshake_CloseWithoutData_Lost(t *testing.T) {
 	streamB, exists := connB.streams.get(0)
 	assert.True(t, exists)
 	assert.True(t, streamB.rcvClosed.Load(), "the close arrived")
+}
+
+// =============================================================================
+// A known key: one round trip
+// =============================================================================
+
+// Alice knows Bob's identity: InitReqIdRcv brings the ciphertext for his key,
+// Bob confirms along with his replies, and the first stream data leaves one
+// round trip after the dial, behind InitCtIdRcv
+func TestHandshake_KnownKey_OneRoundTrip(t *testing.T) {
+	n := newHsNet(t)
+	idB, err := n.a.AddPeerIdentity(n.b.Identity())
+	assert.NoError(t, err)
+	assert.Equal(t, n.b.PubKeyHash(), idB)
+	connA, err := n.a.dial(netip.AddrPort{}, idB[:])
+	assert.NoError(t, err)
+	testData := createTestData(5000)
+	_, err = connA.Stream(0).Write(testData)
+	assert.NoError(t, err)
+
+	// Flights 1 and 2: no key comes back, a confirmation does
+	n.step(nil, nil)
+	assert.Equal(t, []cryptoMsgType{initKeyEp, initKeyIdSnd, initReqIdRcv}, n.types(n.sentA))
+	assert.Equal(t, connA.hs.ctIdRcv, initValue(initReqIdRcv, n.sentA[2]))
+	assert.Equal(t, []cryptoMsgType{initCtEp, initCtIdSnd, data}, n.types(n.sentB))
+	assert.Equal(t, minPacketSize, len(n.sentB[2]), "the confirmation carries nothing")
+
+	// Flight 3: stream data behind InitCtIdRcv
+	n.step(nil, nil)
+	assert.Equal(t, initCtIdRcv, msgTypeOf(n.sentA[3]))
+	assert.Equal(t, data, msgTypeOf(n.sentA[4]))
+	assert.NotEmpty(t, n.gotB, "data one round trip after the dial")
+	assert.Equal(t, phaseConfirmed, connA.phase, "Bob's answer to InitCtIdRcv is on its way")
+
+	n.run(len(testData), nil, nil)
+	assert.Equal(t, testData, n.gotB)
+	assert.Equal(t, phaseReady, connA.phase)
+	peer, ok := connA.PeerPubKeyHash()
+	assert.True(t, ok)
+	assert.Equal(t, idB, peer)
+}
+
+// A handshake teaches Alice Bob's identity: the next dial to his ID brings
+// the ciphertext at once. A dial without an ID does not use it.
+func TestHandshake_KnownKey_LearnedFromAHandshake(t *testing.T) {
+	n := newHsNet(t)
+	idB := n.b.PubKeyHash()
+	connA, err := n.a.dial(netip.AddrPort{}, idB[:])
+	assert.NoError(t, err)
+	assert.Nil(t, connA.hs.ctIdRcv, "not known yet")
+	connA.Stream(0) // Flush drives a connection through its streams
+	for range 3 {
+		n.step(nil, nil)
+	}
+	assert.Equal(t, phaseReady, connA.phase)
+
+	again, err := n.a.dial(netip.AddrPort{}, idB[:])
+	assert.NoError(t, err)
+	assert.NotNil(t, again.hs.ctIdRcv)
+	anyone, err := n.a.dial(netip.AddrPort{}, nil)
+	assert.NoError(t, err)
+	assert.Nil(t, anyone.hs.ctIdRcv)
+}
+
+// Without the confirmation the handshake goes on as for an unknown key:
+// InitCtIdRcv alone, data after Bob's answer
+func TestHandshake_KnownKey_ConfirmationLost(t *testing.T) {
+	n := newHsNet(t)
+	idB, err := n.a.AddPeerIdentity(n.b.Identity())
+	assert.NoError(t, err)
+	connA, err := n.a.dial(netip.AddrPort{}, idB[:])
+	assert.NoError(t, err)
+	testData := createTestData(5000)
+	_, err = connA.Stream(0).Write(testData)
+	assert.NoError(t, err)
+
+	lost := nthOf(data, 0)
+	n.step(nil, lost)
+	n.step(nil, lost)
+	assert.Equal(t, []cryptoMsgType{initCtIdRcv}, n.types(n.sentA[3:]), "no data without the confirmation")
+	assert.Empty(t, n.gotB)
+
+	n.run(len(testData), nil, lost)
+	assert.Equal(t, testData, n.gotB)
+}
+
+// InitCtIdRcv lost: Alice's first Data packet, sealed under the same key,
+// gives Bob the connection, and the data is not lost with it
+func TestHandshake_KnownKey_InitCtIdRcvLost(t *testing.T) {
+	n := newHsNet(t)
+	idB, err := n.a.AddPeerIdentity(n.b.Identity())
+	assert.NoError(t, err)
+	connA, err := n.a.dial(netip.AddrPort{}, idB[:])
+	assert.NoError(t, err)
+	testData := createTestData(5000)
+	_, err = connA.Stream(0).Write(testData)
+	assert.NoError(t, err)
+
+	lost := nthOf(initCtIdRcv, 0)
+	n.step(lost, nil)
+	n.step(lost, nil)
+	assert.Equal(t, initCtIdRcv, msgTypeOf(n.sentA[3]))
+	assert.NotEmpty(t, n.gotB, "the Data packet made Bob's connection")
+
+	n.run(len(testData), lost, nil)
+	assert.Equal(t, testData, n.gotB)
 }
 
 // =============================================================================
@@ -577,13 +654,12 @@ func victim(t *testing.T, bob *Listener, wire *PairedConn, packets ...[]byte) (s
 	return sent
 }
 
-// assertNothingKept: Bob holds no connection, no unfinished handshake and no
-// packet for a peer that never proved its address
+// assertNothingKept: Bob holds no connection and no unfinished handshake for
+// a peer that never proved its address
 func assertNothingKept(t *testing.T, bob *Listener) {
 	t.Helper()
 	assert.Equal(t, 0, bob.connMap.size())
 	assert.Equal(t, 0, bob.halfOpen.size())
-	assert.Equal(t, 0, bob.early.size())
 }
 
 func size(packets [][]byte) (total int) {
@@ -630,6 +706,34 @@ func TestHandshake_Reflection_WholeFlight(t *testing.T) {
 
 	sent := victim(t, n.b, n.pair.Conn2, append(requests, guess, early, guess)...)
 	assert.Equal(t, []cryptoMsgType{initCtEp, initCtIdSnd, initKeyIdRcv}, n.types(sent))
+	assert.Less(t, size(sent), size(requests))
+	assertNothingKept(t, n.b)
+}
+
+// A ciphertext in InitReqIdRcv is opened only for a handshake under way
+// from that address: alone it draws nothing
+func TestHandshake_Reflection_CiphertextAlone(t *testing.T) {
+	n := newHsNet(t)
+	ct, _, err := seal(n.b.Identity()[:pubKeySize])
+	assert.NoError(t, err)
+	_, err = n.b.receive(encodeInit(initReqIdRcv, 7, ct), netip.MustParseAddrPort("192.0.2.1:1000"), netip.Addr{}, secondNano)
+	assert.NoError(t, err)
+	assert.Empty(t, n.pair.Conn2.writeQueue)
+	assert.Equal(t, 0, n.b.halfOpen.size(), "and keeps nothing")
+}
+
+// The whole first flight, forged with a ciphertext for Bob's key: the
+// replies and the confirmation together are still less than the requests
+func TestHandshake_Reflection_WholeFlightWithCiphertext(t *testing.T) {
+	n := newHsNet(t)
+	requests := forged()
+	connId := binary.LittleEndian.Uint64(requests[0][headerSize:])
+	ct, _, err := seal(n.b.Identity()[:pubKeySize])
+	assert.NoError(t, err)
+	requests[2] = encodeInit(initReqIdRcv, connId, ct)
+
+	sent := victim(t, n.b, n.pair.Conn2, requests...)
+	assert.Equal(t, []cryptoMsgType{initCtEp, initCtIdSnd, data}, n.types(sent))
 	assert.Less(t, size(sent), size(requests))
 	assertNothingKept(t, n.b)
 }

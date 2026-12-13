@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -22,8 +23,24 @@ type handshake struct {
 	wantIdRcv []byte // the ID Rcv must have, nil for any
 
 	partEp, partIdSnd, partIdRcv []byte         // nil until the reply has arrived
-	ctIdRcv                      []byte         // made from Rcv's identity key, sent in InitCtIdRcv
+	ctIdRcv                      []byte         // made from Rcv's identity key, sent in InitReqIdRcv and InitCtIdRcv
 	idRcv                        [hashSize]byte // Rcv's ID
+}
+
+// takeIdRcv takes Rcv's identity, from InitKeyIdRcv or, at the dial, from
+// what the listener knows (see AddPeerIdentity), and makes the ciphertext for
+// its key
+func (h *handshake) takeIdRcv(identity []byte) error {
+	id := idOf(identity)
+	if h.wantIdRcv != nil && !bytes.Equal(id[:], h.wantIdRcv) {
+		return errors.New("identity key does not have the expected hash")
+	}
+	ct, secret, err := seal(identity[:pubKeySize])
+	if err != nil {
+		return err
+	}
+	h.partIdRcv, h.ctIdRcv, h.idRcv = part(secret, identity, ct), ct, id
+	return nil
 }
 
 // complete reports whether all three parts of the session key are known
@@ -42,6 +59,9 @@ type halfOpen struct {
 	// ciphertext, and Rcv cannot tell which of the replies Snd goes on with
 	partsEp    [][]byte
 	partsIdSnd []idPart
+	// From the ciphertext InitReqIdRcv brings when Snd knew our identity
+	// key, nil otherwise
+	partIdRcv []byte
 }
 
 // idPart is a part made from Snd's identity key, with the ID that key gives Snd
@@ -53,14 +73,11 @@ type idPart struct {
 type connPhase int
 
 const (
-	phaseInit  connPhase = iota // the session key is not known yet
-	phaseKeyed                  // Snd: session key derived, Rcv has yet to answer under it
-	phaseReady                  // the peer has proven that it holds the session key
+	phaseInit      connPhase = iota // the session key is not known yet
+	phaseKeyed                      // Snd: session key derived, Rcv has yet to prove that it holds it
+	phaseConfirmed                  // Snd: Rcv has proven it, and has yet to answer InitCtIdRcv
+	phaseReady                      // the peer has proven that it holds the session key
 )
-
-// maxEarlyData is how many Data packets Snd sends along with InitCtIdRcv,
-// before Rcv has answered. If InitCtIdRcv is lost, Rcv can open none of them.
-const maxEarlyData = 1
 
 // conn is a connection to one peer, multiplexing streams.
 //
@@ -89,7 +106,6 @@ type Conn struct {
 
 	initiator bool // this side dialed
 	phase     connPhase
-	earlyData int // Data packets sent before the peer answered, see maxEarlyData
 
 	streams      *sharedLinkedMap[uint32, *Stream]
 	snd          *sender
@@ -250,15 +266,17 @@ func (c *Conn) getOrCreateStream(streamID uint32) *Stream {
 // Packet decoding (receive path)
 // =============================================================================
 
-// answerRequest is Rcv's side of the first flight: each request draws one
-// reply, smaller than the request, and Rcv sends nothing else until Snd has
-// proven its address. The packet has passed the minSize check.
-func (l *Listener) answerRequest(encData []byte, rAddr netip.AddrPort, msgType cryptoMsgType, nowNano uint64) ([]byte, error) {
+// answerRequest is Rcv's side of the first flight: each request draws at most
+// one reply and a confirmation, together smaller than the request, and Rcv
+// sends nothing else until Snd has proven its address. The packet has passed
+// the minSize check.
+func (l *Listener) answerRequest(encData []byte, rAddr netip.AddrPort, msgType cryptoMsgType, nowNano uint64) ([][]byte, error) {
 	connId := binary.LittleEndian.Uint64(encData[headerSize:])
+	value := initValue(msgType, encData)
 
 	// Our identity key is public: answered and forgotten
-	if msgType == initReqIdRcv {
-		return encodeInit(initKeyIdRcv, connId, l.identity), nil
+	if msgType == initReqIdRcv && bytes.Count(value, []byte{0}) == len(value) {
+		return [][]byte{encodeInit(initKeyIdRcv, connId, l.identity)}, nil
 	}
 	// A late repeat for a handshake that is finished, or our own request
 	// sent back to us
@@ -279,43 +297,76 @@ func (l *Listener) answerRequest(encData []byte, rAddr netip.AddrPort, msgType c
 		return nil, nil
 	}
 
-	// The key and the ciphertext are needed here and never again: what the
-	// session key takes of them is in the part
-	value := initValue(msgType, encData)
-	ct, secret, err := seal(value[:pubKeySize])
-	if err != nil {
-		return nil, fmt.Errorf("handshake request %d: %w", msgType, err)
-	}
-	replyType := initCtEp
-	if msgType == initKeyEp {
-		h.partsEp = append(h.partsEp, part(secret, value, ct))
+	var replies [][]byte
+	if msgType == initReqIdRcv {
+		// Snd knew our identity key and brings the ciphertext for it. Only
+		// for a handshake under way: a ciphertext alone is not worth opening.
+		if !exists {
+			return nil, nil
+		}
+		if h.partIdRcv == nil {
+			secret, err := l.prvKeyId.Decapsulate(value)
+			if err != nil {
+				return nil, fmt.Errorf("InitReqIdRcv: %w", err)
+			}
+			h.partIdRcv = part(secret, l.identity, value)
+		}
 	} else {
-		h.partsIdSnd = append(h.partsIdSnd, idPart{part(secret, value, ct), idOf(value)})
-		replyType = initCtIdSnd
+		// The key and the ciphertext are needed here and never again: what
+		// the session key takes of them is in the part
+		ct, secret, err := seal(value[:pubKeySize])
+		if err != nil {
+			return nil, fmt.Errorf("handshake request %d: %w", msgType, err)
+		}
+		replyType := initCtEp
+		if msgType == initKeyEp {
+			h.partsEp = append(h.partsEp, part(secret, value, ct))
+		} else {
+			h.partsIdSnd = append(h.partsIdSnd, idPart{part(secret, value, ct), idOf(value)})
+			replyType = initCtIdSnd
+		}
+		replies = append(replies, encodeInit(replyType, connId, ct))
 	}
 	h.lastNano = nowNano
 	l.keepHalfOpen(connId, h)
-	return encodeInit(replyType, connId, ct), nil
+
+	// With all three parts Rcv proves at once that it holds the session key,
+	// with the newest reply of each kind, and Snd sends a round trip sooner.
+	// Sequence number 0 is for this alone (see newConn); every confirmation
+	// under one key is the same packet.
+	if h.partIdRcv != nil && len(h.partsEp) > 0 && len(h.partsIdSnd) > 0 {
+		key := sessionKey(h.partsEp[len(h.partsEp)-1], h.partsIdSnd[len(h.partsIdSnd)-1].part, h.partIdRcv)
+		confirm, err := encryptPacket(data, connId, nil, key, 0, false, make([]byte, minProtoSize))
+		if err != nil {
+			return nil, err
+		}
+		replies = append(replies, confirm)
+	}
+	return replies, nil
 }
 
 // finishHandshake is Rcv's side of the third flight. InitCtIdRcv brings the
-// last ciphertext and is sealed under the session key: if it opens, Snd
-// holds both its private keys and received our ciphertexts at the address
-// the handshake belongs to. Its identity and its address are real, and only
-// now does it get a connection.
-func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort, nowNano uint64) (*Conn, []byte, error) {
+// last ciphertext, unless InitReqIdRcv brought it already; then a Data packet
+// that overtook InitCtIdRcv does as well. Either is sealed under the session
+// key: if it opens, Snd holds both its private keys and received our
+// ciphertexts at the address the handshake belongs to. Its identity and its
+// address are real, and only now does it get a connection.
+func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort, msgType cryptoMsgType, nowNano uint64) (*Conn, []byte, uint64, error) {
 	connId := binary.LittleEndian.Uint64(encData[headerSize:])
 	h, exists := l.halfOpen.get(connId)
-	if !exists || h.remoteAddr != rAddr {
-		return nil, nil, fmt.Errorf("connection not found: %d", connId)
+	if !exists || h.remoteAddr != rAddr || msgType == data && h.partIdRcv == nil {
+		return nil, nil, 0, fmt.Errorf("connection not found: %d", connId)
 	}
 
-	ct := initValue(initCtIdRcv, encData)
-	secret, err := l.prvKeyId.Decapsulate(ct)
-	if err != nil {
-		return nil, nil, fmt.Errorf("InitCtIdRcv: %w", err)
+	partIdRcv := h.partIdRcv
+	if msgType == initCtIdRcv {
+		ct := initValue(initCtIdRcv, encData)
+		secret, err := l.prvKeyId.Decapsulate(ct)
+		if err != nil {
+			return nil, nil, 0, fmt.Errorf("InitCtIdRcv: %w", err)
+		}
+		partIdRcv = part(secret, l.identity, ct)
 	}
-	partIdRcv := part(secret, l.identity, ct)
 
 	// Normally there is one part of each kind, and one key to try. A forged
 	// packet opens under none and changes nothing: a ciphertext not made
@@ -323,13 +374,13 @@ func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort, nowNano
 	for _, partEp := range h.partsEp {
 		for _, idSnd := range h.partsIdSnd {
 			key := sessionKey(partEp, idSnd.part, partIdRcv)
-			payload, _, err := decryptPacket(initCtIdRcv, encData, false, key)
+			payload, sn, err := decryptPacket(msgType, encData, false, key)
 			if err != nil {
 				continue
 			}
 			conn, err := l.newConn(connId, rAddr, false, nil)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, 0, err
 			}
 			conn.setSessionKey(key)
 			conn.ready(idSnd.id)
@@ -340,10 +391,14 @@ func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort, nowNano
 				conn.updateRTT(nowNano - h.lastNano)
 			}
 			l.halfOpen.remove(connId)
-			return conn, payload, nil
+			place := sn + 1
+			if msgType == initCtIdRcv {
+				place = 0 // no place in the order (see decode)
+			}
+			return conn, payload, place, nil
 		}
 	}
-	return nil, nil, errors.New("InitCtIdRcv: no session key opens it")
+	return nil, nil, 0, errors.New("no session key opens it")
 }
 
 // decodePacket handles everything but the requests: it returns the payload
@@ -354,11 +409,8 @@ func (l *Listener) decodePacket(encData []byte, rAddr netip.AddrPort, msgType cr
 	conn, exists := l.connMap.get(connId)
 
 	switch {
-	case !exists && msgType == initCtIdRcv:
-		conn, payload, err := l.finishHandshake(encData, rAddr, nowNano)
-		return conn, payload, 0, err
-	case !exists && msgType == data && l.keepEarly(connId, encData, rAddr):
-		return nil, nil, 0, nil
+	case !exists && (msgType == initCtIdRcv || msgType == data):
+		return l.finishHandshake(encData, rAddr, msgType, nowNano)
 	case !exists:
 		return nil, nil, 0, fmt.Errorf("connection not found: %d", connId)
 	case msgType == initCtIdRcv || msgType == data:
@@ -402,15 +454,10 @@ func (c *Conn) decodeReply(encData []byte, msgType cryptoMsgType, nowNano uint64
 		hs.partIdSnd = part(secret, c.listener.identity, value)
 
 	case msgType == initKeyIdRcv && hs.partIdRcv == nil:
-		id := idOf(value)
-		if hs.wantIdRcv != nil && !bytes.Equal(id[:], hs.wantIdRcv) {
-			return errors.New("InitKeyIdRcv: identity key does not have the expected hash")
-		}
-		ct, secret, err := seal(value[:pubKeySize])
-		if err != nil {
+		if err := hs.takeIdRcv(value); err != nil {
 			return fmt.Errorf("InitKeyIdRcv: %w", err)
 		}
-		hs.partIdRcv, hs.ctIdRcv, hs.idRcv = part(secret, value, ct), ct, id
+		c.listener.addPeer(value) // the next dial to its ID takes a round trip less
 	}
 
 	if c.phase == phaseInit && hs.complete() {
@@ -472,9 +519,18 @@ func (c *Conn) decode(encData []byte, msgType cryptoMsgType) ([]byte, uint64, er
 			c.rcvKeyPrev, c.rcvKey = c.rcvKey, next
 			c.rcvSnHigh = 0 // the peer's sequence number restarts with its key
 		}
-		if c.phase == phaseKeyed {
+		// Sequence number 0 is no connection's (see newConn): it is Rcv's
+		// confirmation, sealed before Rcv had a connection. It proves Rcv
+		// and carries nothing else.
+		if sn == 0 {
+			if c.phase == phaseKeyed {
+				c.phase = phaseConfirmed
+			}
+			return nil, 0, nil
+		}
+		if c.phase != phaseReady {
 			c.ready(c.hs.idRcv)
-			c.maxPayloadDue = false // Rcv has opened InitCtIdRcv, which carried it
+			c.maxPayloadDue = false // Rcv has opened a packet that carried it
 		}
 		return payload, sn + 1, nil
 	}
@@ -504,7 +560,7 @@ func (c *Conn) encode(p *payloadHeader, userData []byte, msgType cryptoMsgType) 
 	c.snCrypto++
 	if c.snCrypto == snRatchet {
 		c.sndKey = ratchet(c.sndKey)
-		c.snCrypto = 0
+		c.snCrypto = 1 // 0 is no connection's (see newConn)
 	}
 	return encData, nil
 }
@@ -542,6 +598,9 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 				c.onLoss(uint64(c.mtu), nowNano)
 			} else {
 				c.onAck(uint64(p.ack.len))
+			}
+			if ackedPkt.sentCount > 0 && c.rttMinNano != math.MaxUint64 && nowNano-ackedPkt.sentTimeNano < c.rttMinNano/2 {
+				c.onSpuriousRetransmit()
 			}
 			// Karn: an ACK for retransmitted data is ambiguous, never measure it
 			if ackedPkt.sentCount == 0 && nowNano > ackedPkt.sentTimeNano {
@@ -603,22 +662,27 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 // of payload sent and how long until the next send is due.
 func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// Until the handshake is over only Snd has a connection, and it sends
-	// the handshake first. Rcv answered each request as it arrived (see
+	// only the handshake. Rcv answered each request as it arrived (see
 	// answerRequest) and sends nothing on a timer: it has no proof of the
 	// peer's address, and a forged one must not draw more than was sent.
+	// Snd sends no data before Rcv has proven that it holds the session key,
+	// by its confirmation or its answer to InitCtIdRcv: the replies are
+	// unsealed, so until then the key may be shared with an attacker who
+	// replaced them, and data sealed under it would be read by whoever later
+	// steals Rcv's identity key.
 	idleNano := minDeadline // how long to wait when there is nothing to send
 	if c.phase != phaseReady {
 		dueNano, err := c.flushHandshake(s, nowNano)
 		if err != nil {
 			return 0, 0, err
 		}
+		if c.phase != phaseConfirmed {
+			return 0, min(idleNano, dueNano), nil
+		}
 		if dueNano == 0 {
-			return 0, 0, nil // sent: come back at once for the Data packet behind it
+			return 0, 0, nil // sent: come back at once for the data behind it
 		}
 		idleNano = min(idleNano, dueNano)
-		if c.phase == phaseInit {
-			return 0, idleNano, nil
-		}
 	}
 
 	ack := c.rcv.getSndAck()
@@ -689,16 +753,14 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	}
 
 	// New data waits for room in the congestion window; the ACK that makes
-	// room wakes the loop. Before the peer has answered, new data is also
-	// limited to what goes out along with InitCtIdRcv.
+	// room wakes the loop.
 	isBlockedByCwnd := c.dataInFlight+c.mtu > int(c.cwnd) && c.dataInFlight > 0
 	if isBlockedByCwnd {
 		c.heldByWindow = true // see encodeAndWrite
 	}
-	if !isBlockedByCwnd && (c.phase == phaseReady || c.earlyData < maxEarlyData) {
+	if !isBlockedByCwnd {
 		splitData, offset, isClose := c.snd.readyToSend(s.streamID, ack, mtu, !s.unreliable.Load())
 		if splitData != nil {
-			c.earlyData++
 			return c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, true)
 		}
 	}
@@ -746,9 +808,9 @@ func (c *Conn) flushHandshake(s *Stream, nowNano uint64) (uint64, error) {
 		if hs.partIdSnd == nil {
 			flight = append(flight, encodeInit(initKeyIdSnd, c.connId, c.listener.identity))
 		}
-		if hs.partIdRcv == nil {
-			flight = append(flight, encodeInit(initReqIdRcv, c.connId, nil))
-		}
+		// Asks for Rcv's identity key or, once Snd has it, brings the
+		// ciphertext for it, and Rcv can prove itself a round trip sooner
+		flight = append(flight, encodeInit(initReqIdRcv, c.connId, hs.ctIdRcv))
 	} else {
 		// The last ciphertext, sealed under the session key. It carries no
 		// stream data, only the header of the stream the peer answers on:
@@ -813,7 +875,9 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint6
 	// wakeup. Credit and debt are both capped at the bucket depth (see
 	// maxBurstLen). A sender held by its window was not late: it is owed
 	// the packet count only, or the window opening sends a burst that a
-	// small shared buffer drops.
+	// small shared buffer drops. A packet without stream data, an ACK, takes
+	// its own time and leaves the credit alone: an ACK sent while the window
+	// holds the data back must not spend what the data is owed.
 	pacingNano := c.calcPacing(uint64(len(encData)))
 	burst := max(maxBurstLen*pacingNano, maxBurstNano)
 	owed := burst
@@ -822,7 +886,7 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint6
 		c.heldByWindow = false
 	}
 	floor := uint64(0)
-	if nowNano > owed {
+	if nowNano > owed && len(userData) > 0 {
 		floor = nowNano - owed
 	}
 	c.nextWriteTime = min(max(c.nextWriteTime, floor)+pacingNano, nowNano+burst)

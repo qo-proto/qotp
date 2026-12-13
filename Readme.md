@@ -63,7 +63,7 @@ func main() {
 - **Mutual authentication**: both peers prove the identity key they present; a peer's ID is a 32-byte hash over that key and its signing key
 - **Identity by hash**: the 1184-byte identity keys are exchanged in band; only the ID needs publishing, in DNS for instance
 - **Signatures anyone can check**: the ID also names an ML-DSA-65 signing key, so a protocol on top can sign what it sends and anyone can trace the signature to the ID, long after the connection
-- **One handshake**: three requests, three replies, and data flows one round trip after the dial. No 0-RTT, no packet that can be replayed
+- **One handshake**: three requests, three replies, and data flows two round trips after the dial, once the dialed peer has proven itself; one round trip when its identity is known from an earlier connection. No 0-RTT, no early data, no packet that can be replayed
 - **No reflection**: until an address is proven, a peer sends one reply, smaller than the request, for each request it receives
 - **BBR-style congestion control**: paces at the measured delivery rate, bounds the data in flight by congestion loss, and tells random loss from congestion, so it carries lossy paths and shares a bottleneck with TCP and QUIC
 - **Connection-level flow control**: Congestion control at connection level, not per-stream
@@ -94,7 +94,7 @@ only mentions 9 primary RFCs and 48 extensions and informational RFCs, totalling
 * Buffer capacity: 16MB send + 16MB receive (configurable constants)
 * Crypto sequence space: 48-bit sequence number per key
   * Separate from transport layer stream offsets
-  * At 2^47 packets a sender ratchets its key; the sequence number then resets under the new key
+  * At 2^47 packets a sender ratchets its key; the sequence number then restarts at 1 under the new key (0 is the dialed peer's confirmation, see Completion)
   * Connection lifetime is unbounded via the ratchet
 * Transport sequence space: 48-bit stream offsets per stream
   * Multiple independent streams per connection
@@ -131,16 +131,33 @@ Flight 2, Rcv → Snd (unencrypted, one reply per request)
 
 Flight 3, Snd → Rcv (sealed under the session key)
   InitCtIdRcv    ctIdRcv             1130 bytes, no stream data (with Snd's maxPayload)
-  Data           at most one packet
 
 Flight 4, Rcv → Snd (sealed under the session key)
-  Data           from here on both sides send normally
+  Data           Rcv's answer; from here on both sides send normally
+```
+
+When Snd knows Rcv's identity already (see Identity), its ciphertext goes
+with the first flight, and Rcv proves itself with the second:
+
+```
+Flight 1, Snd → Rcv
+  InitKeyEp, InitKeyIdSnd   as above
+  InitReqIdRcv   ctIdRcv, in place of the padding
+
+Flight 2, Rcv → Snd
+  InitCtEp, InitCtIdSnd     as above, no InitKeyIdRcv
+  Data           Rcv's confirmation: sealed, sequence number 0, 40 bytes
+
+Flight 3, Snd → Rcv
+  InitCtIdRcv    as above
+  Data           from here on Snd sends normally
 ```
 
 The requests are independent: they and their replies arrive in any order, and
-Snd re-sends the ones still unanswered. A repeated request draws a new
-ciphertext, and Snd goes on with the first reply of each kind. The first stream
-data leaves one round trip after the dial.
+Snd re-sends the ones still unanswered, with InitReqIdRcv each time. A
+repeated request draws a new ciphertext, and Snd goes on with the first reply
+of each kind. Snd's first stream data leaves two round trips after the dial,
+or one when it knew Rcv's identity; Rcv's leaves after one and a half.
 
 **Identity**
 
@@ -157,6 +174,13 @@ ID = H("qotp1 id" | H(pubKeyId) | hashSig)        Listener.PubKeyHash()
 answers. Either way `Conn.PeerPubKeyHash()` reports the peer's ID once the
 handshake has proven it, on both sides. A peer that wants to stay unknown uses
 new keys, which a `Listen` without a seed creates.
+
+A listener keeps the identity of each peer it dials, by ID, up to 1024, and
+`AddPeerIdentity` adds one from elsewhere: what the peer's `Identity()` returns
+(1216 bytes), from disk or from DNS. A `DialWithHash` to a known ID then sends
+data a round trip sooner. An identity is only ever used for the ID it hashes
+to, so a wrong one cannot be planted, and one does not go stale: a peer with a
+new key has a new ID.
 
 **Signing, in the protocol on top**
 
@@ -183,40 +207,63 @@ K    = H("qotp1 session" | partEp | partIdSnd | partIdRcv)
 
 A peer makes a part the moment it has the secret, and needs neither the key
 nor the ciphertext afterwards. So of a handshake that is not finished Rcv keeps
-no connection, only the parts it has made, one for each reply, about 300 bytes.
-When InitCtIdRcv arrives it tries them: normally there is one of each kind.
+no connection, only the parts it has made, one for each reply and one from
+InitReqIdRcv's ciphertext, about 300 bytes. When InitCtIdRcv arrives it tries
+them: normally there is one of each kind.
 
 The replies of flight 2 are not authenticated. A forged one leads to a key the
 peers do not share: the handshake fails, and the forger learns nothing.
 
 **Completion**
 
-- Rcv: when InitCtIdRcv opens. Only a peer that received both ciphertexts and
-  holds both private keys can seal it, so Snd's address and identity are real.
-  Rcv answers with a Data packet.
-- Snd: when that packet opens. Only the holder of Rcv's identity key can have
-  the session key.
+- Rcv: when InitCtIdRcv opens, 1.5 round trips after the dial. Only a peer
+  that received both ciphertexts and holds both private keys can seal it, so
+  Snd's address and identity are real. Rcv answers with a Data packet and
+  sends normally from here.
+- Snd: when that packet opens, 2 round trips after the dial. Only the holder
+  of Rcv's identity key can have the session key.
 
-Until Rcv answers, Snd sends one Data packet and no more, and on a timeout it
-re-sends InitCtIdRcv first: without it Rcv cannot open Data. (Rcv keeps one
-Data packet that arrives before its InitCtIdRcv, so mere reordering costs no
-retransmission.) What
-Snd sends before the answer has forward secrecy against a passive attacker
-only; an attacker who replaced `ctEp` and later steals Rcv's identity key can
-read it.
+Snd has the session key after one round trip, but not yet proof that Rcv
+shares it: the replies of flight 2 are unsealed, and an identity key cannot
+sign. Rcv proves itself only by opening `ctIdRcv`, which Snd can make once it
+has Rcv's key, from flight 2, and Rcv's answer is that proof.
+
+So until Rcv answers, Snd sends no data, only InitCtIdRcv again on a timeout.
+Data sealed before then would be safe today, as only Rcv opens `ctIdRcv`,
+but not for good: an attacker who replaced `ctEp` and `ctIdSnd` knows those
+two secrets, and would read it after stealing Rcv's identity key.
+
+When Snd knew Rcv's identity, Rcv makes the third part from InitReqIdRcv,
+and as soon as it has all three it seals a confirmation under the session
+key, from the newest reply of each kind, and sends it with its reply. It
+opens only under the key Snd derived, so it is the proof that otherwise comes
+with flight 4, and Snd sends data from one round trip after the dial. Snd
+still sends InitCtIdRcv, until Rcv answers it, as Rcv's proof of Snd; a Data
+packet that overtakes it, or follows a lost one, gives Rcv the connection as
+well, as it opens under the same parts. Without the confirmation (lost, or
+Snd took an older reply than Rcv's newest) the handshake goes on as above,
+and a Data packet for a handshake that is not finished is not Snd's: Rcv
+drops it.
+
+Sequence number 0 is the confirmation's alone: a connection starts at 1, also
+after a ratchet. So Snd tells the confirmation from Rcv's packets, and every
+confirmation under a key is the same packet, which repeats no nonce.
 
 **Reflection**
 
 A packet with a forged source address must not draw more traffic than it cost:
 
 - The three requests are padded to 1232 bytes; shorter ones are dropped
-- Each reply (1097 or 1225 bytes) is smaller than the request that draws it
+- Each reply (1097 or 1225 bytes), with a confirmation (40 bytes), is smaller
+  than the request that draws it
 - Until InitCtIdRcv opens, Rcv only answers requests, never on a timer. Snd's
   timers carry the handshake.
 - A connection belongs to the source address of the request that created it.
   InitKeyEp and InitKeyIdSnd for it from another address are ignored, so the
   ciphertexts only ever go to that address, and so does the connection's data.
-  InitReqIdRcv asks only for the public identity key and is answered to anyone.
+  InitReqIdRcv asks only for the public identity key and is answered to anyone;
+  one with a ciphertext is opened only for a handshake under way from its
+  address.
 
 ### Encryption Layer
 
@@ -230,7 +277,7 @@ Bits 5-7: Message Type (3 bits)
 **Message Types**:
 - `000` (0): InitKeyEp - Snd's ephemeral public key
 - `001` (1): InitKeyIdSnd - Snd's identity public key
-- `010` (2): InitReqIdRcv - Request for Rcv's identity public key
+- `010` (2): InitReqIdRcv - Request for Rcv's identity public key, or the ciphertext for it
 - `011` (3): InitCtEp - Ciphertext for Snd's ephemeral key
 - `100` (4): InitCtIdSnd - Ciphertext for Snd's identity key
 - `101` (5): InitKeyIdRcv - Rcv's identity public key
@@ -286,7 +333,9 @@ Bytes 1225+:     Padding
 InitReqIdRcv
 Byte 0:          Header (version=1, type=010)
 Bytes 1-8:       Connection ID
-Bytes 9+:        Padding
+Bytes 9-1096:    zeros: a request for Rcv's identity key; or ctIdRcv
+                 (ML-KEM-768), when Snd has the key already
+Bytes 1097+:     Padding
 ```
 
 **Connection ID**: First 64 bits of pubKeyEp, used for the lifetime of the connection.
@@ -482,10 +531,12 @@ That update may be lost, so it does not replace the probe.
 A packet is out of attempts after `maxRetry` retransmits spaced by doubling
 backoff, and a last wait as long as the one before it — about 4.6s at a 200ms
 RTO, and never more than 10s. That ends the connection only if the peer has
-acknowledged nothing during that last wait. If it has, the path works and the
-packet was unlucky, which under heavy loss happens to some packet sooner or
-later: the packet goes out again, and the connection lives. Silence is what
-ends a connection, not loss.
+never acknowledged anything: it is not there. Once it has, the path worked,
+and the packet was unlucky, which under heavy loss happens to some packet
+sooner or later, or the path is out for a while: the packet keeps going out,
+spaced like its last wait, and a peer that stays silent is ended by the 30s
+read deadline, as QUIC's idle timeout does. Silence is what ends a connection,
+not loss.
 
 The probe repeats once per RTO and never gives up: a peer refusing data is
 behaving correctly, so there is no failure to count. The receiver also
@@ -553,7 +604,10 @@ inflight_hi = max(min(inflight_hi, in_flight) × 0.85, inflight_hi / 2)
 - **Regardless**: loss above 5% of the last 256 to 512 packets (10% from a
   window of 30 packets) is congestion; without a queue, at least what the loss
   test tolerates.
-- A retransmission timeout is a loss like any other.
+- A retransmission timeout is a loss like any other. A retransmit that times
+  out again is the loss already answered, not a new one (TCP holds ssthresh
+  on repeated timeouts, RFC 5681): after an outage the flow is back at its
+  rate within 0.2s, not 2 to 3s.
 
 **Pacing**:
 
@@ -604,14 +658,18 @@ Backoff: wait before retransmit n (n = 0..3) = min(RTO × 2^n, 2000ms)
 Each timeout (at most one per RTO) adds a doubling that every packet waits at
 least, up to 4, until an ACK for a packet sent only once gives a fresh RTT sample
 Max retransmit attempts: 4 (maxRetry), five sends in all, then the connection
-errors if the peer has been silent since the last send
+errors if the peer has never acknowledged anything; otherwise the packet keeps
+going out, spaced like its last wait, and the read deadline (30s without a
+packet from the peer) ends the connection
 ```
 
 A packet's timer runs from its send, or from the latest ACK while no packet
 sent after it has been acknowledged (TCP restarts its timer with every ACK).
 Fast retransmit: a packet is lost once 3 later-sent packets are acknowledged,
 the last of them sent at least `RTT_min / 4` after it, so that reordering is
-not loss (RACK).
+not loss (RACK). The window doubles, up to `RTT_min`, whenever an ACK comes
+sooner after a retransmission than `RTT_min / 2`: that ACK is for the
+original, which had been overtaken, not lost (RFC 8985).
 
 **Example timing** (default RTO = 200ms):
 - Original send: t=0 (wait 200ms)
@@ -619,11 +677,13 @@ not loss (RACK).
 - Retransmit 2: t=600ms (wait 800ms)
 - Retransmit 3: t=1400ms (wait 1600ms)
 - Retransmit 4: t=3000ms (wait 1600ms, as before it)
-- t=4600ms: out of attempts. If the peer has acknowledged nothing since
-  t=3000ms the connection errors; otherwise the packet goes out again
+- t=4600ms: out of attempts. If the peer has never acknowledged anything the
+  connection errors; otherwise the packet goes out again, and again every
+  1600ms
 
-At the RTO ceiling of 2000ms every wait is 2000ms, and a silent peer is given
-up after 10 seconds.
+At the RTO ceiling of 2000ms every wait is 2000ms, and a peer that never
+answered is given up after 10 seconds. One that went silent is ended by the
+read deadline, 30 seconds after its last packet.
 
 Best-effort packets (unreliable data, pings) are never retransmitted: they
 are dropped from in-flight tracking one plain RTO after sending (no backoff).
@@ -641,7 +701,8 @@ Congestion control does not count them as lost.
 - Sender tracks `next_write_time`
 - Waits until `now ≥ next_write_time` before sending
 - ACKs are not held by pacing: they go out at once but advance
-  `next_write_time` like any packet
+  `next_write_time` like any packet, without taking the credit a late
+  wakeup gives the data
 
 ### Stream Management
 
@@ -801,6 +862,7 @@ Enables O(1) in-flight packet tracking and ACK processing.
 - Handshake requests: 3 × 1232 bytes (no data, padding)
 - Handshake replies: 1097 + 1097 + 1225 bytes (no data)
 - InitCtIdRcv: 1130 bytes (1097 header + 6 SN + 16 MAC + 11 payload, no data)
+- Confirmation, with a known identity: 40 bytes, in place of InitKeyIdRcv
 - Data: 40+ bytes (9 header + 6 SN + 16 MAC + ≥9 payload)
 
 **Transport Layer Overhead** (variable; every packet includes the 1-byte
@@ -861,7 +923,7 @@ copies and the `LatePackets`/`LateBytes` counters are guarded by
 - Receive: packet dropped and counted (`DroppedPackets`/`DroppedBytes`)
 
 **Connection Errors**:
-- RTO exhausted (4 retransmit attempts) and the peer silent since the last one: Connection closed with error
+- RTO exhausted (4 retransmit attempts) and nothing ever acknowledged by the peer: Connection closed with error
 - Handshake unanswered after 4 init re-sends (9s): Connection closed with error
 - Identity key without the expected hash: ignored, the handshake does not proceed
 - 30-second inactivity: Connection closed
@@ -906,6 +968,12 @@ stream.Write([]byte("hello"))
 // key and its signing key. It is what the server publishes, in DNS for instance:
 //   id := serverListener.PubKeyHash()
 conn, _ := listener.DialWithHash("127.0.0.1:8888", id)
+
+// Client: knows the server's identity (serverListener.Identity(), 1216 bytes)
+// and sends data a round trip sooner. After one connection the listener
+// knows it anyway.
+id, _ = listener.AddPeerIdentity(identity)
+conn, _ = listener.DialWithHash("127.0.0.1:8888", id)
 
 // Either side: who is the peer? Known once the handshake has proven it.
 // A Conn and a Stream both answer.

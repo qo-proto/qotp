@@ -82,7 +82,8 @@ still lacks the secret of Rcv's identity key.
 A 1184-byte key does not belong in a DNS record; a
 32-byte hash fits anywhere. That is why the key is
 fetched in band and checked against the hash, and why
-a peer is named by the hash.
+a peer is named by the hash. Once fetched, it is kept
+(below).
 
 *A signing key in the ID.* A KEM key proves its holder
 to the peer it talks to, and to nobody else: there is
@@ -101,8 +102,9 @@ every public value of the handshake. Leave out a
 secret and its property is gone; hash the public
 values in and two sides that saw different handshakes
 cannot end up with the same key. Snd knows the key one
-round trip after it dialed, and its first Data packet
-leaves then, behind InitCtIdRcv.
+round trip after it dialed, and sends data under it a
+round trip later, or at once if it knew Rcv's key
+(below).
 
 *In parts.* The hash is taken in two steps: each pair
 first gives a 32-byte part, over its secret, key and
@@ -116,17 +118,63 @@ unfinished handshakes the oldest goes: nobody is
 refused, and a handshake only has to outlast its own
 round trip.
 
-*What the first flight of data gives up.* Snd seals
-that packet before Rcv has shown that it holds the
-key. An attacker who replaced `ctEp` knows that
-secret, though not the others; if it later steals
-Rcv's identity key it can open what Snd sent before
-Rcv answered. That is why Snd sends one Data packet
-and then waits: the answer proves that Rcv saw the
-same handshake, and from there forward secrecy holds
-against an active attacker too. The limit also bounds
-the waste when InitCtIdRcv is lost, since Rcv can open
-nothing that came with it.
+*No data before the answer.* Snd has the session key
+one round trip after it dialed, but not yet proof that
+Rcv has it too. The replies came unsealed: an attacker
+who replaced `ctEp` and `ctIdSnd` knows those two
+secrets, though not the third, as only Rcv opens
+`ctIdRcv`. Data sealed now would be safe today, but
+whoever later steals Rcv's identity key could open it,
+and Snd cannot tell whether that is the case. Rcv
+cannot prove itself sooner: a KEM key does not sign, so
+the proof is that Rcv opens a ciphertext made for its
+key, and Snd has the key only from flight 2. So Snd
+sends no data until Rcv's answer, two round trips
+after the dial, proves that Rcv saw the same
+handshake; from there forward secrecy holds against an
+active attacker too. Rcv needs no such wait: when
+InitCtIdRcv opens, one and a half round trips after
+the dial, Snd has proven all of it.
+
+A Data packet sent along with InitCtIdRcv would have a
+request that fits it answered after two round trips
+instead of three. But forward secrecy that holds only
+if nobody interfered is not a property a sender can
+count on, and a round trip is all it would save: for
+bulk data, one packet's head start.
+
+*A known key saves the round trip.* The wait comes
+from Snd making `ctIdRcv` only once flight 2 has
+brought Rcv's key. A Snd that has the key already puts
+`ctIdRcv` into InitReqIdRcv, and Rcv, holding all three
+secrets after flight 1, proves itself at once: a Data
+packet sealed under the session key, sent with its
+reply. It opens only under the key Snd derived, so it
+proves what Rcv's answer to InitCtIdRcv otherwise
+proves, a round trip sooner, and Snd's data has the
+full forward secrecy from the first packet. The
+listener keeps the identity of every peer it dials, by
+ID: the ID pins the key, so a kept key never goes
+stale, as a peer with a new key has a new ID, and no
+one can plant a wrong one. One from out of band, DNS
+included, is checked the same way.
+
+The rest stays as it was, so nothing depends on the
+shortcut. Rcv opens a ciphertext only for a handshake
+under way from that address, and sends the
+confirmation only with a reply: 40 bytes, while the
+key it replaces would have been 1225. Snd still sends
+InitCtIdRcv until Rcv answers, as the proof of Snd; a
+Data packet behind it opens under the same parts and
+does as well, so a lost InitCtIdRcv costs no data.
+When the confirmation is lost, or Rcv sealed it with a
+newer reply than the one Snd took, the handshake takes
+two round trips as without the key. The confirmation
+takes sequence number 0, which no connection uses:
+that tells it from Rcv's packets without a message
+type of its own, and makes every confirmation under a
+key the same packet, so a repeat reuses no nonce for
+anything else.
 
 *Handshake packets carry no stream data.* InitCtIdRcv
 has room for 100 bytes of it. Using that room would
@@ -338,7 +386,13 @@ TCP's RACK (RFC 8985). By count alone, a packet held
 back by a millisecond is lost at 100 Mbit/s, and every
 such loss slows the sender: with 2 ms of jitter the
 count gave 20 of 100 Mbit/s, the window 94. A loss is
-found a quarter RTT later. Acknowledgements of
+found a quarter RTT later. Where packets are held back
+longer, an acknowledgement comes sooner after the
+retransmission than half the minimum RTT, so it is for
+the original, and the window doubles, up to the
+minimum RTT (RFC 8985): with a tenth of the packets
+10 ms late on a 20 ms path, the quarter gave 11 of 100
+Mbit/s, the doubling 94. Acknowledgements of
 retransmitted packets give no such evidence and no RTT
 sample: they could answer any of the sends (Karn).
 
@@ -359,12 +413,17 @@ that has become slower than the RTO never yields one
 Five sends, the wait doubling from the RTO and capped
 at two seconds, and a last wait as long as the one
 before it. A packet that is then still unacknowledged
-ends the connection only if the peer has acknowledged
-nothing during that wait. If it has, the path works
-and this packet was unlucky: at 20% loss each way one
-packet in 165 loses all five sends, so a
-megabyte rarely arrives without one. It goes out
-again. Silence ends a connection, not loss.
+ends the connection only if the peer has never
+acknowledged anything: it is not there. Once it has,
+the path worked, and this packet was unlucky: at 20%
+loss each way one packet in 165 loses all five sends,
+so a megabyte rarely arrives without one. Or the path
+is out for a while: ending the connection after the
+last wait lost it in outages of 6 and 12 s that TCP and
+QUIC carried through. It goes out again, and a peer
+that stays silent for 30 s is ended by the read
+deadline, as QUIC's idle timeout does. Silence ends a
+connection, not loss.
 
 Each peer takes its first RTT sample from the
 handshake: Snd from its requests to the first reply,
@@ -530,7 +589,11 @@ A window less than
 half in use does not grow: it was never tested
 (RFC 7661). A retransmission timeout is a loss like any
 other, and the only kind there is when nothing later
-gets through.
+gets through. A retransmit that times out again is the
+loss already answered, as TCP holds its threshold on
+repeated timeouts (RFC 5681): reducing again for every
+attempt took 1.7 and 2.8 s to recover after outages of
+6 and 12 s, against 0.2 s.
 
 Pacing is a token bucket: the next send is scheduled
 from the previous one, not from now. The loop sends on
@@ -541,7 +604,9 @@ two milliseconds of sending where that is more. A
 sender that was held by its window was not late, and
 catches up only the five: the window opening would
 otherwise send a burst that a small shared buffer
-drops. Before the first RTT sample the sender paces ten
+drops. An ACK takes its own slot but never the
+credit: one sent while the window holds the data back
+would otherwise spend what the data is owed. Before the first RTT sample the sender paces ten
 packets, TCP's initial window, over the default RTO.
 On Linux the runtime rounds a wait of less than a
 millisecond up to one, because epoll takes
@@ -708,9 +773,9 @@ reference implementation's, with their provenance.
   [RTO margin floor, 100 ms (RTO ≥ SRTT + 100 ms)],
   [below it, timers fire on jitter rather than loss],
   [RTO ceiling, 2 s],
-  [bounds the backoff so a dead path is declared in seconds; unbounded doubling would reach a minute],
+  [bounds the backoff, so that a peer that never answered is given up in seconds, and a path back from an outage is found within 2 s; unbounded doubling would reach a minute],
   [retransmits, 4],
-  [five sends in all; with doubling and the ceiling, a silent peer is given up in 2.3 to 10 s by RTT],
+  [five sends in all; with doubling and the ceiling, a peer that never answered is given up in 2.3 to 10 s by RTT, one that went silent by the 30 s read deadline],
   [unfinished handshake, 10 s],
   [kept as long as the dialing peer may still finish it: five sends at the RTO ceiling],
   [unfinished handshakes, 4096],

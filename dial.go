@@ -54,5 +54,12 @@ func (l *Listener) dial(remoteAddr netip.AddrPort, wantIdRcv []byte) (*Conn, err
 		pubKeyEp:  prvKeyEp.EncapsulationKey().Bytes(),
 		wantIdRcv: wantIdRcv,
 	}
+	// A peer whose identity is known gets the ciphertext for its key with
+	// the first flight, and can prove itself a round trip sooner
+	if identity := l.peer(wantIdRcv); identity != nil {
+		if err := hs.takeIdRcv(identity); err != nil {
+			return nil, err
+		}
+	}
 	return l.newConn(binary.LittleEndian.Uint64(hs.pubKeyEp), remoteAddr, true, hs)
 }

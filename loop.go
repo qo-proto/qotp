@@ -53,9 +53,11 @@ func (l *Listener) receive(encData []byte, rAddr netip.AddrPort, lAddr netip.Add
 	}
 
 	if isRequest(msgType) {
-		reply, err := l.answerRequest(encData, rAddr, msgType, nowNano)
-		if reply != nil {
-			err = l.localConn.WriteToUDPAddrPort(reply, rAddr, lAddr, nowNano)
+		replies, err := l.answerRequest(encData, rAddr, msgType, nowNano)
+		for _, reply := range replies {
+			if err := l.localConn.WriteToUDPAddrPort(reply, rAddr, lAddr, nowNano); err != nil {
+				return nil, err
+			}
 		}
 		return nil, err
 	}
@@ -85,14 +87,7 @@ func (l *Listener) receive(encData []byte, rAddr netip.AddrPort, lAddr netip.Add
 		// same offset. The answer is our window, which any packet carries.
 		c.processIncomingPayload(p, nil, sn, nowNano)
 		c.rwndAnnounceDue = true
-		s := c.getOrCreateStream(p.streamId)
-		// A Data packet that arrived first can be opened now
-		if early, kept := l.early.remove(c.connId); kept {
-			if sEarly, _ := l.receive(early, rAddr, lAddr, nowNano); sEarly != nil {
-				return sEarly, nil
-			}
-		}
-		return s, nil
+		return c.getOrCreateStream(p.streamId), nil
 	}
 	return c.processIncomingPayload(p, payload, sn, nowNano), nil
 }

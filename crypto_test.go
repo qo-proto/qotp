@@ -242,7 +242,7 @@ func TestCryptoInit_Layout(t *testing.T) {
 		size    int
 	}{
 		{initKeyIdSnd, identitySize, conservativeMTU},
-		{initReqIdRcv, 0, conservativeMTU},
+		{initReqIdRcv, ctSize, conservativeMTU}, // the ciphertext, once Snd has Rcv's key; zeros otherwise
 		{initCtEp, ctSize, 1097},
 		{initCtIdSnd, ctSize, 1097},
 		{initKeyIdRcv, identitySize, 1225},

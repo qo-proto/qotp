@@ -56,7 +56,7 @@ bit  7 6 5 | 4 3 2 1 0
   [*t*], [*name*], [*carries*],
   [0], [InitKeyEp], [`pubKeyEp`],
   [1], [InitKeyIdSnd], [`identitySnd`],
-  [2], [InitReqIdRcv], [nothing: asks for `identityRcv`],
+  [2], [InitReqIdRcv], [nothing: asks for `identityRcv`; or `ctIdRcv`],
   [3], [InitCtEp], [`ctEp`],
   [4], [InitCtIdSnd], [`ctIdSnd`],
   [5], [InitKeyIdRcv], [`identityRcv`],
@@ -86,13 +86,26 @@ Snd -> Rcv  InitReqIdRcv  []             pad to 1232
 Rcv -> Snd  InitCtEp      [ctEp]
 Rcv -> Snd  InitCtIdSnd   [ctIdSnd]
 Rcv -> Snd  InitKeyIdRcv  [identityRcv]
-Snd -> Rcv  InitCtIdRcv   [ctIdRcv], sealed; one Data
+Snd -> Rcv  InitCtIdRcv   [ctIdRcv], sealed
 Rcv -> Snd  Data          ...
 ```
 
 Each request draws one reply, in any order; a repeat
 draws a new ciphertext. Snd re-sends the requests still
-unanswered. InitReqIdRcv is answered without state.
+unanswered, with InitReqIdRcv each time. InitReqIdRcv is
+answered without state.
+
+*A known identity.* A Snd that has `identityRcv`
+already, from an earlier handshake or out of band, puts
+`ctIdRcv` into InitReqIdRcv, where the request has zeros.
+Rcv then sends no InitKeyIdRcv; with all three parts it
+sends a confirmation (§2, Completion):
+
+```
+Snd -> Rcv  InitReqIdRcv  [ctIdRcv]      pad to 1232
+Rcv -> Snd  Data          sn 0, sealed
+Snd -> Rcv  InitCtIdRcv, then Data
+```
 
 *Identity.* A peer shows `identity = pubKeyId |
 hashSig`: its identity key and the hash of its ML-DSA-65
@@ -110,28 +123,45 @@ K = H("qotp1 session" |
       partEp | partIdSnd | partIdRcv)
 ```
 
-Rcv keeps only its parts, one per reply, and tries them
-on InitCtIdRcv. A forged reply makes the handshake fail.
+Rcv keeps only its parts, one per reply and one from a
+`ctIdRcv` in InitReqIdRcv, and tries them on
+InitCtIdRcv. A forged reply makes the handshake fail.
 
 *Completion.* InitCtIdRcv carries a stream header and
 no data. When it opens, Rcv knows Snd's address and
 identity and answers on that stream with a Data packet,
 without acknowledging the header. When that opens, Snd
-knows Rcv's identity. Until then Snd sends at most one
-Data packet, behind InitCtIdRcv, and on a timeout
-InitCtIdRcv first: Rcv keeps one Data packet without key.
-What Snd sends before the answer has forward secrecy
+knows Rcv's identity. Until then Snd MUST NOT send
+Data, and re-sends InitCtIdRcv on a timeout: data under
+a key Rcv has not confirmed would have forward secrecy
 against a passive attacker only (Why, A.2).
+
+With a known identity, Rcv makes `partIdRcv` from
+InitReqIdRcv and, once it has a part of each kind,
+sends with its reply a confirmation: a Data packet
+sealed under `K` from the newest part of each kind,
+with sequence number 0 and 9 bytes of payload that mean
+nothing. A connection MUST NOT use sequence number 0,
+not even after a ratchet (§4), so every confirmation
+under a key is the same packet. When it opens, Snd
+knows Rcv's identity and MAY send Data; it still
+re-sends InitCtIdRcv until Rcv answers. A Data packet
+for a handshake whose InitReqIdRcv brought `ctIdRcv`
+that opens under Rcv's parts finishes the handshake as
+InitCtIdRcv does. Rcv drops any other Data packet for
+which it has no connection.
 
 *Reflection.* A forged source address must not draw
 more than was sent to Rcv. Requests are exactly 1232
 bytes; Rcv MUST ignore a shorter one. Until InitCtIdRcv
-opens, Rcv sends only replies, each smaller than its
-request, and none on a timer. A connection belongs to
-the source address of the request that created it: Rcv
-MUST ignore InitKeyEp and InitKeyIdSnd for it from any
-other, and sends to no other. InitReqIdRcv asks only for
-the public identity key.
+opens, Rcv sends only replies and confirmations, which
+together are smaller than the request that draws them,
+and none on a timer. A connection belongs to the source
+address of the request that created it: Rcv MUST ignore
+InitKeyEp, InitKeyIdSnd and a `ctIdRcv` for it from any
+other, and sends to no other. Rcv opens a `ctIdRcv` in
+InitReqIdRcv only for a handshake under way. An empty
+InitReqIdRcv asks only for the public identity key.
 
 The *connection ID* is the first 8 bytes of
 `pubKeyEp`, in the clear on every packet, so a receiver
@@ -148,7 +178,7 @@ padded.
 ```
 InitKeyEp     0 type  1..1184 pubKeyEp
 InitKeyIdSnd  0 type  1..8 ID  9..1224 identitySnd
-InitReqIdRcv  0 type  1..8 ID
+InitReqIdRcv  0 type  1..8 ID  9..1096 zeros or ctIdRcv
 InitCtEp      0 type  1..8 ID  9..1096 ctEp
 InitCtIdSnd   0 type  1..8 ID  9..1096 ctIdSnd
 InitKeyIdRcv  0 type  1..8 ID  9..1224 identityRcv
@@ -195,7 +225,8 @@ To decrypt: recover `sn` (XChaCha20 keystream, counter
 
 *Key ratchet.* At sequence number `2^47` a sender
 replaces its key with `H("qotp1 ratchet" | key)` and
-restarts at 0, unannounced. A receiver that cannot
+restarts at 1, unannounced (0 is for the confirmation,
+§2). A receiver that cannot
 open a Data packet under the peer's current or
 previous key tries the next; if that opens it, it is
 the current key from then on. Each direction ratchets
@@ -291,8 +322,12 @@ have closed and no acknowledgements are outstanding.
 `(stream, offset, length)`. A packet is retransmitted
 when its timeout expires, or when three later packets
 have been acknowledged, the last sent at least
-`rttMin/4` after it. A sender gives up after a
-bounded number of attempts, the peer silent (Why, A.6).
+`rttMin/4` after it; that window doubles, up to
+`rttMin`, when an acknowledgement shows a
+retransmission was not needed. A sender gives up after
+a bounded number of attempts if the peer has never
+acknowledged anything, and otherwise after 30 s of
+silence (Why, A.6).
 
 *Receive window.* Free space in the receiver's buffer,
 connection-wide, on every packet (§5). An 8-bit

@@ -21,7 +21,7 @@ type cryptoMsgType int8
 const (
 	initKeyEp    cryptoMsgType = iota // Snd -> Rcv, [pubKeyEp], padded
 	initKeyIdSnd                      // Snd -> Rcv, [connId, pubKeyIdSnd, hashSigSnd], padded
-	initReqIdRcv                      // Snd -> Rcv, [connId], padded
+	initReqIdRcv                      // Snd -> Rcv, [connId], padded; or [connId, ctIdRcv] once Snd has Rcv's key
 	initCtEp                          // Rcv -> Snd, [connId, ctEp]
 	initCtIdSnd                       // Rcv -> Snd, [connId, ctIdSnd]
 	initKeyIdRcv                      // Rcv -> Snd, [connId, pubKeyIdRcv, hashSigRcv]
@@ -136,7 +136,7 @@ func valueSize(msgType cryptoMsgType) int {
 		return pubKeySize
 	case initKeyIdSnd, initKeyIdRcv:
 		return identitySize
-	case initCtEp, initCtIdSnd, initCtIdRcv:
+	case initCtEp, initCtIdSnd, initCtIdRcv, initReqIdRcv:
 		return ctSize
 	}
 	return 0

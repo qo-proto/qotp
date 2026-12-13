@@ -924,6 +924,19 @@ func TestProbe_StepsWhileTheBoundHolds(t *testing.T) {
 	assert.Equal(t, ccDrain, m.probePhase, "no bound and no estimate: one round")
 }
 
+// An ACK sooner after a retransmission than half the minimum round trip is
+// for the original: the reorder window doubles, up to a whole rttMin
+func TestReorderWindow_WidensOnSpuriousRetransmit(t *testing.T) {
+	m := newMeasurements()
+	m.rttMinNano = 100 * msNano
+	assert.Equal(t, uint64(25*msNano), m.reorderWindowNano())
+	m.onSpuriousRetransmit()
+	assert.Equal(t, uint64(50*msNano), m.reorderWindowNano())
+	m.onSpuriousRetransmit()
+	m.onSpuriousRetransmit()
+	assert.Equal(t, uint64(100*msNano), m.reorderWindowNano())
+}
+
 // On a long path the next probe is due when CUBIC would be back, whatever
 // the round trip
 func TestProbe_TimeLimit(t *testing.T) {

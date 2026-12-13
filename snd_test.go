@@ -679,10 +679,10 @@ func TestSendBuffer_ReadyToRetransmit_FinalRetryGetsWindow(t *testing.T) {
 }
 
 // A packet that is out of attempts ends the connection only if the peer has
-// been silent since it last went out. While the peer acknowledges other
-// packets the path works and this one was unlucky, which under heavy loss
-// happens to some packet sooner or later: it goes out again.
-func TestSendBuffer_ReadyToRetransmit_OutOfAttempts_OnlyOnSilence(t *testing.T) {
+// never acknowledged anything. Once it has, the path worked: under heavy loss
+// some packet is unlucky sooner or later, and an outage can outlast the
+// attempts. The packet goes out again; silence is the read deadline's.
+func TestSendBuffer_ReadyToRetransmit_OutOfAttempts_OnlyIfNeverAcked(t *testing.T) {
 	const rto = uint64(100 * msNano)
 	const mtu = 1200
 	sb := newSendBuffer(1 << 20)
@@ -717,15 +717,15 @@ func TestSendBuffer_ReadyToRetransmit_OutOfAttempts_OnlyOnSilence(t *testing.T) 
 	for range maxRetry {
 		assert.NoError(t, resendUnlucky())
 	}
-
-	// Out of attempts, but the peer is there: twice more than maxRetry allows
-	for range 2 {
-		otherPacketAcked()
-		assert.NoError(t, resendUnlucky(), "the peer acknowledged another packet since")
-	}
-
-	// Now the peer is silent: nothing acknowledged since the last send
+	// Out of attempts, and the peer has acknowledged nothing: it is not there
 	assert.ErrorContains(t, resendUnlucky(), "max retry attempts exceeded")
+
+	// Once it has acknowledged a packet, the unlucky one goes out again,
+	// however long the peer is silent after
+	otherPacketAcked()
+	for range 2 * maxRetry {
+		assert.NoError(t, resendUnlucky(), "the peer acknowledged another packet")
+	}
 }
 
 func TestSendBuffer_ReadyToSend_PingSkippedWhenClosePending(t *testing.T) {
@@ -1275,6 +1275,12 @@ func TestSendBuffer_ReadyToRetransmit_ReportsTimeouts(t *testing.T) {
 	assert.NotNil(t, d)
 	assert.Equal(t, uint64(1), sb.timeouts)
 	assert.Equal(t, uint64(secondNano), sb.timeoutSentNano, "when it had gone out, not when it went out again")
+
+	// The retransmit times out too: counted, but the loss was answered
+	d, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 0, secondNano+400*msNano, false)
+	assert.NotNil(t, d)
+	assert.Equal(t, uint64(2), sb.timeouts)
+	assert.Equal(t, uint64(0), sb.timeoutSentNano, "no new evidence of congestion")
 }
 
 // A packet that has not timed out itself still waits out the connection's

@@ -323,10 +323,12 @@ the start, three and two times.
   67 and 49 Mbit/s with 20, 100 and 300 ms.
 - **`maxRTO`** = 2 s. The ceiling of the RTO and of every backed-off wait.
   Example: on a 600 ms path (RTO about 700 ms) a lost packet goes out again
-  at 0.7, 2.1, 4.1 and 6.1 s, and a silent peer is given up at 8.1 s. At 1 s:
-  0.7, 1.7, 2.7 and 3.7 s, given up at 4.7 s.
-- **`maxRetry`** = 4. Retransmissions of a packet before a silent peer ends
-  the connection. It also sets the handshake's sends (`maxRetry + 1`), the
+  at 0.7, 2.1, 4.1 and 6.1 s, and a peer that never answered is given up at
+  8.1 s. At 1 s: 0.7, 1.7, 2.7 and 3.7 s, given up at 4.7 s.
+- **`maxRetry`** = 4. Retransmissions of a packet before the connection ends,
+  if the peer has never acknowledged anything. Once it has, the packet keeps
+  going out, spaced like its last wait, and only `readDeadline` ends a
+  silent connection. It also sets the handshake's sends (`maxRetry + 1`), the
   backoff's cap (`maxRetry − 1` doublings), and which attempts go out at
   1232 bytes if the packet is larger: the last 2 (`mtuProbeLastAttempts`).
   Example at a 200 ms RTO:
@@ -338,7 +340,10 @@ the start, three and two times.
   ```
 
   The last two retransmissions go out at 1232 bytes, so with 2 every one
-  does.
+  does. Ending a connection that had answered after the last wait cost
+  outages: at 50 Mbit/s on a 20 ms path a 6 s outage ended it at 2.8 s, while
+  TCP and QUIC carried on. Going on, it recovers 0.3 s after the outage and
+  gives 37 Mbit/s over the run (TCP 37, QUIC 35); with 12 s, 31 (28, 25).
 - **`fastRetxThreshold`** = 3, **`reorderWindowDiv`** = 4. A packet is lost
   once 3 packets sent after it are acknowledged, the last of them sent at
   least `RTT_min / 4` after it (RACK). A wider window keeps reordering from
@@ -355,6 +360,12 @@ the start, three and two times.
 
   On e, wa and xw the window made a difference of under 1% in bytes and none
   in rate. `fastRetxThreshold` 2 and 6 changed neither on any of the four.
+
+  The window doubles, up to `RTT_min`, whenever an ACK comes sooner after a
+  retransmission than `RTT_min / 2`, since it is for the original. On v it
+  then gives 94 Mbit/s, as `reorderWindowDiv` 1 did. With 10% of the packets
+  overtaken by 10 ms (100 Mbit/s, 20 ms path), alone: 94 Mbit/s instead of
+  11 (TCP 71, QUIC 3).
 - **`rttMinTTLNano`** = 10 s. How long an RTT sample counts towards
   `RTT_min`. Example: after a route change from 20 ms to 60 ms the BDP is
   taken from 20 ms for up to 10 s, so the window cap is `4 × BW × 20 ms`, 1.3
@@ -372,7 +383,9 @@ the start, three and two times.
   for 30 s is closed, and an RTT sample above 30 s is discarded. Example: a
   sender blocked by the receive window probes for ever, since a peer
   refusing data is behaving correctly; if the peer is gone, this closes the
-  connection after 30 s.
+  connection after 30 s. The same holds for a peer that went silent with data
+  unacknowledged: `maxRetry` ends only a connection whose peer never
+  answered.
 - **`halfOpenDeadline`** = 10 s. The dialed peer forgets an unfinished
   handshake when no request has come for 10 s. Set shorter than the dialing
   peer's retries, a handshake fails although it is still being retried.
@@ -391,6 +404,10 @@ These are constants, not variables, but they shape the same mechanisms:
   the rate halves, the estimate holds the old rate for 10 rounds (and, after
   slow start, for this probe cycle and the one before, until a congestion
   loss).
+- **`maxPeers`** = 1024. The identities a listener keeps (about 1.2 KB
+  each), learned from a handshake or given with `AddPeerIdentity`; a dial to
+  a kept identity takes one round trip instead of two. Beyond 1024 an
+  arbitrary one is dropped.
 - **`mtuProbeLastAttempts`** = 2: see `maxRetry`.
 - **`conservativeMTU`** = 1232 bytes, the IPv6 minimum of 1280 less 48 bytes
   of headers: the floor of the packet size and the unit of the windows above.

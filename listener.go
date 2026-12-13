@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"sync"
 )
 
 // =============================================================================
@@ -29,9 +30,9 @@ const maxUDPPayload = 65535
 // to how many are held (see keepHalfOpen).
 const defaultMaxHalfOpen = 4096
 
-// maxEarly is how many Data packets that overtook their InitCtIdRcv are
-// kept, over all unfinished handshakes
-const maxEarly = 256
+// maxPeers is how many peers' identities a listener keeps (see
+// AddPeerIdentity), about 1.2KB each
+const maxPeers = 1024
 
 type Listener struct {
 	localConn    NetworkConn
@@ -43,11 +44,14 @@ type Listener struct {
 	maxPayload   int
 
 	// The unfinished handshakes of peers that dialed us, by connId, the one
-	// whose last request is the oldest first; and the Data packets that
-	// arrived before their InitCtIdRcv. Owned by the event loop.
+	// whose last request is the oldest first. Owned by the event loop.
 	halfOpen    *linkedMap[uint64, *halfOpen]
-	early       *linkedMap[uint64, []byte]
 	maxHalfOpen int
+
+	// Identities of peers, by ID: a dial to a known ID brings the
+	// ciphertext for its key in the first flight (see AddPeerIdentity)
+	peersMu sync.Mutex
+	peers   map[[hashSize]byte][]byte
 
 	// Round-robin cursors for Flush
 	currentConnID   *uint64
@@ -211,8 +215,8 @@ func Listen(options ...ListenFunc) (*Listener, error) {
 		readBuf:      make([]byte, maxUDPPayload),
 
 		halfOpen:    newLinkedMap[uint64, *halfOpen](),
-		early:       newLinkedMap[uint64, []byte](),
 		maxHalfOpen: o.maxHalfOpen,
+		peers:       make(map[[hashSize]byte][]byte),
 	}
 	slog.Info("Listen", slog.String("listenAddr", o.localConn.LocalAddrString()))
 	return l, nil
@@ -244,6 +248,54 @@ func (l *Listener) PubKeyHash() [hashSize]byte {
 // (see PubKeyHash), so a protocol on top hands it out with what it signs.
 func (l *Listener) PubKeyIdHash() [hashSize]byte {
 	return sha3.Sum256(l.identity[:pubKeySize])
+}
+
+// Identity is what the listener shows of itself in a handshake: its identity
+// key followed by the hash of its signing key, 1216 bytes. Given to
+// AddPeerIdentity on another listener, it saves a round trip when that one
+// dials this one.
+func (l *Listener) Identity() []byte {
+	return bytes.Clone(l.identity)
+}
+
+// AddPeerIdentity makes a peer's identity known (see Identity), as a
+// handshake with it does, and returns the peer's ID. A DialWithHash to that
+// ID then sends data after one round trip instead of two. The identity may
+// come from anywhere, DNS included: it is only used for the ID it hashes to.
+// The listener keeps up to 1024; above that an arbitrary one goes.
+func (l *Listener) AddPeerIdentity(identity []byte) ([hashSize]byte, error) {
+	if len(identity) != identitySize {
+		return [hashSize]byte{}, fmt.Errorf("an identity is %d bytes, not %d", identitySize, len(identity))
+	}
+	if _, err := mlkem.NewEncapsulationKey768(identity[:pubKeySize]); err != nil {
+		return [hashSize]byte{}, err
+	}
+	return l.addPeer(identity), nil
+}
+
+func (l *Listener) addPeer(identity []byte) [hashSize]byte {
+	id := idOf(identity)
+	l.peersMu.Lock()
+	defer l.peersMu.Unlock()
+	if _, known := l.peers[id]; !known && len(l.peers) >= maxPeers {
+		for old := range l.peers {
+			delete(l.peers, old)
+			break
+		}
+	}
+	l.peers[id] = bytes.Clone(identity)
+	return id
+}
+
+// peer is the identity of the peer with this ID, nil if it is not known or
+// there is no ID
+func (l *Listener) peer(id []byte) []byte {
+	if len(id) != hashSize {
+		return nil
+	}
+	l.peersMu.Lock()
+	defer l.peersMu.Unlock()
+	return l.peers[[hashSize]byte(id)]
 }
 
 // PrvKeySig is the listener's signing key, for the protocol on top. The
@@ -281,6 +333,9 @@ func (l *Listener) newConn(connId uint64, remoteAddr netip.AddrPort, initiator b
 		mtu:          conservativeMTU,
 
 		maxPayloadDue: true,
+		// Sequence number 0 is the dialed peer's confirmation, sealed
+		// before it has a connection (see answerRequest)
+		snCrypto: 1,
 	}
 
 	if _, loaded := l.connMap.getOrPut(connId, conn); loaded {
@@ -307,14 +362,8 @@ func (l *Listener) keepHalfOpen(connId uint64, h *halfOpen) {
 	l.halfOpen.put(connId, h)
 	if l.halfOpen.size() > l.maxHalfOpen {
 		oldest, _, _ := l.halfOpen.first()
-		l.dropHalfOpen(oldest)
+		l.halfOpen.remove(oldest)
 	}
-}
-
-// dropHalfOpen forgets an unfinished handshake and the Data packet kept for it
-func (l *Listener) dropHalfOpen(connId uint64) {
-	l.halfOpen.remove(connId)
-	l.early.remove(connId)
 }
 
 // expireHalfOpen drops the handshakes that Snd has given up: no request for
@@ -325,27 +374,8 @@ func (l *Listener) expireHalfOpen(nowNano uint64) {
 		if !ok || nowNano <= h.lastNano+halfOpenDeadline {
 			return
 		}
-		l.dropHalfOpen(connId)
+		l.halfOpen.remove(connId)
 	}
-}
-
-// keepEarly keeps a Data packet that has overtaken InitCtIdRcv until it can
-// be opened: one for an unfinished handshake, from its address, of the size
-// Snd sends then. When there are too many, the oldest goes; it comes again
-// by retransmission, as every packet would without this.
-func (l *Listener) keepEarly(connId uint64, encData []byte, rAddr netip.AddrPort) bool {
-	h, exists := l.halfOpen.get(connId)
-	if !exists || h.remoteAddr != rAddr || len(encData) > conservativeMTU {
-		return false
-	}
-	if _, kept := l.early.get(connId); !kept {
-		l.early.put(connId, bytes.Clone(encData))
-		if l.early.size() > maxEarly {
-			oldest, _, _ := l.early.first()
-			l.early.remove(oldest)
-		}
-	}
-	return true
 }
 
 // logSecret writes a line of the key log DecryptWithSecrets reads

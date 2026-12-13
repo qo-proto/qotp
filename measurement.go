@@ -214,6 +214,10 @@ type measurements struct {
 	rtoBackoff         uint
 	rtoBackoffLastNano uint64
 
+	// The reorder window in quarters of rttMin, doubled whenever an ACK
+	// shows a retransmission was not needed (see reorderWindowNano)
+	reorderQuarters uint64
+
 	// Max-bandwidth filter over the best sample of each recent round
 	bwRounds   [filterLen]uint64
 	bwRoundIdx int
@@ -295,10 +299,11 @@ func newMeasurements() measurements {
 		rttMinNano: math.MaxUint64,
 		// As if a clean half window had been sent, so that the first loss
 		// does not count as a rate of 100%
-		recent:     lossCount{sent: lossWindowPackets / 2},
-		floorCur:   math.MaxUint64,
-		floorPrev:  math.MaxUint64,
-		inflightHi: math.MaxUint64,
+		recent:          lossCount{sent: lossWindowPackets / 2},
+		floorCur:        math.MaxUint64,
+		floorPrev:       math.MaxUint64,
+		inflightHi:      math.MaxUint64,
+		reorderQuarters: 1,
 	}
 }
 
@@ -824,7 +829,14 @@ func (m *measurements) reorderWindowNano() uint64 {
 	if m.rttMinNano == math.MaxUint64 {
 		return 0
 	}
-	return m.rttMinNano / reorderWindowDiv
+	return m.rttMinNano * m.reorderQuarters / reorderWindowDiv
+}
+
+// onSpuriousRetransmit widens the reorder window: an ACK that comes sooner
+// after a retransmission than half the minimum round trip is for the
+// original, so the packet had been overtaken, not lost (RACK, RFC 8985 6.2)
+func (m *measurements) onSpuriousRetransmit() {
+	m.reorderQuarters = min(m.reorderQuarters*2, reorderWindowDiv)
 }
 
 func (m *measurements) rtoNano() uint64 {
