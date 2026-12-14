@@ -544,11 +544,11 @@ func TestProto_Flags_NothingToRefuse(t *testing.T) {
 
 	// What is refused is a packet that ends before what its kind promises
 	_, _, err = decodeProto([]byte{kindMaxPayload, 0, 0x78})
-	assert.ErrorContains(t, err, "maxPayload")
+	assert.ErrorContains(t, err, "too small")
 	_, _, err = decodeProto([]byte{kindAck, 0, 1, 2, 3})
-	assert.ErrorContains(t, err, "ack")
+	assert.ErrorContains(t, err, "too small")
 	_, _, err = decodeProto([]byte{kindData, 0, 1, 2, 3})
-	assert.ErrorContains(t, err, "stream header")
+	assert.ErrorContains(t, err, "too small")
 }
 
 // The receive window is on every packet; maxPayload, an ACK and a stream

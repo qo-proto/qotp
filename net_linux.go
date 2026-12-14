@@ -46,9 +46,9 @@ func (c *udpNetworkConn) readPrecise(p []byte, timeoutNano, nowNano uint64) (int
 			if now >= deadline {
 				return true
 			}
-			c.pollFd[0] = unix.PollFd{Fd: int32(fd), Events: unix.POLLIN}
+			fds := [1]unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 			ts := unix.NsecToTimespec(int64(deadline - now))
-			unix.Ppoll(c.pollFd[:], &ts, nil) // whatever it says, the read is tried again
+			unix.Ppoll(fds[:], &ts, nil) // whatever it says, the read is tried again
 		}
 	}); err != nil {
 		return 0, netip.AddrPort{}, netip.Addr{}, sinceNano(nowNano), err
@@ -85,26 +85,9 @@ func zoneName(id uint32) string {
 	return ""
 }
 
-// Turns on destination-address reporting (see net_unix.go).
-const ipv4RecvPktInfo = unix.IP_PKTINFO
-
-// based on: https://github.com/quic-go/quic-go/blob/d540f545b0b70217220eb0fbd5278ece436a7a20/sys_conn_df_linux.go#L15
-func setDontFragment(conn *net.UDPConn) error {
-	rawConn, err := conn.SyscallConn()
-	if err != nil {
-		return err
-	}
-
-	var errDFIPv4, errDFIPv6 error
-	if err := rawConn.Control(func(fd uintptr) {
-		errDFIPv4 = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, unix.IP_MTU_DISCOVER, unix.IP_PMTUDISC_DO)
-		errDFIPv6 = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_MTU_DISCOVER, unix.IPV6_PMTUDISC_DO)
-	}); err != nil {
-		return err
-	}
-
-	logDFResult(errDFIPv4, errDFIPv6)
-	return nil
-}
-
-type pollFd = unix.PollFd
+// Don't Fragment, and destination-address reporting (see net_unix.go)
+var (
+	dfV4      = [3]int{unix.IPPROTO_IP, unix.IP_MTU_DISCOVER, unix.IP_PMTUDISC_DO}
+	dfV6      = [3]int{unix.IPPROTO_IPV6, unix.IPV6_MTU_DISCOVER, unix.IPV6_PMTUDISC_DO}
+	pktInfoV4 = [3]int{unix.IPPROTO_IP, unix.IP_PKTINFO, 1}
+)

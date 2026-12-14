@@ -66,7 +66,7 @@ func TestAckRun_SenderRetires(t *testing.T) {
 		sb.markSent(1, off, 4, 50, uint64(i+1), ackState{})
 	}
 	// Packets at 0..36, 4 bytes each. ACK for 32: the 14 bytes below received
-	pkt, lost, retired := sb.acknowledgeRange(&ack{streamId: 1, offset: 32, len: 4, run: 14}, 0, 0, 100)
+	pkt, lost, retired := sb.acknowledgeRange(&ack{streamId: 1, offset: 32, len: 4, run: 14}, 0, 0, 0, 100)
 	assert.NotNil(t, pkt)
 	assert.Len(t, retired, 3) // 28, 24, 20; 16 only in part
 	assert.Equal(t, 0, lost)
@@ -75,6 +75,6 @@ func TestAckRun_SenderRetires(t *testing.T) {
 		left = append(left, k.offset())
 	}
 	assert.Equal(t, []uint64{0, 4, 8, 12, 16, 36}, left)
-	_, _, retired = sb.acknowledgeRange(&ack{streamId: 1, offset: 36, len: 4, run: 36}, 0, 0, 100)
+	_, _, retired = sb.acknowledgeRange(&ack{streamId: 1, offset: 36, len: 4, run: 36}, 0, 0, 0, 100)
 	assert.Len(t, retired, 5)
 }

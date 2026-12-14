@@ -17,7 +17,6 @@ type linkedMap[K cmp.Ordered, V any] struct {
 	items map[K]*lmNode[K, V]
 	head  *lmNode[K, V] // Sentinel head node
 	tail  *lmNode[K, V] // Sentinel tail node
-	len   int
 }
 
 type lmNode[K cmp.Ordered, V any] struct {
@@ -43,7 +42,7 @@ func newLinkedMap[K cmp.Ordered, V any]() *linkedMap[K, V] {
 // =============================================================================
 
 func (m *linkedMap[K, V]) size() int {
-	return m.len
+	return len(m.items)
 }
 
 func (m *linkedMap[K, V]) get(key K) (V, bool) {
@@ -61,15 +60,7 @@ func (m *linkedMap[K, V]) put(key K, value V) {
 		return
 	}
 
-	newNode := &lmNode[K, V]{key: key, value: value}
-	predecessor := m.tail.prev
-	newNode.next = m.tail
-	newNode.prev = predecessor
-	predecessor.next = newNode
-	m.tail.prev = newNode
-
-	m.items[key] = newNode
-	m.len++
+	m.insertAfter(m.tail.prev, key, value)
 }
 
 // putOrdered inserts in sorted position, searching backwards from the end:
@@ -85,14 +76,14 @@ func (m *linkedMap[K, V]) putOrdered(key K, value V) {
 		insertAfter = insertAfter.prev
 	}
 
-	newNode := &lmNode[K, V]{key: key, value: value}
-	newNode.next = insertAfter.next
-	newNode.prev = insertAfter
-	insertAfter.next.prev = newNode
-	insertAfter.next = newNode
+	m.insertAfter(insertAfter, key, value)
+}
 
-	m.items[key] = newNode
-	m.len++
+func (m *linkedMap[K, V]) insertAfter(at *lmNode[K, V], key K, value V) {
+	n := &lmNode[K, V]{key: key, value: value, prev: at, next: at.next}
+	at.next.prev = n
+	at.next = n
+	m.items[key] = n
 }
 
 func (m *linkedMap[K, V]) remove(key K) (V, bool) {
@@ -106,7 +97,6 @@ func (m *linkedMap[K, V]) remove(key K) (V, bool) {
 	node.next.prev = node.prev
 
 	delete(m.items, key)
-	m.len--
 
 	return node.value, true
 }
@@ -139,32 +129,28 @@ func (m *linkedMap[K, V]) replace(oldKey K, newKey K, value V) bool {
 // Traversal
 // =============================================================================
 
-func (m *linkedMap[K, V]) first() (K, V, bool) {
-	if m.head.next != m.tail {
-		node := m.head.next
-		return node.key, node.value, true
+// entry is n's key and value, false for a sentinel or nil
+func (m *linkedMap[K, V]) entry(n *lmNode[K, V]) (k K, v V, ok bool) {
+	if n == nil || n == m.head || n == m.tail {
+		return k, v, false
 	}
-	var zeroK K
-	var zeroV V
-	return zeroK, zeroV, false
+	return n.key, n.value, true
 }
 
+func (m *linkedMap[K, V]) first() (K, V, bool) { return m.entry(m.head.next) }
+
 func (m *linkedMap[K, V]) prev(key K) (K, V, bool) {
-	if node, exists := m.items[key]; exists && node.prev != m.head {
-		return node.prev.key, node.prev.value, true
+	if node := m.items[key]; node != nil {
+		return m.entry(node.prev)
 	}
-	var zeroK K
-	var zeroV V
-	return zeroK, zeroV, false
+	return m.entry(nil)
 }
 
 func (m *linkedMap[K, V]) next(key K) (K, V, bool) {
-	if node, exists := m.items[key]; exists && node.next != m.tail {
-		return node.next.key, node.next.value, true
+	if node := m.items[key]; node != nil {
+		return m.entry(node.next)
 	}
-	var zeroK K
-	var zeroV V
-	return zeroK, zeroV, false
+	return m.entry(nil)
 }
 
 // =============================================================================

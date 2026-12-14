@@ -27,7 +27,9 @@ type Stream struct {
 // =============================================================================
 
 // Read returns available in-order data, nil if none yet, and io.EOF once
-// the peer's FIN and everything before it have been delivered.
+// the peer's FIN and everything before it have been delivered. If the
+// connection ends first, the data received in order still comes, then an
+// error that wraps ErrConnectionClosed.
 func (s *Stream) Read() ([]byte, error) {
 	if s.rcvClosed.Load() {
 		return nil, io.EOF
@@ -38,13 +40,22 @@ func (s *Stream) Read() ([]byte, error) {
 	if s.conn.rcv.isReadyToClose(s.streamID) {
 		s.rcvClosed.Store(true)
 	}
+	if data == nil {
+		if err := s.conn.closeError(); err != nil {
+			return nil, err
+		}
+	}
 
 	return data, nil
 }
 
 // Write queues data. It returns less than len(userData) when the send
-// buffer is full, and io.EOF once the stream is closing.
+// buffer is full, io.EOF once the stream is closing, and an error that wraps
+// ErrConnectionClosed once the connection has ended.
 func (s *Stream) Write(userData []byte) (int, error) {
+	if err := s.conn.closeError(); err != nil {
+		return 0, err
+	}
 	if s.sndClosed.Load() || s.IsClosing() {
 		return 0, io.EOF
 	}
@@ -75,9 +86,9 @@ func (s *Stream) IsClosing() bool {
 }
 
 // IsClosed reports that both directions are done and the stream is about to
-// be dropped
+// be dropped, or that the connection has ended (see ErrConnectionClosed)
 func (s *Stream) IsClosed() bool {
-	return s.rcvClosed.Load() && s.sndClosed.Load()
+	return s.rcvClosed.Load() && s.sndClosed.Load() || s.conn.closeError() != nil
 }
 
 // =============================================================================
@@ -116,13 +127,11 @@ func (s *Stream) RTTVarNano() uint64 {
 // LatePackets counts packets that arrived after their range was skipped as
 // lost. Safe from any goroutine.
 func (s *Stream) LatePackets() uint64 {
-	packets, _ := s.conn.rcv.lateStats(s.streamID)
-	return packets
+	return s.conn.rcv.stats(s.streamID).latePackets
 }
 
 func (s *Stream) LateBytes() uint64 {
-	_, bytes := s.conn.rcv.lateStats(s.streamID)
-	return bytes
+	return s.conn.rcv.stats(s.streamID).lateBytes
 }
 
 // DroppedPackets counts packets dropped because the receive buffer was full,
@@ -130,13 +139,11 @@ func (s *Stream) LateBytes() uint64 {
 // stream the peer retransmits them; on an unreliable one they are lost.
 // Safe from any goroutine.
 func (s *Stream) DroppedPackets() uint64 {
-	packets, _ := s.conn.rcv.dropStats(s.streamID)
-	return packets
+	return s.conn.rcv.stats(s.streamID).droppedPackets
 }
 
 func (s *Stream) DroppedBytes() uint64 {
-	_, bytes := s.conn.rcv.dropStats(s.streamID)
-	return bytes
+	return s.conn.rcv.stats(s.streamID).droppedBytes
 }
 
 // =============================================================================

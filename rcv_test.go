@@ -727,7 +727,8 @@ func TestReceiveBuffer_LateArrival_Counted(t *testing.T) {
 	status := rb.insert(1, 0, 2_000_000_000, []byte("0123456789"))
 
 	assert.Equal(t, rcvInsertDuplicate, status)
-	packets, bytes := rb.lateStats(1)
+	st := rb.stats(1)
+	packets, bytes := st.latePackets, st.lateBytes
 	assert.Equal(t, uint64(1), packets)
 	assert.Equal(t, uint64(10), bytes)
 }
@@ -745,7 +746,8 @@ func TestReceiveBuffer_LateArrival_AnyBelowLineCounts(t *testing.T) {
 
 	rb.insert(1, 0, 2_000_000_000, []byte("lost"))
 
-	packets, bytes := rb.lateStats(1)
+	st := rb.stats(1)
+	packets, bytes := st.latePackets, st.lateBytes
 	assert.Equal(t, uint64(1), packets)
 	assert.Equal(t, uint64(4), bytes)
 
@@ -753,7 +755,7 @@ func TestReceiveBuffer_LateArrival_AnyBelowLineCounts(t *testing.T) {
 	rb.insert(2, 0, 0, []byte("ab"))
 	rb.removeOldestInOrder(2)
 	rb.insert(2, 0, 0, []byte("ab"))
-	packets, _ = rb.lateStats(2)
+	packets = rb.stats(2).latePackets
 	assert.Equal(t, uint64(0), packets)
 }
 
@@ -775,7 +777,8 @@ func TestReceiveBuffer_Insert_StraddlesSkippedBoundary(t *testing.T) {
 
 	// Delivery must not be blocked by a segment stored below nextInOrder
 	assert.Equal(t, []byte("world"), rb.removeOldestInOrder(1))
-	packets, lateBytes := rb.lateStats(1)
+	st := rb.stats(1)
+	packets, lateBytes := st.latePackets, st.lateBytes
 	assert.Equal(t, uint64(1), packets)
 	assert.Equal(t, uint64(2), lateBytes, "only the skipped prefix counts as late")
 }

@@ -84,7 +84,7 @@ func decodeAckRun(e uint16) uint64 {
 }
 
 // The receive window is encoded logarithmically in one byte, 8 steps per
-// power of two: 1 = 128B, 18 = 1KB, 100 = 1MB, 255 = about 893GB.
+// power of two: 1 = 128B, 18 = 1KB, 98 = 1MB, 255 = about 893GB.
 
 func encodeRcvWindow(actualBytes uint64) uint8 {
 	if actualBytes == 0 {
@@ -193,6 +193,10 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 	hasAck := !hasStream || flags&flagAck != 0
 	isExtend := flags&flagExtend != 0
 
+	if len(data) < calcProtoOverhead(hasAck, hasStream, isExtend, kind == kindMaxPayload) {
+		return nil, nil, errors.New("payload too small")
+	}
+
 	p := &payloadHeader{
 		rcvWnd:     decodeRcvWindow(data[1]),
 		isClose:    kind == kindClose,
@@ -201,18 +205,11 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 	offset := 2
 
 	if kind == kindMaxPayload {
-		if len(data) < offset+maxPayloadSize {
-			return nil, nil, errors.New("payload too small for maxPayload")
-		}
 		p.maxPayload = binary.LittleEndian.Uint16(data[offset:])
 		offset += maxPayloadSize
 	}
 
 	if hasAck {
-		ackSize := 4 + offsetSize(isExtend) + 2 + 2 // streamId + offset + len + run
-		if len(data) < offset+ackSize {
-			return nil, nil, errors.New("payload too small for ack")
-		}
 		p.ack = &ack{
 			streamId: binary.LittleEndian.Uint32(data[offset:]),
 		}
@@ -227,10 +224,6 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 
 	var userData []byte
 	if hasStream {
-		streamHeaderSize := 4 + offsetSize(isExtend)
-		if len(data) < offset+streamHeaderSize {
-			return nil, nil, errors.New("payload too small for stream header")
-		}
 		p.streamId = binary.LittleEndian.Uint32(data[offset:])
 		offset += 4
 		p.streamOffset = offsetVarint(data[offset:], isExtend)

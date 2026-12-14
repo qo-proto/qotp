@@ -9,8 +9,6 @@ import "net/netip"
 // net_linux.go
 const preciseWait = false
 
-type pollFd struct{}
-
 func (c *udpNetworkConn) readPrecise(p []byte, timeoutNano, nowNano uint64) (int, netip.AddrPort, netip.Addr, uint64, error) {
 	return c.readUntil(p, timeoutNano, nowNano)
 }

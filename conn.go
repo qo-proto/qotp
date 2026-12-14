@@ -79,11 +79,18 @@ const (
 	phaseReady                      // the peer has proven that it holds the session key
 )
 
+// ErrConnectionClosed is what Read and Write return on the streams of a
+// connection that ended before they did: the handshake or a retransmit ran
+// out of attempts, or nothing arrived for the read deadline. The error
+// returned wraps it and the cause.
+var ErrConnectionClosed = errors.New("connection closed")
+
 // conn is a connection to one peer, multiplexing streams.
 //
 // All protocol state is owned by the event-loop goroutine and accessed
 // without locks. Other goroutines may only touch the streams map (mu), the
-// send/receive buffers (their own locks) and the stream close flags (atomic).
+// send/receive buffers (their own locks), the stream close flags and
+// closeErr (atomic).
 type Conn struct {
 	connId     uint64
 	remoteAddr netip.AddrPort
@@ -103,6 +110,9 @@ type Conn struct {
 	// The peer's ID, the hash of its identity key, once the handshake has
 	// proven it. Read by user goroutines.
 	peerId atomic.Pointer[[hashSize]byte]
+	// Why the connection ended before its streams did, once it has (see
+	// Listener.dropConn). Read by user goroutines.
+	closeErr atomic.Pointer[error]
 
 	initiator bool // this side dialed
 	phase     connPhase
@@ -150,6 +160,8 @@ type Conn struct {
 	// for a retransmit could answer either send
 	mtuConfirmed  int
 	mtuDowngraded bool
+	mtuProbeOut   bool // a probe is in flight (see observeMTU)
+	mtuProbeFails uint
 
 	// The dialing peer re-sends its handshake flight with backoff until the
 	// peer answers
@@ -190,6 +202,14 @@ func (c *Conn) PeerPubKeyHash() ([hashSize]byte, bool) {
 // Connection lifecycle
 // =============================================================================
 
+// closeError is why the connection ended, nil while it has not
+func (c *Conn) closeError() error {
+	if err := c.closeErr.Load(); err != nil {
+		return *err
+	}
+	return nil
+}
+
 func (c *Conn) closeAllStreams() {
 	for _, s := range c.streams.iterator(nil) {
 		s.Close()
@@ -205,24 +225,29 @@ func (c *Conn) cleanupStream(streamID uint32) {
 }
 
 // observeMTU moves the MTU only on evidence: an ACK for a first transmission
-// proves a size traverses the path; a probe-sized retransmit succeeding where
-// the working size repeatedly failed proves the working size does not. That
-// takes a packet that was cut down for the probe: one that was small from
-// the start has failed at no size but its own.
+// proves a size traverses the path. Until the negotiated size has, data goes
+// out at the size proven, and one packet at a time at the negotiated size:
+// the probe (see flush). A probe is data, and its loss is not congestion.
 func (c *Conn) observeMTU(pkt *sendPacket) {
-	size := int(pkt.wireLen)
+	if pkt.sentCount != 0 {
+		return // an ACK for a retransmit could answer either send
+	}
+	if pkt.mtuProbe && !pkt.shrunk {
+		c.mtuProbeOut = false
+	}
+	c.mtuConfirmed = max(c.mtuConfirmed, int(pkt.wireLen))
+}
 
-	if pkt.sentCount == 0 {
-		c.mtuConfirmed = max(c.mtuConfirmed, size)
+// onProbeLost takes a lost probe. One that packets sent after it overtook
+// failed where they got through; after maxRetry such probes the path is
+// taken not to carry the negotiated size, for this connection.
+func (c *Conn) onProbeLost(overtaken bool) {
+	c.mtuProbeOut = false
+	if !overtaken || c.mtuDowngraded || c.mtuConfirmed >= c.mtu {
 		return
 	}
-
-	// Once the working size has been seen to get through, later loss is
-	// congestion, not an MTU problem
-	if c.mtuDowngraded || c.mtu <= conservativeMTU || c.mtuConfirmed >= c.mtu {
-		return
-	}
-	if pkt.shrunk && pkt.sentCount >= maxRetry-mtuProbeLastAttempts && size <= conservativeMTU {
+	c.mtuProbeFails++
+	if c.mtuProbeFails >= maxRetry {
 		slog.Warn("path does not carry the negotiated MTU; downgraded for this connection",
 			"was", c.mtu,
 			"confirmed", c.mtuConfirmed,
@@ -470,7 +495,6 @@ func (c *Conn) decodeReply(encData []byte, msgType cryptoMsgType, nowNano uint64
 
 func (c *Conn) setSessionKey(key []byte) {
 	c.sndKey, c.rcvKey = key, key // initially the same; each direction ratchets on its own
-	c.listener.logSecret("QOTP_SHARED_SECRET", c.connId, key)
 }
 
 // ready ends the handshake: the peer has sealed a packet under the session
@@ -582,7 +606,11 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	}
 
 	if p.ack != nil {
-		ackedPkt, lostCount, retired := c.snd.acknowledgeRange(p.ack, c.lossEpochNano, c.reorderWindowNano(), nowNano)
+		rttMinNano := uint64(0)
+		if c.rttMinNano != math.MaxUint64 {
+			rttMinNano = c.rttMinNano
+		}
+		ackedPkt, lostCount, retired := c.snd.acknowledgeRange(p.ack, c.lossEpochNano, c.reorderWindowNano(), rttMinNano, nowNano)
 		// Packets the run shows received, whose own ACK was lost or is late:
 		// delivered, and growth, but no RTT and no rate sample
 		for _, pkt := range retired {
@@ -712,10 +740,20 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 
 	isBlockedByRwnd := c.dataInFlight+c.mtu > int(c.rcvWndSize)
 
+	// Until the path has carried the negotiated size, everything goes out at
+	// the size it has carried, but for one packet at a time (see observeMTU).
+	// A best-effort packet is no probe: its loss would never be seen.
+	mtu, sendMtu, probeMtu, proven := c.mtu, c.mtu, conservativeMTU, c.mtu
+	if c.mtuConfirmed < c.mtu {
+		proven = max(conservativeMTU, c.mtuConfirmed)
+		mtu, sendMtu = proven, proven
+		if !c.mtuProbeOut && !s.unreliable.Load() {
+			sendMtu = c.mtu
+		}
+	}
 	// A packet that still carries our maxPayload has that much less room
-	mtu, probeMtu := c.mtu, conservativeMTU
 	if c.maxPayloadDue {
-		mtu, probeMtu = mtu-maxPayloadSize, probeMtu-maxPayloadSize
+		mtu, sendMtu, probeMtu = mtu-maxPayloadSize, sendMtu-maxPayloadSize, probeMtu-maxPayloadSize
 	}
 	if !isBlockedByRwnd {
 		c.rwndProbeNano = 0
@@ -733,29 +771,27 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// in dataInFlight when first sent, and the gap filler must get through or
 	// the peer can never drain. While the window is closed the sender holds
 	// everything except that one packet (see readyToRetransmit).
-	timeouts, timeLost := c.snd.timeouts, c.snd.timeLost
-	c.snd.lossDelayNano, c.snd.rttMinNano = 0, 0
+	lossDelayNano := uint64(0)
 	if c.srtt > 0 {
-		c.snd.lossDelayNano = c.srtt + c.reorderWindowNano()
-		c.snd.rttMinNano = c.rttMinNano
+		lossDelayNano = c.srtt + c.reorderWindowNano()
 	}
-	splitData, offset, isClose, err := c.snd.readyToRetransmit(
-		s.streamID, ack, mtu, probeMtu, c.rtoNano(), c.rtoBackoff, nowNano, isBlockedByRwnd)
+	splitData, offset, isClose, cause, err := c.snd.readyToRetransmit(
+		s.streamID, ack, mtu, probeMtu, c.rtoNano(), c.rtoBackoff, lossDelayNano, nowNano, isBlockedByRwnd)
 	if err != nil {
 		return 0, 0, err
 	}
 	if splitData != nil {
-		if c.snd.timeouts != timeouts {
-			c.onRetransmitTimeout(nowNano)
-			// A timeout is a loss like one found by gap evidence, and the
-			// only kind there is when nothing later gets through
-			if c.snd.timeoutSentNano > c.lossEpochNano && c.isCongestion(1, uint64(c.mtu)) {
-				c.onLoss(uint64(c.mtu), nowNano)
-			}
+		if cause.probeLost {
+			c.onProbeLost(cause.probeOvertaken)
 		}
-		// A loss found by the time threshold counts as one found by the
-		// count, and is no timeout: the RTO stays
-		if c.snd.timeLost != timeLost && c.snd.timeLostSentNano > c.lossEpochNano && c.isCongestion(1, uint64(c.mtu)) {
+		if cause.timeout {
+			c.onRetransmitTimeout(nowNano)
+		}
+		// A timeout is a loss like one found by gap evidence, and the only
+		// kind there is when nothing later gets through. One found by the
+		// time threshold counts as one found by the count, and is no
+		// timeout: the RTO stays.
+		if cause.lossSentNano > c.lossEpochNano && c.isCongestion(1, uint64(c.mtu)) {
 			c.onLoss(uint64(c.mtu), nowNano)
 		}
 		return c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, false)
@@ -786,9 +822,13 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		c.heldByWindow = true // see encodeAndWrite
 	}
 	if !isBlockedByCwnd {
-		splitData, offset, isClose := c.snd.readyToSend(s.streamID, ack, mtu, !s.unreliable.Load())
+		splitData, offset, isClose := c.snd.readyToSend(s.streamID, ack, sendMtu, !s.unreliable.Load())
 		if splitData != nil {
-			return c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, true)
+			n, waitNano, err := c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, true)
+			if err == nil && sendMtu != mtu && c.snd.markProbe(s.streamID, offset, uint16(len(splitData)), proven) {
+				c.mtuProbeOut = true
+			}
+			return n, waitNano, err
 		}
 	}
 

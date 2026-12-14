@@ -228,19 +228,21 @@ the start, three and two times.
 
 ## Random loss while a queue shows
 
-- **`clearLossGain`** = 2.0, **`lossCreditMax`** = 3.0. While a queue shows,
-  loss up to twice the rate seen without one is forgiven, from a credit of at
-  most 3 packets. A flow's own probe builds a queue, and random loss goes on
-  meanwhile. Example: with `clearLossGain` at 0, o (3% loss) alone gave 60
-  and 56 Mbit/s instead of 86, and xs 55 and 57 instead of 73. With
-  `lossCreditMax` at 1, o gave 68 and 74; 10 changed nothing measurable.
-- **`lossCorrelationPct`** = 200, **`correlationWindowPackets`** = 65536,
-  **`correlationMinPackets`** = 1000. If loss is not at least twice as
-  frequent while a queue shows as while none does, the queue is jitter, and
-  its loss is judged as loss without a queue. The rates are counted over the
-  last 32k to 64k packets, and need 1000 of each to be compared. Example: at
-  1% random loss, 1000 packets without a queue hold 10 losses. 100 and 400,
-  8k and 256k, 100 and 10k gave no consistent change on these links.
+- **`randomLossRatio`** = 2, **`lossCreditMax`** = 3.0. While a queue shows,
+  loss up to twice the rate seen without one is random, and is forgiven from
+  a credit of at most 3 packets. A flow's own probe builds a queue, and
+  random loss goes on meanwhile. Example: with no credit (the ratio at 0 for
+  the credit alone), o (3% loss) alone gave 60 and 56 Mbit/s instead of 86,
+  and xs 55 and 57 instead of 73. With `lossCreditMax` at 1, o gave 68 and
+  74; 10 changed nothing measurable.
+- **`randomLossRatio`** also says when the queue is jitter: if loss is not at
+  least twice as frequent while a queue shows as while none does, its loss is
+  judged as loss without a queue. **`correlationWindowPackets`** = 65536,
+  **`correlationMinPackets`** = 1000: the rates are counted over the last 32k
+  to 64k packets, and need 1000 of each to be compared. Example: at 1% random
+  loss, 1000 packets without a queue hold 10 losses. For this test alone,
+  ratios of 1 and 4, windows of 8k and 256k and minimums of 100 and 10k gave
+  no consistent change on these links.
 
 ## Loss without a queue: the loss test
 
@@ -251,12 +253,31 @@ the start, three and two times.
   default run. On the shallow buffers f and fa there was no consistent
   change.
 - **`lossTestEvents`** = 4, **`lossTestMinPackets`** = 64,
-  **`pathWindowPackets`** = 16384. Every reduction after slow start starts a
-  test that lasts long enough for 4 loss events at the path's rate, at least
-  64 packets and two windows. The rate is counted over the last 8k to 16k
-  packets. Example: at 1% loss in single packets, 400 packets, or two
-  windows if that is more. `lossTestEvents` 2 and 8, `lossTestMinPackets` 16
-  and 512, and `pathWindowPackets` 4k and 64k made no consistent difference.
+  **`pathWindowPackets`** = 65536. Every reduction after slow start starts a
+  test that lasts long enough for 4 loss events at the path's rate, at most
+  64k packets, and at least 64 packets and two windows. The rate is counted
+  over the last 32k to 64k packets. Example: at 1% loss in single packets,
+  400 packets, or two windows if that is more. `lossTestEvents` 2 and 8,
+  `lossTestMinPackets` 16 and 512, and `pathWindowPackets` 4k, 16k and 64k
+  made no consistent difference on these links.
+
+  Lower fails where loss is rare: a window that seldom holds two loss events
+  lets the test find none, every random loss then reduces to 75%, and the
+  rate ratchets down on long fast paths. Example, alone with 16384 and 65536
+  (December 14, loss each way):
+
+  ```
+  200 Mbit/s, 90 ms, 0.005%   39-156 / 153-178 Mbit/s (six runs)
+  300 Mbit/s, 90 ms, 0.001%   161 / 210-237 (means of four runs)
+  1 Gbit/s, 40 ms, 0.001%     about 400 / 480-580
+  ```
+
+  The cost: on a GEO path (25 Mbit/s, 580 ms, 0.05%) beside a TCP flow,
+  QOTP held 17 to 19 Mbit/s instead of anything from 2 to 20, and the TCP
+  flow kept 60% of what it gets beside another TCP flow instead of 79%. At
+  0.001% a loss event comes about every 100k packets, more than the window
+  holds, so 65536 slows the decline there rather than ending it; 10 Gbit/s
+  at 0.0001% needs more (by a model, not measured).
 - **`persistGain`** = 2.0. A test finds the loss that stayed. Up to twice
   that rate is tolerated from then on, and without a queue it is the floor
   of the regardless limit below. Example, alone with 1, 2, 4 (for 1 and 4
@@ -310,9 +331,9 @@ the start, three and two times.
 - **`handshakeRTO`** = 1 s. How long the dialing peer waits for a reply
   before it re-sends its handshake flight; doubled per attempt up to
   `maxRTO`, `maxRetry + 1` sends in all. Example: unanswered, the flight goes
-  out at 0, 1, 3, 5 and 7 s, and the dial fails at 9 s. At 300 ms on a 600 ms
-  path, the flight (three 1232-byte packets, each drawing a reply) goes twice
-  before the reply comes, and the handshake gives no RTT sample.
+  out at 0, 1, 3, 5 and 7 s, and the connection ends at 9 s. At 300 ms on a
+  600 ms path, the flight (three 1232-byte packets, each drawing a reply)
+  goes twice before the reply comes, and the handshake gives no RTT sample.
 - **`minRTO`** = 100 ms. The floor of the RTO's margin above the smoothed
   round trip, `RTO = SRTT + max(4 × RTTVAR, minRTO)`, not of the RTO. Example:
   on a steady 20 ms path the RTO is 120 ms; with `minRTO` at 20 ms it is
@@ -329,8 +350,10 @@ the start, three and two times.
   if the peer has never acknowledged anything. Once it has, the packet keeps
   going out, spaced like its last wait, and only `readDeadline` ends a
   silent connection. It also sets the handshake's sends (`maxRetry + 1`), the
-  backoff's cap (`maxRetry − 1` doublings), and which attempts go out at
-  1232 bytes if the packet is larger: the last 2 (`mtuProbeLastAttempts`).
+  backoff's cap (`maxRetry − 1` doublings), which attempts go out at
+  1232 bytes if the packet is larger: the last 2 (`mtuProbeLastAttempts`),
+  and how many MTU probes may be lost while later packets get through before
+  the connection stays at 1232 bytes (see `conservativeMTU`).
   Example at a 200 ms RTO:
 
   ```
@@ -383,25 +406,30 @@ the start, three and two times.
 ## Deadlines
 
 - **`minDeadline`** = 100 ms. The longest the send loop sleeps when there is
-  nothing to send. Timers are checked only when it wakes, so with no traffic
-  an RTO fires up to 100 ms late. Example: on a 20 ms path (RTO 120 ms) a lost
-  last packet goes out again 120 to 220 ms after it was sent. Lower wakes an
-  idle listener more often (now 10 times a second).
+  nothing to send. It wakes when the next retransmission is due, so this
+  bounds only the timers that report no due time: an unreliable stream's gap
+  timeout, the expiry of best-effort packets, `readDeadline` and unfinished
+  handshakes. Example: with nothing else arriving, an unreliable stream skips
+  a gap 100 to 200 ms after it was seen. Lower wakes an idle listener more
+  often (now 10 times a second).
 - **`readDeadline`** = 30 s. A connection that has heard nothing from its peer
   for 30 s is closed, and an RTT sample above 30 s is discarded. Example: a
   sender blocked by the receive window probes for ever, since a peer
   refusing data is behaving correctly; if the peer is gone, this closes the
   connection after 30 s. The same holds for a peer that went silent with data
   unacknowledged: `maxRetry` ends only a connection whose peer never
-  answered.
-- **`halfOpenDeadline`** = 10 s. The dialed peer forgets an unfinished
-  handshake when no request has come for 10 s. Set shorter than the dialing
-  peer's retries, a handshake fails although it is still being retried.
+  answered. However a connection ends (this, `maxRetry`, the handshake's
+  sends), its streams' Read and Write return an error wrapping
+  `ErrConnectionClosed`.
+- **`halfOpenDeadline`** = `(maxRetry + 1) × maxRTO` = 10 s. The dialed peer
+  forgets an unfinished handshake when no request has come for 10 s. Set
+  shorter than the dialing peer's retries, a handshake fails although it is
+  still being retried.
   Example: on a 600 ms path the RTO after the handshake's sample is
   `0.6 + 4 × 0.3` = 1.8 s, so a lost InitCtIdRcv arrives again 2.4 s after
   the last request. With 2 s, the dialed peer has forgotten the handshake
   by then. Longer keeps abandoned handshakes longer, at most `WithMaxHalfOpen`
-  (1024) of them.
+  (4096) of them.
 
 ## Constants
 
@@ -416,6 +444,23 @@ These are constants, not variables, but they shape the same mechanisms:
   each), learned from a handshake or given with `AddPeerIdentity`; a dial to
   a kept identity takes one round trip instead of two. Beyond 1024 an
   arbitrary one is dropped.
-- **`mtuProbeLastAttempts`** = 2: see `maxRetry`.
+- **`mtuProbeLastAttempts`** = 2. A packet on its last 2 attempts goes out
+  at 1232 bytes if it is larger (see `maxRetry`), so data still gets through
+  when the path's MTU shrinks after its size was confirmed. It does not move
+  the MTU.
 - **`conservativeMTU`** = 1232 bytes, the IPv6 minimum of 1280 less 48 bytes
   of headers: the floor of the packet size and the unit of the windows above.
+  The packet size is the smaller `maxPayload` of the two peers, once an ACK
+  for a first transmission shows the path carries it. Until then data goes
+  out at the largest size proven, at least 1232 bytes, and one packet at a
+  time at the full size: the probe, real data. Its loss is not congestion
+  and does not back off the RTO, and it is sent again at the proven size.
+  After `maxRetry` probes lost while later packets got through, the
+  connection stays at 1232 bytes; a probe lost to a timeout does not count,
+  and a confirmed size is never lowered.
+  Example: 1 MB over a path with an MTU below 1500 (1280, 1400, 1460) took
+  2.34 s when the full size was used at once, until a retransmission at
+  1232 bytes got through (1.37 s with `mtuProbeLastAttempts` at 3), and
+  0.25 s with the probe; on a 1 Gbit/s LAN 1.73 s and 0.014 s. On other
+  paths nothing changed, and 800 connections over lossy links were never
+  held at 1232 bytes.

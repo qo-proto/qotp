@@ -265,7 +265,12 @@ packet that carried it. The connection MTU is
 `max(min(local, remote), 1232)`, and 1232 until the
 peer's is known: a bound the endpoints agree on, not a
 property of the path, which may drop larger packets
-silently. A sender MUST be able to fall back to 1232
+silently. Until an acknowledgement for a first
+transmission shows that the path carries the connection
+MTU, a sender SHOULD send at the largest size so shown,
+at least 1232, and only one packet at a time at the
+connection MTU, whose loss it need not count as
+congestion. A sender MUST be able to fall back to 1232
 (Why, A.3).
 
 `rcvWnd` (u8, §7) is on every packet: it changes all

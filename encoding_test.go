@@ -12,37 +12,37 @@ import (
 
 func TestEncodingUint24_Zero(t *testing.T) {
 	buf := make([]byte, 3)
-	n := putUint24(buf, 0)
+	n := putOffsetVarint(buf, 0, false)
 	assert.Equal(t, 3, n)
-	assert.Equal(t, uint64(0), getUint24(buf))
+	assert.Equal(t, uint64(0), offsetVarint(buf, false))
 }
 
 func TestEncodingUint24_Max(t *testing.T) {
 	buf := make([]byte, 3)
-	putUint24(buf, 0xFFFFFF)
-	assert.Equal(t, uint64(0xFFFFFF), getUint24(buf))
+	putOffsetVarint(buf, 0xFFFFFF, false)
+	assert.Equal(t, uint64(0xFFFFFF), offsetVarint(buf, false))
 }
 
 func TestEncodingUint24_LittleEndian(t *testing.T) {
 	buf := make([]byte, 3)
-	putUint24(buf, 0x123456)
+	putOffsetVarint(buf, 0x123456, false)
 	assert.Equal(t, byte(0x56), buf[0])
 	assert.Equal(t, byte(0x34), buf[1])
 	assert.Equal(t, byte(0x12), buf[2])
-	assert.Equal(t, uint64(0x123456), getUint24(buf))
+	assert.Equal(t, uint64(0x123456), offsetVarint(buf, false))
 }
 
 func TestEncodingUint24_Truncation(t *testing.T) {
 	buf := make([]byte, 3)
 	// Value larger than 24-bit gets truncated
-	putUint24(buf, 0xFFFFFFFF)
-	assert.Equal(t, uint64(0xFFFFFF), getUint24(buf))
+	putOffsetVarint(buf, 0xFFFFFFFF, false)
+	assert.Equal(t, uint64(0xFFFFFF), offsetVarint(buf, false))
 }
 
 func TestEncodingUint24_One(t *testing.T) {
 	buf := make([]byte, 3)
-	putUint24(buf, 1)
-	assert.Equal(t, uint64(1), getUint24(buf))
+	putOffsetVarint(buf, 1, false)
+	assert.Equal(t, uint64(1), offsetVarint(buf, false))
 }
 
 // =============================================================================
@@ -119,29 +119,29 @@ func TestEncodingOffsetVarint_24BitMode_Value(t *testing.T) {
 
 func TestEncodingOffsetVarint_48BitMode_Zero(t *testing.T) {
 	buf := make([]byte, 6)
-	n := putOffsetVarint(buf, 0, true)
+	n := putUint48(buf, 0)
 	assert.Equal(t, 6, n)
-	assert.Equal(t, uint64(0), offsetVarint(buf, true))
+	assert.Equal(t, uint64(0), getUint48(buf))
 }
 
 func TestEncodingOffsetVarint_48BitMode_Max(t *testing.T) {
 	buf := make([]byte, 6)
-	putOffsetVarint(buf, 0xFFFFFFFFFFFF, true)
-	assert.Equal(t, uint64(0xFFFFFFFFFFFF), offsetVarint(buf, true))
+	putUint48(buf, 0xFFFFFFFFFFFF)
+	assert.Equal(t, uint64(0xFFFFFFFFFFFF), getUint48(buf))
 }
 
 func TestEncodingOffsetVarint_48BitMode_Value(t *testing.T) {
 	buf := make([]byte, 6)
-	n := putOffsetVarint(buf, 0x123456789ABC, true)
+	n := putUint48(buf, 0x123456789ABC)
 	assert.Equal(t, 6, n)
-	assert.Equal(t, uint64(0x123456789ABC), offsetVarint(buf, true))
+	assert.Equal(t, uint64(0x123456789ABC), getUint48(buf))
 }
 
 func TestEncodingOffsetVarint_48BitMode_BoundaryValue(t *testing.T) {
 	buf := make([]byte, 6)
 	// First value that doesn't fit in 24-bit
-	putOffsetVarint(buf, 0xFFFFFF+1, true)
-	assert.Equal(t, uint64(0x1000000), offsetVarint(buf, true))
+	putUint48(buf, 0xFFFFFF+1)
+	assert.Equal(t, uint64(0x1000000), getUint48(buf))
 }
 
 func TestEncodingOffsetSize_24Bit(t *testing.T) {
@@ -166,6 +166,6 @@ func TestEncodingRoundtrip_OffsetVarint(t *testing.T) {
 
 	// 48-bit mode
 	val48 := uint64(0x123456789ABC)
-	putOffsetVarint(buf, val48, true)
-	assert.Equal(t, val48, offsetVarint(buf, true))
+	putUint48(buf, val48)
+	assert.Equal(t, val48, getUint48(buf))
 }

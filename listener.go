@@ -7,7 +7,6 @@ import (
 	"crypto/sha3"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -35,13 +34,12 @@ const defaultMaxHalfOpen = 4096
 const maxPeers = 1024
 
 type Listener struct {
-	localConn    NetworkConn
-	prvKeyId     *mlkem.DecapsulationKey768
-	prvKeySig    *mldsa.PrivateKey // not used here: a protocol on top signs with it
-	identity     []byte            // pubKeyId | hash of the signing key, as it goes on the wire
-	connMap      *sharedLinkedMap[uint64, *Conn]
-	keyLogWriter io.Writer
-	maxPayload   int
+	localConn  NetworkConn
+	prvKeyId   *mlkem.DecapsulationKey768
+	prvKeySig  *mldsa.PrivateKey // not used here: a protocol on top signs with it
+	identity   []byte            // pubKeyId | hash of the signing key, as it goes on the wire
+	connMap    *sharedLinkedMap[uint64, *Conn]
+	maxPayload int
 
 	// The unfinished handshakes of peers that dialed us, by connId, the one
 	// whose last request is the oldest first. Owned by the event loop.
@@ -57,6 +55,10 @@ type Listener struct {
 	currentConnID   *uint64
 	currentStreamID *uint32
 
+	// Streams of connections Flush ended, for Listen to return (see
+	// dropConn). Owned by the event loop.
+	dropped []*Stream
+
 	readBuf []byte
 }
 
@@ -65,13 +67,12 @@ type Listener struct {
 // =============================================================================
 
 type listenOption struct {
-	prvKeyId     *mlkem.DecapsulationKey768
-	prvKeySig    *mldsa.PrivateKey
-	localConn    NetworkConn
-	listenAddr   *net.UDPAddr
-	maxPayload   int
-	keyLogWriter io.Writer
-	maxHalfOpen  int
+	prvKeyId    *mlkem.DecapsulationKey768
+	prvKeySig   *mldsa.PrivateKey
+	localConn   NetworkConn
+	listenAddr  *net.UDPAddr
+	maxPayload  int
+	maxHalfOpen int
 }
 
 type ListenFunc func(*listenOption) error
@@ -90,10 +91,6 @@ func WithMaxHalfOpen(n int) ListenFunc {
 		o.maxHalfOpen = n
 		return nil
 	}
-}
-
-func WithKeyLogWriter(w io.Writer) ListenFunc {
-	return func(o *listenOption) error { o.keyLogWriter = w; return nil }
 }
 
 func WithNetworkConn(c NetworkConn) ListenFunc {
@@ -205,14 +202,13 @@ func Listen(options ...ListenFunc) (*Listener, error) {
 	maxPayload = max(maxPayload, conservativeMTU)
 
 	l := &Listener{
-		localConn:    o.localConn,
-		prvKeyId:     o.prvKeyId,
-		prvKeySig:    o.prvKeySig,
-		identity:     identity,
-		maxPayload:   maxPayload,
-		keyLogWriter: o.keyLogWriter,
-		connMap:      newSharedLinkedMap[uint64, *Conn](),
-		readBuf:      make([]byte, maxUDPPayload),
+		localConn:  o.localConn,
+		prvKeyId:   o.prvKeyId,
+		prvKeySig:  o.prvKeySig,
+		identity:   identity,
+		maxPayload: maxPayload,
+		connMap:    newSharedLinkedMap[uint64, *Conn](),
+		readBuf:    make([]byte, maxUDPPayload),
 
 		halfOpen:    newLinkedMap[uint64, *halfOpen](),
 		maxHalfOpen: o.maxHalfOpen,
@@ -375,12 +371,5 @@ func (l *Listener) expireHalfOpen(nowNano uint64) {
 			return
 		}
 		l.halfOpen.remove(connId)
-	}
-}
-
-// logSecret writes a line of the key log DecryptWithSecrets reads
-func (l *Listener) logSecret(label string, connId uint64, secret []byte) {
-	if l.keyLogWriter != nil {
-		fmt.Fprintf(l.keyLogWriter, "%s %x %x\n", label, connId, secret)
 	}
 }

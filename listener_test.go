@@ -7,13 +7,10 @@ import (
 	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha3"
-	"encoding/hex"
-	"fmt"
 	"io"
 	"log/slog"
 	mrand "math/rand/v2"
 	"net/netip"
-	"strings"
 	"testing"
 	"time"
 
@@ -141,69 +138,6 @@ func TestListen_WithMaxPayload_BelowFloor(t *testing.T) {
 	assert.NotNil(t, listener)
 	assert.Equal(t, conservativeMTU, listener.maxPayload)
 	defer listener.Close()
-}
-
-// The key log exists so that DecryptWithSecrets can open a capture. Run the
-// handshake with a writer on each side and check that what was logged
-// decrypts what went over the wire.
-func TestListen_KeyLog_DecryptsCapture(t *testing.T) {
-	// Returns the secret logged for connId, or nil
-	logged := func(buf *bytes.Buffer, connId uint64) []byte {
-		for _, line := range strings.Split(buf.String(), "\n") {
-			f := strings.Fields(line)
-			if len(f) == 3 && f[0] == "QOTP_SHARED_SECRET" && f[1] == fmt.Sprintf("%x", connId) {
-				b, err := hex.DecodeString(f[2])
-				assert.NoError(t, err)
-				return b
-			}
-		}
-		return nil
-	}
-	userData := func(plain []byte) []byte {
-		_, d, err := decodeProto(plain)
-		assert.NoError(t, err)
-		return d
-	}
-
-	var logA, logB bytes.Buffer
-	lA, lB := createTestListeners()
-	lA.keyLogWriter, lB.keyLogWriter = &logA, &logB
-
-	cA, err := lA.dial(getTestRemoteAddr(), nil)
-	assert.NoError(t, err)
-	now := uint64(secondNano)
-	cA.flushStream(cA.Stream(0), now)
-	assert.Nil(t, logged(&logA, cA.connId), "no key before the peer has answered")
-	receive(t, lB, sent(lA)...)
-	receive(t, lA, sent(lB)...)
-	cA.flushStream(cA.Stream(0), now)
-	initCtIdRcvPkt := sent(lA)[0]
-	receive(t, lB, initCtIdRcvPkt)
-	cB, _ := lB.connMap.get(cA.connId)
-
-	// Both sides logged the session key, once, and they agree
-	key := logged(&logA, cA.connId)
-	assert.Equal(t, cA.sndKey, key)
-	assert.Equal(t, key, logged(&logB, cA.connId))
-	assert.Equal(t, 1, strings.Count(logA.String(), "\n"))
-	assert.Equal(t, 1, strings.Count(logB.String(), "\n"))
-
-	// ...and it opens the capture, in both directions
-	p := &payloadHeader{maxPayload: 1452, streamId: 1}
-	fromA, err := cA.encode(p, []byte("hello"), data)
-	assert.NoError(t, err)
-	fromB, err := cB.encode(p, []byte("hi"), data)
-	assert.NoError(t, err)
-
-	out, err := DecryptWithSecrets(initCtIdRcvPkt, false, key)
-	assert.NoError(t, err)
-	assert.Empty(t, userData(out), "InitCtIdRcv carries no stream data")
-	out, err = DecryptWithSecrets(fromA, false, key)
-	assert.NoError(t, err)
-	assert.Equal(t, []byte("hello"), userData(out))
-	out, err = DecryptWithSecrets(fromB, true, key)
-	assert.NoError(t, err)
-	assert.Equal(t, []byte("hi"), userData(out))
 }
 
 func TestListen_WithNetworkConn(t *testing.T) {

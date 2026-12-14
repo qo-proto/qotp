@@ -15,10 +15,11 @@ package main
 
 import (
     "context"
+    "errors"
     "io"
     "log"
 
-    "your/path/qotp"
+    "github.com/qo-proto/qotp"
 )
 
 func main() {
@@ -41,6 +42,9 @@ func main() {
         data, err := stream.Read()
         if err == io.EOF {
             return nil // Stream closed
+        }
+        if errors.Is(err, qotp.ErrConnectionClosed) {
+            return nil // Peer gone; keep serving the others
         }
         if err != nil {
             return err
@@ -90,7 +94,7 @@ only mentions 9 primary RFCs and 48 extensions and informational RFCs, totalling
 * Max RTT: Up to 30 seconds connection timeout (no hard RTT limit; an RTT sample above 30s is logged and discarded)
 * Packet identification: Stream offset (24 or 48-bit) + length (16-bit)
 * Max Payload: `interfaceMTU - 48` (typically 1452 for Ethernet; configurable via `WithMaxPayload`)
-  * Connections start at `conservativeMTU` (1232) and negotiate up via the `maxPayload` field, which a peer sends until it has been acknowledged
+  * Connections start at `conservativeMTU` (1232) and negotiate up via the `maxPayload` field, which a peer sends until it has been acknowledged; data goes out at the negotiated size once the path has carried a packet of it (see Path MTU)
 * Buffer capacity: 16MB send + 16MB receive (configurable constants)
 * Crypto sequence space: 48-bit sequence number per key
   * Separate from transport layer stream offsets
@@ -410,7 +414,7 @@ Note: The author is not a cryptographer. QOTP's approach was chosen for simplici
 
 **Sequence Number Exhaustion**:
 
-- At 2^47 packets a sender ratchets its key and resets the sequence number to 0
+- At 2^47 packets a sender ratchets its key and restarts the sequence number at 1 (0 is the confirmation's)
 - Nonces never repeat under one key: the direction bit separates the peers, the ratchet bounds the packet count
 
 ### Key Ratchet
@@ -422,7 +426,7 @@ exchanged for that:
 next key = SHA3-256("qotp1 ratchet" | key)
 ```
 
-- **Sender**: at sequence number 2^47 it switches to the next key and starts counting from 0
+- **Sender**: at sequence number 2^47 it switches to the next key and starts counting from 1
 - **Receiver**: a Data packet that opens under neither the peer's current key nor its previous one is tried under the next. If that opens it, the next key becomes the current one; the old one is kept for packets still in flight
 - Each direction ratchets on its own
 - The hash is one-way: a key does not reveal the ones before it. A stolen key does reveal the ones after it
@@ -469,17 +473,21 @@ local state and never appears on the wire. Stream IDs use all 32 bits.
 **Path MTU.** `maxPayload` says what the peer's *interface* accepts; it says
 nothing about the path in between, which may black-hole larger packets while
 DF is set and the ICMP that would say so is filtered. The MTU therefore moves
-only on evidence, never on loss:
+only on evidence, never on ordinary loss:
 
-- A connection starts at `conservativeMTU` and is raised to the negotiated size on the peer's word, unconfirmed
-- An ACK for a **first transmission** confirms that size traverses the path. Once confirmed, loss is congestion and never lowers the MTU
-- A packet within `mtuProbeLastAttempts` (2) of giving up is retransmitted at `conservativeMTU`. The retransmit *is* the probe — no separate probe traffic
-- If that probe is acknowledged while the working size was never confirmed, the path cannot carry it: downgrade to `conservativeMTU`, log once, and stay there for the life of the connection. Later `maxPayload` advertisements cannot undo it
-- Only a packet that was cut down for the probe counts: one that was small from the start has failed at no size but its own
+- A connection starts at `conservativeMTU`; the negotiated size is the peer's word, unconfirmed
+- An ACK for a **first transmission** proves that its size traverses the path. Until the negotiated size is proven, data goes out at the largest size proven so far, at least `conservativeMTU`, and one packet at a time at the negotiated size: the probe. The probe is data — no separate probe traffic. Its ACK confirms the size, and from then on every packet is full size
+- A probe's loss is not congestion: it is no loss event and does not back off the RTO. The probe is retransmitted at the proven size, and the next new packet is the next probe
+- A best-effort packet is never the probe, since its loss would not be seen: until the size is confirmed, best-effort data goes out at the proven size
+- A probe lost while packets sent after it got through (by the count or the time threshold, not by a timeout) failed at its size. After `maxRetry` (4) such probes the connection downgrades to `conservativeMTU`, logs a warning, and stays there for its life. Later `maxPayload` advertisements cannot undo it. A probe lost to a timeout does not count, and a confirmed size is never downgraded
+- A packet within `mtuProbeLastAttempts` (2) of giving up is retransmitted at `conservativeMTU`, so that data gets through if the path's MTU shrinks after it was confirmed. That does not move the MTU
 
 Inferring an MTU problem from loss instead, as an earlier version did, made the
 MTU oscillate many times a second on any lossy path and re-split in-flight data
-on every change.
+on every change. Sending at the negotiated size before the path had carried it,
+as the previous version did, lost every full-size packet on a path with a
+smaller MTU (VPN, DS-Lite, PPPoE, 1280-byte links) until the downgrade: 1 MB
+over such a path took 2.34s, and takes 0.25s now.
 
 **Stream header** (streamId + offset, kinds 1-3) is included when:
 - The close flag is set, OR
@@ -520,7 +528,8 @@ The 8-bit receive window rides every packet, not just ACK-carrying ones: it
 describes the whole connection's receive buffer, and a sender blocked by it has
 nothing to acknowledge, so inside the ACK block it would be unreachable exactly
 when it matters. It encodes buffer capacity from 0 to ~893 GB using logarithmic
-encoding with 8 substeps per power of 2:
+encoding with 8 substeps per power of 2: 1 = 128 B, 18 = 1 KB, 98 = 1 MB,
+130 = 16 MB, 255 = about 893 GB.
 
 ### Flow Control and Congestion
 
@@ -600,12 +609,16 @@ inflight_hi = max(min(inflight_hi, in_flight) × 0.85, inflight_hi / 2)
 - **Without a queue**: the loss is the path's or a policer's, and it reduces
   `inflight_hi` to 75%.
 - **Loss test**: every reduction after slow start starts one: the next
-  packets, enough for 4 loss events at the path's loss rate. While it runs,
-  loss without a queue does not reduce again; a probe ends it. If at least
+  packets, enough for 4 loss events at the path's loss rate but no more than
+  65536, and at least two windows and 64 packets. While it runs, loss
+  without a queue does not reduce again; a probe ends it. If at least
   half of the expected events come, the loss stayed and is the path's: up to
   twice its rate is tolerated from then on. A loss event is all that is lost
   within `SRTT/2` of its first loss (TFRC's loss event rate), so a burst is
-  one event.
+  one event. The path's rate is measured over the last 32768 to 65536
+  packets: at 1e-5 loss a shorter window rarely holds two events, the test
+  finds none, and every random loss reduces again, which ratchets the rate
+  down on a long fast path.
 - **Small buffers**: a probe that loses in 2 or more loss events, at more than
   3 times the rate between probes, filled a buffer too small to show as delay:
   its last step is taken back and the bound is reduced as for a congestion
@@ -617,6 +630,8 @@ inflight_hi = max(min(inflight_hi, in_flight) × 0.85, inflight_hi / 2)
   out again is the loss already answered, not a new one (TCP holds ssthresh
   on repeated timeouts, RFC 5681): after an outage the flow is back at its
   rate within 0.2s, not 2 to 3s.
+- An MTU probe's loss is none of these: the packet may only have been too
+  large (see Path MTU).
 
 **Pacing**:
 
@@ -730,7 +745,7 @@ Stream IDs are application-chosen: any 32-bit value.
 **Stream States**:
 - `Open`: Normal read/write operations
 - `Closing` (`IsClosing()`): Close called; the FIN goes out after the queued data and waits for its acknowledgment
-- `Closed` (`IsClosed()`): FIN acknowledged and the peer's FIN read; the loop drops the stream
+- `Closed` (`IsClosed()`): FIN acknowledged and the peer's FIN read; the loop drops the stream. Also once the connection has ended (see Error Handling)
 
 #### Close Protocol
 
@@ -829,8 +844,8 @@ where retransmitting stale data is worse than dropping it.
 - Enables multi-homing (packets from different source addresses)
 
 **Connection Timeout**: 
-- 30 seconds of inactivity (no packets received)
-- Automatic cleanup after timeout
+- 30 seconds of inactivity (no packets received), checked for every connection, also one whose streams have all finished
+- The connection is removed, and its streams report it (see Error Handling)
 - Configured via the `readDeadline` variable
 - Unanswered handshake: the dialing peer re-sends its flight after 1 second,
   then with backoff, and the connection errors after `maxRetry` re-sends (9s
@@ -892,8 +907,8 @@ receive window, and 2 bytes more while it still carries `maxPayload`):
 
 **Total Minimum Overhead** (Data message with payload):
 - Best case: 40 bytes (9 + 6 + 16 + 9 transport header)
-- Typical: 40-50 bytes for data packets
-- 1452-byte packet: ~2.8-3.4% overhead
+- Typical: 40-51 bytes for data packets
+- 1452-byte packet: ~2.8-3.5% overhead
 
 ## Implementation Details
 
@@ -917,8 +932,9 @@ per-component locks:
   `Write`/`Read` vs. the loop's send/receive)
 - `sharedLinkedMap.mu`: the connection and stream maps
 - `conn.mu`: creating a stream vs. cleaning one up
-- Atomics: the stream close flags and settings, the RTT copies, the peer ID
-  and the delivered-bytes counter
+- `Listener.peersMu`: the known peer identities (`AddPeerIdentity`, `DialWithHash`)
+- Atomics: the stream close flags and settings, the RTT copies, the peer ID,
+  the delivered-bytes counter and the connection's close error
 
 The **send path (`Flush` → `flushStream`) runs without `conn.mu`** and mutates
 connection-scalar state (measurements, `dataInFlight`, `phase`, sequence
@@ -932,18 +948,29 @@ copies and the `LatePackets`/`LateBytes` counters are guarded by
 **Crypto Errors**:
 - A packet that cannot be processed (failed authentication, malformed,
   unknown connection, too small) is dropped and logged at debug level.
-  `Listen` and `Loop` return an error only for a failure of the socket.
+  `Listen` returns an error only for a failure of the socket; `Loop` also
+  returns the one its callback returns.
 - Key ratchet: tries the peer's current and previous keys, then its next one
 
 **Buffer Full**:
 - Send: `Write()` returns partial bytes written
 - Receive: packet dropped and counted (`DroppedPackets`/`DroppedBytes`)
 
-**Connection Errors**:
-- RTO exhausted (4 retransmit attempts) and nothing ever acknowledged by the peer: Connection closed with error
-- Handshake unanswered after 4 init re-sends (9s): Connection closed with error
-- Identity key without the expected hash: ignored, the handshake does not proceed
-- 30-second inactivity: Connection closed
+**Connection Errors**: `Flush` ends a connection when
+- RTO exhausted (4 retransmit attempts) and nothing ever acknowledged by the peer
+- Handshake unanswered after 4 init re-sends (5 flights, 9s)
+- 30-second inactivity (nothing received)
+
+It stores an error that wraps the exported `ErrConnectionClosed` and the
+cause. On each of the connection's streams `Read` returns the data still
+received in order, then that error; `Write` returns it, and `IsClosed`
+reports true. `Listen` returns each of those streams, before it reads the
+socket, so a `Loop` callback sees them: once, or twice for a stream with
+data still to read, so that a callback reading once per call gets the data
+and then the error.
+
+An identity key without the expected hash is ignored: the handshake does not
+proceed, and gives up after its 5 flights.
 
 ## Usage Example
 
@@ -963,6 +990,9 @@ listener.Loop(ctx, func(ctx context.Context, stream *qotp.Stream) error {
     data, err := stream.Read()
     if err == io.EOF {
         return nil // Stream closed
+    }
+    if errors.Is(err, qotp.ErrConnectionClosed) {
+        return nil // Connection ended: handshake or retransmits gave up, or 30s silence
     }
     if err != nil {
         return err // Exit loop on error
@@ -1010,10 +1040,13 @@ missing is new.
 // Read returns available in-order data.
 // Returns io.EOF after FIN received and all data delivered.
 // Returns nil data (not error) if no data available yet.
+// If the connection ended first: the data still received in order,
+// then an error that wraps ErrConnectionClosed.
 func (s *Stream) Read() ([]byte, error)
 
 // Write queues data for transmission.
-// Returns io.EOF if stream is closing/closed.
+// Returns io.EOF if stream is closing/closed, and an error that wraps
+// ErrConnectionClosed once the connection has ended.
 // May return partial write if buffer full.
 func (s *Stream) Write(userData []byte) (int, error)
 
@@ -1024,7 +1057,8 @@ func (s *Stream) Close()
 // IsClosing returns true once Close() has been called.
 func (s *Stream) IsClosing() bool
 
-// IsClosed returns true when both directions are fully closed.
+// IsClosed returns true when both directions are fully closed,
+// or the connection has ended.
 func (s *Stream) IsClosed() bool
 
 // Ping queues a best-effort ping packet for RTT measurement.
@@ -1077,9 +1111,6 @@ qotp.WithSeed([64]byte{...})
 
 // Custom network connection (for testing)
 qotp.WithNetworkConn(conn)
-
-// Key logging for Wireshark
-qotp.WithKeyLogWriter(file)
 ```
 
 ## Contributing

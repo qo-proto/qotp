@@ -175,6 +175,18 @@ func (rb *receiver) removeOldestInOrder(streamID uint32) []byte {
 	return result
 }
 
+// hasInOrder reports whether removeOldestInOrder would return data
+func (rb *receiver) hasInOrder(streamID uint32) bool {
+	rb.mu.Lock()
+	defer rb.mu.Unlock()
+	stream := rb.streams[streamID]
+	if stream == nil {
+		return false
+	}
+	off, _, ok := stream.segments.first()
+	return ok && off <= stream.nextInOrder
+}
+
 // =============================================================================
 // Unreliable streams - gap skipping
 // =============================================================================
@@ -228,22 +240,14 @@ func (rb *receiver) bytesReceived() uint64 {
 	return rb.received
 }
 
-func (rb *receiver) lateStats(streamID uint32) (packets uint64, bytes uint64) {
+// stats is a copy of the stream's counters, zero once it is gone
+func (rb *receiver) stats(streamID uint32) reassemblyBuffer {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 	if s := rb.streams[streamID]; s != nil {
-		return s.latePackets, s.lateBytes
+		return reassemblyBuffer{latePackets: s.latePackets, lateBytes: s.lateBytes, droppedPackets: s.droppedPackets, droppedBytes: s.droppedBytes}
 	}
-	return 0, 0
-}
-
-func (rb *receiver) dropStats(streamID uint32) (packets uint64, bytes uint64) {
-	rb.mu.Lock()
-	defer rb.mu.Unlock()
-	if s := rb.streams[streamID]; s != nil {
-		return s.droppedPackets, s.droppedBytes
-	}
-	return 0, 0
+	return reassemblyBuffer{}
 }
 
 // =============================================================================

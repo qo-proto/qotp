@@ -3,36 +3,24 @@
 package qotp
 
 import (
-	"net"
 	"net/netip"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-const (
-	// IP_DONTFRAGMENT controls the Don't Fragment (DF) bit.
-	// It's the same code point for both IPv4 and IPv6 on Windows.
-	IP_DONTFRAGMENT = 14
+// IP_DONTFRAGMENT (14) controls the DF bit, the same code point for IPv4 and
+// IPv6; x/sys/windows does not define it. The pktinfo options both enable
+// reporting and tag the control message.
+var (
+	dfV4      = [3]int{windows.IPPROTO_IP, 14, 1}
+	dfV6      = [3]int{windows.IPPROTO_IPV6, 14, 1}
+	pktInfoV4 = [3]int{windows.IPPROTO_IP, windows.IP_PKTINFO, 1}
+	pktInfoV6 = [3]int{windows.IPPROTO_IPV6, windows.IPV6_PKTINFO, 1}
 )
 
-// based on: https://github.com/quic-go/quic-go/blob/d540f545b0b70217220eb0fbd5278ece436a7a20/sys_conn_df_windows.go
-func setDontFragment(conn *net.UDPConn) error {
-	rawConn, err := conn.SyscallConn()
-	if err != nil {
-		return err
-	}
-
-	var errDFIPv4, errDFIPv6 error
-	if err := rawConn.Control(func(fd uintptr) {
-		errDFIPv4 = windows.SetsockoptInt(windows.Handle(fd), windows.IPPROTO_IP, IP_DONTFRAGMENT, 1)
-		errDFIPv6 = windows.SetsockoptInt(windows.Handle(fd), windows.IPPROTO_IPV6, IP_DONTFRAGMENT, 1)
-	}); err != nil {
-		return err
-	}
-
-	logDFResult(errDFIPv4, errDFIPv6)
-	return nil
+func setsockoptInt(fd uintptr, level, opt, value int) error {
+	return windows.SetsockoptInt(windows.Handle(fd), level, opt, value)
 }
 
 // =============================================================================
@@ -59,29 +47,6 @@ const (
 
 // Room for one IPv6 pktinfo control message, which is the larger of the two.
 var pktInfoOobSize = cmsgSpace(sizeofIn6Pktinfo)
-
-// enablePktInfo asks the stack to report, with every datagram, the address it
-// was actually sent to. On Windows the same option name enables reporting and
-// tags the control message.
-func enablePktInfo(conn *net.UDPConn) error {
-	rawConn, err := conn.SyscallConn()
-	if err != nil {
-		return err
-	}
-	var errIPv4, errIPv6 error
-	if err := rawConn.Control(func(fd uintptr) {
-		errIPv4 = windows.SetsockoptInt(windows.Handle(fd), windows.IPPROTO_IP, windows.IP_PKTINFO, 1)
-		errIPv6 = windows.SetsockoptInt(windows.Handle(fd), windows.IPPROTO_IPV6, windows.IPV6_PKTINFO, 1)
-	}); err != nil {
-		return err
-	}
-	// A v4-only or v6-only socket rejects the other family's option; one
-	// working is enough.
-	if errIPv4 != nil && errIPv6 != nil {
-		return errIPv4
-	}
-	return nil
-}
 
 // parseLocalAddr pulls the datagram's destination address out of the control
 // messages. Returns the zero Addr if it is not there, which leaves the reply's

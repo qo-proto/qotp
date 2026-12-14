@@ -309,6 +309,47 @@ func TestStream_Retransmission_MaxRetriesRemovesConnection(t *testing.T) {
 	// connection is removed
 	connA.listener.Flush(((200 + 400 + 800 + 1600 + 1600) * msNano) + 5)
 	assert.Equal(t, 0, connA.listener.connMap.size(), "connection should be removed after max retries")
+
+	// The application learns it: Listen returns the stream once, and Read,
+	// Write and IsClosed tell
+	s, err := connA.listener.Listen(0, 0)
+	assert.NoError(t, err)
+	assert.Same(t, streamA, s)
+	assert.Empty(t, connA.listener.dropped)
+	_, err = streamA.Read()
+	assert.ErrorIs(t, err, ErrConnectionClosed)
+	assert.ErrorContains(t, err, "max retry attempts exceeded")
+	_, err = streamA.Write(data)
+	assert.ErrorIs(t, err, ErrConnectionClosed)
+	assert.True(t, streamA.IsClosed())
+}
+
+// A peer that never answers the handshake: after five flights the dialing
+// side gives up, and the stream the application wrote to says so
+func TestStream_HandshakeGivesUp(t *testing.T) {
+	lAlice, _ := createTestListeners()
+	conn, err := lAlice.dial(getTestRemoteAddr(), nil)
+	assert.NoError(t, err)
+	s := conn.Stream(0)
+	_, err = s.Write([]byte("hello"))
+	assert.NoError(t, err)
+
+	flights := 0
+	for now := uint64(secondNano); now < 20*secondNano && lAlice.connMap.size() > 0; now += 100 * msNano {
+		lAlice.Flush(now)
+		if len(sent(lAlice)) > 0 {
+			flights++
+		}
+	}
+	assert.Equal(t, int(maxRetry+1), flights)
+	assert.Equal(t, 0, lAlice.connMap.size())
+
+	got, err := lAlice.Listen(0, 0)
+	assert.NoError(t, err)
+	assert.Same(t, s, got)
+	_, err = s.Read()
+	assert.ErrorIs(t, err, ErrConnectionClosed)
+	assert.ErrorContains(t, err, "handshake")
 }
 
 // =============================================================================
@@ -435,6 +476,50 @@ func TestStream_Close_ReceiverInitiated(t *testing.T) {
 	_, err = streamA.Read()
 	assert.Equal(t, io.EOF, err)
 	assert.False(t, streamA.IsClosing())
+}
+
+// A request, a reply, both sides close: Bob's stream is cleaned up and his
+// connection has none left. Silence for longer than readDeadline still ends
+// it, as it ends a connection with streams.
+func TestStream_Close_FinishedConnectionTimesOut(t *testing.T) {
+	connA, listenerB, connPair := setupStreamTest(t)
+	listenerA := connA.listener
+	streamA := connA.getOrCreateStream(0)
+	_, err := streamA.Write([]byte("request"))
+	assert.NoError(t, err)
+	streamA.Close()
+
+	var streamB *Stream
+	for range 30 {
+		listenerA.Flush(connPair.Conn1.localTime)
+		_, err = connPair.senderToRecipientAll()
+		assert.NoError(t, err)
+		for range 5 {
+			if s, _ := listenerB.Listen(minDeadline, connPair.Conn2.localTime); s != nil && streamB == nil {
+				streamB = s
+				_, err = streamB.Read()
+				assert.NoError(t, err)
+				_, err = streamB.Write([]byte("reply"))
+				assert.NoError(t, err)
+				streamB.Close()
+			}
+		}
+		listenerB.Flush(connPair.Conn2.localTime)
+		_, err = connPair.recipientToSenderAll()
+		assert.NoError(t, err)
+		for range 5 {
+			listenerA.Listen(minDeadline, connPair.Conn1.localTime)
+		}
+	}
+	connB, ok := listenerB.connMap.get(connA.connId)
+	assert.True(t, ok)
+	assert.Equal(t, 0, connB.streams.size(), "Bob's stream is finished and cleaned up")
+
+	later := max(connPair.Conn1.localTime, connPair.Conn2.localTime) + readDeadline + secondNano
+	listenerA.Flush(later)
+	listenerB.Flush(later)
+	assert.Equal(t, 0, listenerA.connMap.size())
+	assert.Equal(t, 0, listenerB.connMap.size(), "a connection without streams times out too")
 }
 
 // =============================================================================

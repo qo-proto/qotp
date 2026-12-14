@@ -2,10 +2,8 @@ package qotp
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/netip"
 	"time"
 )
@@ -15,15 +13,21 @@ import (
 // =============================================================================
 
 // Listen reads and processes one packet. Returns the stream that received
-// data, or nil on timeout or for a packet that carried none. An error is a
-// failure of the socket, never of a packet.
+// data, or nil on timeout or for a packet that carried none. A stream of a
+// connection that ended comes first, without a read (see dropConn). An
+// error is a failure of the socket, never of a packet.
 func (l *Listener) Listen(timeoutNano uint64, nowNano uint64) (*Stream, error) {
+	if len(l.dropped) > 0 { // see dropConn
+		s := l.dropped[0]
+		l.dropped = l.dropped[1:]
+		return s, nil
+	}
+
 	n, rAddr, lAddr, elapsedNano, err := l.localConn.ReadFromUDPAddrPort(l.readBuf, timeoutNano, nowNano)
 	nowNano += elapsedNano // the arrival time
 
 	if err != nil {
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
+		if isTimeout(err) {
 			return nil, nil
 		}
 		slog.Error("Listen/Error", slog.Any("error", err))
@@ -98,18 +102,25 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 	l.expireHalfOpen(nowNano)
 
 	minPacing := minDeadline
-	if l.connMap.size() == 0 {
-		return minPacing
-	}
 
 	startStreamID := l.currentStreamID
 
 	for _, c := range l.connMap.iterator(l.currentConnID) {
+		// Checked for every connection, also one whose streams have all
+		// finished: nothing else would ever remove it
+		if c.lastReadTimeNano != 0 && nowNano > c.lastReadTimeNano+readDeadline {
+			slog.Info("close connection, timeout",
+				slog.Uint64("now", nowNano),
+				slog.Uint64("last", c.lastReadTimeNano))
+			l.dropConn(c, fmt.Errorf("nothing received for %v", time.Duration(readDeadline)))
+			return minPacing
+		}
+
 		for _, stream := range c.streams.iterator(startStreamID) {
 			dataSent, pacingNano, err := c.flushStream(stream, nowNano)
 			if err != nil {
 				slog.Info("closing connection", slog.Any("err", err))
-				l.connMap.remove(c.connId)
+				l.dropConn(c, err)
 				return minPacing
 			}
 
@@ -126,14 +137,6 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 				return 0
 			}
 
-			if c.lastReadTimeNano != 0 && nowNano > c.lastReadTimeNano+readDeadline {
-				slog.Info("close connection, timeout",
-					slog.Uint64("now", nowNano),
-					slog.Uint64("last", c.lastReadTimeNano))
-				l.connMap.remove(c.connId)
-				return minPacing
-			}
-
 			if pacingNano < minPacing {
 				minPacing = pacingNano
 			}
@@ -144,6 +147,23 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 	l.currentConnID = nil
 	l.currentStreamID = nil
 	return minPacing
+}
+
+// dropConn ends a connection that cannot go on. Its streams learn why from
+// Read and Write, and Listen returns each of them, so a callback that only
+// looks at the streams it is given sees them too: once, or twice for a
+// stream with data still to read, which one Read takes in full, so that a
+// callback reading once per call gets the data and then the error.
+func (l *Listener) dropConn(c *Conn, cause error) {
+	err := fmt.Errorf("%w: %w", ErrConnectionClosed, cause)
+	c.closeErr.Store(&err)
+	for _, s := range c.streams.iterator(nil) {
+		l.dropped = append(l.dropped, s)
+		if c.rcv.hasInOrder(s.streamID) {
+			l.dropped = append(l.dropped, s)
+		}
+	}
+	l.connMap.remove(c.connId)
 }
 
 // Loop runs until the context is cancelled or an error occurs. The callback

@@ -18,9 +18,9 @@ const (
 	ipOverhead      = 48   // IPv6 worst case (IPv4 is 28)
 	conservativeMTU = 1232 // IPv6 minimum link MTU (1280) minus ipOverhead; hard floor
 
-	// A packet this close to giving up is retransmitted at conservativeMTU:
-	// if that gets through where the working size did not, the path cannot
-	// carry the working size. Ordinary loss never moves the MTU.
+	// A packet this close to giving up is retransmitted at conservativeMTU,
+	// so data still gets through when the path's MTU shrinks after its size
+	// was confirmed (see conn.observeMTU). Loss never moves the MTU.
 	mtuProbeLastAttempts = 2
 	filterLen            = 10 // rolling window of the min-RTT and max-bandwidth filters
 )
@@ -100,14 +100,13 @@ var (
 	queuePeakMin    = uint64(300 * 1000)
 	floorPeriodNano = uint64(5 * secondNano)
 	queueJitterGain = uint64(6)
-	// Random loss also falls while a queue shows: up to clearLossGain times
-	// the loss rate without one is credited, at most lossCreditMax packets
-	clearLossGain = 2.0
-	lossCreditMax = 3.0
-	// If the loss rate with a queue showing is below lossCorrelationPct of
-	// the rate without one, the queue does not cause it (jitter passes for
-	// a queue): its loss is judged as loss without a queue
-	lossCorrelationPct       = uint64(200)
+	// Random loss also falls while a queue shows: up to randomLossRatio
+	// times the loss rate without one is random. That much is credited, at
+	// most lossCreditMax packets; and if the loss rate with a queue showing
+	// stays below it, the queue does not cause the loss (jitter passes for a
+	// queue), which is then judged as loss without a queue
+	randomLossRatio          = uint64(2)
+	lossCreditMax            = 3.0
 	correlationWindowPackets = uint64(65536)
 	correlationMinPackets    = uint64(1000)
 	// Loss without a queue is the path's or a policer's, and slowing down
@@ -119,10 +118,13 @@ var (
 	// (TFRC, RFC 5348), so a burst is one. The rate that stayed averages
 	// this test and the ones before; up to persistGain times it is then
 	// tolerated, with a credit of what persistHorizon packets lose at it.
+	// The path's rate and the test are capped at pathWindowPackets: at 1e-5
+	// loss a shorter window rarely holds two events, the test then finds
+	// none, and every random loss reduces again.
 	lossTestBetaPct    = uint64(75)
 	lossTestEvents     = uint64(4)
 	lossTestMinPackets = uint64(64)
-	pathWindowPackets  = uint64(16384)
+	pathWindowPackets  = uint64(65536)
 	persistGain        = 2.0
 	persistHorizon     = 4096.0
 	persistCreditMin   = 8.0
@@ -157,8 +159,8 @@ var (
 	minDeadline  = uint64(100 * msNano)
 	readDeadline = uint64(30 * secondNano)
 	// A dialed peer keeps an unfinished handshake for as long as the dialing
-	// peer may still finish it: five sends at maxRTO
-	halfOpenDeadline = uint64(10 * secondNano)
+	// peer may still finish it: all its sends at maxRTO
+	halfOpenDeadline = uint64(maxRetry+1) * maxRTO
 
 	rttMinTTLNano = uint64(10 * secondNano)
 )
@@ -255,8 +257,8 @@ type measurements struct {
 	srttRound, srttPrevRound uint64
 	rttDev                   uint64 // deviation of the round trip, smoothed over 32 samples
 
-	// Loss while a queue shows and while none does (see lossCorrelationPct),
-	// and the credit against the first (see clearLossGain)
+	// Loss while a queue shows and while none does, and the credit against
+	// the first (see randomLossRatio)
 	queue, clear lossCount
 	lossCredit   float64
 
@@ -569,7 +571,7 @@ func (m *measurements) isCongestion(lost, mss uint64) bool {
 	queue := m.queueShows()
 	if queue {
 		if m.clear.sent > 0 {
-			m.lossCredit = min(m.lossCredit+clearLossGain*float64(lost+1)*float64(m.clear.lost)/float64(m.clear.sent), lossCreditMax)
+			m.lossCredit = min(m.lossCredit+float64(randomLossRatio)*float64(lost+1)*float64(m.clear.lost)/float64(m.clear.sent), lossCreditMax)
 		}
 		m.queue.add(lost, event, 0)
 	} else if m.acked.timeNano > m.lossEpochNano+2*m.srtt {
@@ -630,13 +632,13 @@ func (m *measurements) isCongestion(lost, mss uint64) bool {
 }
 
 // lossFollowsQueue reports whether loss is more frequent while a queue
-// shows than while none does (see lossCorrelationPct); without enough of
+// shows than while none does (see randomLossRatio); without enough of
 // both to tell, it is taken to be
 func (m *measurements) lossFollowsQueue() bool {
 	if m.queue.sent < correlationMinPackets || m.clear.sent < correlationMinPackets || m.clear.lost == 0 {
 		return true
 	}
-	return m.queue.lost*m.clear.sent*100 >= lossCorrelationPct*m.clear.lost*m.queue.sent
+	return m.queue.lost*m.clear.sent >= randomLossRatio*m.clear.lost*m.queue.sent
 }
 
 // startLossTest begins the test that follows a reduction (see

@@ -20,7 +20,7 @@ func TestLinkedMap_New(t *testing.T) {
 	assert.NotNil(t, lm.items)
 	assert.NotNil(t, lm.head)
 	assert.NotNil(t, lm.tail)
-	assert.Equal(t, 0, lm.len)
+	assert.Equal(t, 0, lm.size())
 	assert.Equal(t, lm.tail, lm.head.next)
 	assert.Equal(t, lm.head, lm.tail.prev)
 }

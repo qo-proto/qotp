@@ -32,8 +32,6 @@ type udpNetworkConn struct {
 	// Scratch buffer for the destination-address control message; nil when
 	// the platform cannot report it or the socket is bound to one address
 	oob []byte
-	// Scratch for readPrecise
-	pollFd [1]pollFd
 }
 
 func NewUDPNetworkConn(conn *net.UDPConn) NetworkConn {
@@ -161,4 +159,38 @@ func logDFResult(errIPv4, errIPv6 error) {
 	case errIPv4 != nil && errIPv6 != nil:
 		slog.Error("setting DF failed for both IPv4 and IPv6")
 	}
+}
+
+// setBoth sets a socket option for IPv4 and for IPv6, each {level, option,
+// value}. A socket of one family rejects the other's option, so the two
+// results are separate; err is a failure to reach the socket at all.
+func setBoth(conn *net.UDPConn, v4, v6 [3]int) (errV4, errV6, err error) {
+	rawConn, err := conn.SyscallConn()
+	if err != nil {
+		return nil, nil, err
+	}
+	err = rawConn.Control(func(fd uintptr) {
+		errV4 = setsockoptInt(fd, v4[0], v4[1], v4[2])
+		errV6 = setsockoptInt(fd, v6[0], v6[1], v6[2])
+	})
+	return errV4, errV6, err
+}
+
+func setDontFragment(conn *net.UDPConn) error {
+	errV4, errV6, err := setBoth(conn, dfV4, dfV6)
+	if err == nil {
+		logDFResult(errV4, errV6)
+	}
+	return err
+}
+
+// enablePktInfo asks the kernel to report, with every datagram, the address it
+// was actually sent to. Without it a wildcard-bound socket cannot know which
+// of the host's addresses a peer used. One family working is enough.
+func enablePktInfo(conn *net.UDPConn) error {
+	errV4, errV6, err := setBoth(conn, pktInfoV4, pktInfoV6)
+	if err == nil && errV4 != nil && errV6 != nil {
+		return errV4
+	}
+	return err
 }

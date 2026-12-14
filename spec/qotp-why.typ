@@ -177,7 +177,7 @@ key the same packet, so a repeat reuses no nonce for
 anything else.
 
 *Handshake packets carry no stream data.* InitCtIdRcv
-has room for 100 bytes of it. Using that room would
+has room for 102 bytes of it. Using that room would
 put the message type into the send buffer, and make
 "which packet carries the ciphertext when this is
 re-sent" a question. A Data packet goes out with it
@@ -226,19 +226,41 @@ with Don't Fragment set such a link drops the packet
 and often nobody hears the ICMP error. Full-size
 packets then vanish while small ones pass.
 
-The reference implementation detects that without probe
-traffic. A packet that has failed repeatedly is
-retransmitted at 1232 for its last two attempts. If one
-of those is acknowledged while no full-size first
-transmission ever was, the working size was never
-viable on this path, and the connection drops to 1232
-for its whole life. That takes a packet that was cut
-down for the probe: one that was small from the start
-has failed at no size but its own. A size that was once confirmed by
-an ACK is never downgraded: after that, loss is
-congestion, not an MTU problem. Only first
-transmissions confirm a size, because an ACK for a
-retransmit could answer any of the sends.
+So the reference implementation does not take the size
+on trust. Until an ACK for a first transmission shows
+that the path carries it, data goes out at the largest
+size an ACK has shown, 1232 at first, and one packet at
+a time at the agreed size: the probe. It is real data,
+so finding the size costs no packets. Its ACK confirms
+the size, and from then every packet is full size. Only
+first transmissions confirm a size, because an ACK for
+a retransmit could answer any of the sends.
+
+A lost probe is not congestion: it counts as no loss,
+does not back off the timer, and goes out again at the
+size shown, while the next packet becomes the probe. A
+probe lost while packets sent after it got through
+failed where they did not, and after four of those the
+connection drops to 1232 for its whole life. One lost
+to a timeout does not count: everything else may have
+been lost with it. A size once confirmed is never
+downgraded: after that, loss is congestion, not an MTU
+problem. A best-effort packet is never the probe, as
+its loss would not be seen: it waits at the size shown.
+
+Taken on trust, the size cost every connection on such
+a path, a VPN, DS-Lite, PPPoE or a 1280-byte link, its
+first data: the initial window vanished, and the
+fall-back to 1232 came on a packet's fourth send, about
+2.3 s whatever the rate. Confirmed first, 1 MB takes
+0.25 s there, and 0.014 s instead of 1.73 on a 1 Gbit/s
+LAN; normal paths are unchanged, and 800 connections
+on lossy links saw no false downgrade.
+
+From its fourth send on a packet still goes out at
+1232, so that data gets through if the path's MTU
+shrinks after the size was confirmed. That no longer
+changes the connection's size.
 
 = A.4 What rides on every packet
 
@@ -351,10 +373,12 @@ with an immediate window announcement, since the peer
 evidently believes the window is larger than it is.
 
 The dropped packet is never acknowledged, so the sender
-retransmits it. Counted naively, five such retransmits
-into a full buffer would end the connection after about
-five seconds of the receiving application not reading.
-So while the window is closed the sender retransmits
+retransmits it. Into a full buffer every such
+retransmit is dropped again and times out, and every
+timeout adds a doubling to the wait of every packet
+(A.6), up to two seconds, while the receiving
+application merely does not read. So while the window
+is closed the sender retransmits
 only its lowest unacknowledged offset. Everything below
 that offset is acknowledged, so that packet is the
 receiver's next in-order byte, or a duplicate whose ACK
@@ -456,6 +480,16 @@ that stays silent for 30 s is ended by the read
 deadline, as QUIC's idle timeout does. Silence ends a
 connection, not loss.
 
+However a connection ends, by the read deadline, by a
+packet out of attempts while the peer has acknowledged
+nothing, or by a handshake after five flights, about
+9 s without a reply, an application waiting for its
+data would not otherwise learn of it. So its streams
+say why: a read returns what arrived in order and then
+the cause, a write the cause, and the loop hands each
+stream to the application again, twice if data is left
+to read, so that one read per call meets the cause.
+
 Each peer takes its first RTT sample from the
 handshake: Snd from its requests to the first reply,
 none if it re-sent them; Rcv from the later of its
@@ -486,8 +520,8 @@ safe: the same nonce with the same plaintext reveals
 nothing new, and every field that went stale, the
 piggybacked ACK, the window, a key update, is already
 handled as a duplicate or a stale snapshot. What
-prevents it is the MTU: a downgrade splits a packet in
-flight into two smaller ones, and ciphertext cannot be
+prevents it is the MTU: a packet resent at a smaller
+size (A.3) is split into two, and ciphertext cannot be
 split.
 
 Those splits are the only source of overlapping
@@ -705,6 +739,21 @@ of 100 Mbit/s; counted in events, 54. Where other flows
 keep a shared policer dropping, the test sees that too,
 and the flow takes a share nearer to theirs.
 
+The path's loss rate is taken over at most its last
+65536 packets, and a test is no longer unless two
+windows are. Rare loss needs
+that length: at 0.001% a window of 16384 packets rarely
+held two loss events, the test found none, and every
+random loss reduced the bound to 75%, so on long fast
+paths the rate ratcheted down. With 65536, a path of
+200 Mbit/s, 90 ms and 0.005% loss no longer collapsed,
+one of 300 Mbit/s at 0.001% carried 210 to 237 Mbit/s
+instead of 161, and a geostationary link of 25 Mbit/s
+with 0.05% loss held 17 to 19 instead of anywhere from
+2 to 20. The cost is on that link: a TCP flow next to
+this one keeps 60% of what it gets next to another TCP
+flow, 79% before.
+
 A buffer of a millisecond or two shows neither as
 delay nor as a queue when the loss is reported, but it
 shows in a probe. A probe whose packets lose in two
@@ -768,8 +817,9 @@ touched without locks. Application goroutines reach the
 connection only through the send and receive buffers,
 each behind its own mutex, the connection and stream
 maps, also locked, and a few atomics: the stream close
-flags, the counters, the RTT and peer ID copies, and
-the per-stream settings the application may change
+flags, the counters, the RTT and peer ID copies, the
+error a connection ended with, and the per-stream
+settings the application may change
 while the loop runs. That is the whole concurrency model, and
 it is why the loop can be reasoned about as sequential
 code.
@@ -795,7 +845,7 @@ implementation may change any of them; these are the
 reference implementation's, with their provenance.
 
 #table(
-  columns: (auto, 1fr),
+  columns: (1fr, 2fr),
   [*value*], [*why this one*],
   [initial RTO, 200 ms],
   [the estimate before any RTT sample; RFC 6298's 1 s would stall the first loss recovery on a fast path],
@@ -815,6 +865,8 @@ reference implementation's, with their provenance.
   [TCP Veno's threshold for a loss to be congestion (A.11)],
   [loss rate, 5% of 256 to 512 packets],
   [above it loss is congestion whatever the delay says (A.11), 10% from a window of 30 packets; the counters are halved at 512],
+  [path loss window, 65536 packets],
+  [the path's loss rate and the longest loss test (A.11); with 16384, loss of 0.001% rarely showed two loss events, and every random loss reduced the bound],
   [min-RTT trusted, 10 s],
   [BBR's RTProp window; a minimum older than this may belong to a path that has since changed],
   [bandwidth filter, 10 rounds],

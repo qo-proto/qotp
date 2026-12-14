@@ -188,12 +188,10 @@ func encryptPacket(
 	isInitiator bool,
 	packetData []byte,
 ) ([]byte, error) {
+	// An unencrypted type's -1 matches no ciphertext length
 	hdrLen := aadLen(msgType)
-	if hdrLen < 0 {
-		return nil, errors.New("unsupported message type")
-	}
 	if key == nil || len(ct) != hdrLen-minDataSizeHdr {
-		return nil, errors.New("handshake keys cannot be nil")
+		return nil, errors.New("unsupported message type, or nil key")
 	}
 
 	header := make([]byte, hdrLen)
@@ -336,37 +334,4 @@ func decryptSnWithoutMAC(key, nonce, encoded []byte) (uint64, error) {
 func calcDataOverhead(ack *ack, offset uint64) int {
 	isExtend := (ack != nil && ack.offset > 0xFFFFFF) || offset > 0xFFFFFF
 	return calcProtoOverhead(ack != nil, true, isExtend, false) + minDataSizeHdr + footerDataSize
-}
-
-// DecryptWithSecrets decrypts one captured packet with the session key from
-// a WithKeyLogWriter key log. isInitiator is the side the packet was sent
-// to. The unencrypted handshake messages yield an empty payload. Debugging
-// only.
-func DecryptWithSecrets(encData []byte, isInitiator bool, sharedSecret []byte) ([]byte, error) {
-	if len(encData) < minPacketSize {
-		return nil, fmt.Errorf("packet too small: need %d bytes, got %d", minPacketSize, len(encData))
-	}
-
-	header := encData[0]
-	if version := header & 0x1F; version != cryptoVersion {
-		return nil, fmt.Errorf("unsupported protocol version: %d", version)
-	}
-	msgType := cryptoMsgType(header >> 5)
-
-	switch msgType {
-	case initCtIdRcv: // only ever sent to the dialed peer
-		isInitiator = false
-	case data:
-	default: // key material only, in the clear
-		return []byte{}, nil
-	}
-	if sharedSecret == nil {
-		return nil, fmt.Errorf("no secret given for message type %d", msgType)
-	}
-
-	packetData, _, err := decryptPacket(msgType, encData, isInitiator, sharedSecret)
-	if err != nil {
-		return nil, fmt.Errorf("decryption failed: %w", err)
-	}
-	return packetData, nil
 }

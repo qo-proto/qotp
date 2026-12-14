@@ -1368,13 +1368,21 @@ func TestConn_MaxPayload_UntilAcknowledged(t *testing.T) {
 	receive(t, lBob, acks...)
 	assert.False(t, connBob.maxPayloadDue)
 
-	// From here Bob's packets are without it, as large as before, and Alice
-	// keeps the MTU she has
+	// From here Bob's packets are without it. What the retransmit left of
+	// the lost packet goes first; then new data, as large as before: the
+	// path has not carried that size yet, so the packet is the probe (see
+	// observeMTU). Alice keeps the MTU she has.
+	connBob.nextWriteTime = 0
+	connBob.flushStream(s, now)
+	rest := sent(lBob)[0]
+	assert.Less(t, len(rest), testMaxPayload)
+	assert.Equal(t, uint16(0), headerOf(t, connBob, rest).maxPayload)
 	connBob.nextWriteTime = 0
 	connBob.flushStream(s, now)
 	next := sent(lBob)[0]
 	assert.Len(t, next, testMaxPayload)
 	assert.Equal(t, uint16(0), headerOf(t, connBob, next).maxPayload)
+	assert.True(t, connBob.mtuProbeOut)
 	receive(t, lAlice, next)
 	assert.Equal(t, testMaxPayload, connAlice.mtu)
 }
@@ -1533,41 +1541,147 @@ func TestConn_MTU_LossAloneDoesNotLowerIt(t *testing.T) {
 	assert.False(t, c.mtuDowngraded)
 }
 
-// A packet that only got through once shrunk, on a size never seen to work,
-// is what an MTU black hole looks like, and is the one thing that lowers it.
-func TestConn_MTU_DowngradesWhenOnlySmallGetsThrough(t *testing.T) {
+// Until the path has carried the negotiated size, data goes out at the size
+// it has carried, and one packet at a time at the negotiated size: the probe.
+// Its ACK confirms the size, and from then on every packet is that large.
+func TestConn_MTU_ProbeOneAtATime(t *testing.T) {
+	lAlice, lBob, connAlice, connBob := testHandshake(t)
+	s := connBob.Stream(0)
+	now := uint64(secondNano)
+	sent(lAlice)
+	sent(lBob)
+	assert.Equal(t, testMaxPayload, connBob.mtu)
+	assert.Less(t, connBob.mtuConfirmed, connBob.mtu, "the handshake proves no size")
+
+	_, err := s.Write(createTestData(4 * testMaxPayload))
+	assert.NoError(t, err)
+	var pkts [][]byte
+	for range 3 {
+		connBob.nextWriteTime = 0
+		connBob.flushStream(s, now)
+		pkts = append(pkts, sent(lBob)...)
+	}
+	assert.Len(t, pkts, 3)
+	assert.Len(t, pkts[0], testMaxPayload, "the probe")
+	assert.True(t, connBob.mtuProbeOut)
+	assert.Len(t, pkts[1], conservativeMTU, "the rest at the size proven, the floor")
+	assert.Len(t, pkts[2], conservativeMTU)
+
+	// The probe's ACK confirms the size. (Alice's first acknowledgement is
+	// for Bob's handshake answer, the second for the probe.)
+	receive(t, lAlice, pkts[0])
+	for range 2 {
+		connAlice.flushStream(connAlice.Stream(0), now)
+	}
+	receive(t, lBob, sent(lAlice)...)
+	assert.Equal(t, testMaxPayload, connBob.mtuConfirmed)
+	assert.False(t, connBob.mtuProbeOut)
+	connBob.nextWriteTime = 0
+	connBob.flushStream(s, now)
+	assert.Len(t, sent(lBob)[0], testMaxPayload)
+}
+
+// A connection that times out with data Bob has not read yet: Listen hands
+// him the stream twice, so reading once per call gets the data, then the
+// error
+func TestConn_DroppedStreamDeliversDataThenError(t *testing.T) {
+	lAlice, lBob, connAlice, connBob := testHandshake(t)
+	sent(lAlice)
+	sent(lBob)
+	now := uint64(secondNano)
+
+	_, err := connAlice.Stream(0).Write([]byte("last words"))
+	assert.NoError(t, err)
+	connAlice.flushStream(connAlice.Stream(0), now)
+	for _, pkt := range sent(lAlice) {
+		_, err := lBob.receive(pkt, getTestRemoteAddr(), netip.Addr{}, now)
+		assert.NoError(t, err)
+	}
+	s := connBob.Stream(0)
+
+	lBob.Flush(now + readDeadline + 1)
+	assert.Equal(t, 0, lBob.connMap.size())
+
+	got, err := lBob.Listen(0, 0)
+	assert.NoError(t, err)
+	assert.Same(t, s, got)
+	data, err := got.Read()
+	assert.NoError(t, err)
+	assert.Equal(t, []byte("last words"), data)
+
+	got, err = lBob.Listen(0, 0)
+	assert.NoError(t, err)
+	assert.Same(t, s, got)
+	_, err = got.Read()
+	assert.ErrorIs(t, err, ErrConnectionClosed)
+	assert.ErrorContains(t, err, "nothing received")
+	assert.Empty(t, lBob.dropped)
+}
+
+// A best-effort packet is no probe: its loss would never be seen, and it
+// goes out at the size proven
+func TestConn_MTU_UnreliableIsNoProbe(t *testing.T) {
+	lAlice, lBob, _, connBob := testHandshake(t)
+	s := connBob.Stream(0)
+	s.SetReliable(false)
+	sent(lAlice)
+	sent(lBob)
+
+	_, err := s.Write(createTestData(2 * testMaxPayload))
+	assert.NoError(t, err)
+	connBob.flushStream(s, uint64(secondNano))
+	pkts := sent(lBob)
+	assert.Len(t, pkts, 1)
+	assert.Len(t, pkts[0], conservativeMTU)
+	assert.False(t, connBob.mtuProbeOut)
+}
+
+// A packet no larger than the size proven is no probe: its loss says nothing
+// about the MTU, and it does not hold back the next probe
+func TestConn_MTU_SmallPacketIsNoProbe(t *testing.T) {
+	lAlice, lBob, _, connBob := testHandshake(t)
+	s := connBob.Stream(0)
+	sent(lAlice)
+	sent(lBob)
+
+	_, err := s.Write([]byte("small"))
+	assert.NoError(t, err)
+	connBob.flushStream(s, uint64(secondNano))
+	assert.Len(t, sent(lBob), 1)
+	assert.False(t, connBob.mtuProbeOut)
+}
+
+// A probe that later packets overtook failed where they got through. After
+// maxRetry of them the path is taken not to carry the size. A probe lost to a
+// timeout is no such evidence: everything else may have been lost with it.
+func TestConn_MTU_DowngradesAfterOvertakenProbes(t *testing.T) {
 	c := createTestConn(true, true)
 	c.mtu = 1400 // raised on the peer's word, unconfirmed
 
-	c.observeMTU(&sendPacket{wireLen: conservativeMTU, sentCount: maxRetry - mtuProbeLastAttempts, shrunk: true})
+	for range 2 * maxRetry {
+		c.onProbeLost(false)
+	}
+	assert.Equal(t, 1400, c.mtu, "timeouts are no evidence")
 
+	for range maxRetry - 1 {
+		c.onProbeLost(true)
+	}
+	assert.Equal(t, 1400, c.mtu)
+	c.onProbeLost(true)
 	assert.Equal(t, conservativeMTU, c.mtu)
 	assert.True(t, c.mtuDowngraded)
 }
 
-// A packet that was small from the start has failed at no size but its own:
-// that it took several attempts says nothing about the MTU. On a path slower
-// than the RTO the first packets of a connection are such packets.
-func TestConn_MTU_SmallPacketIsNoProbe(t *testing.T) {
-	c := createTestConn(true, true)
-	c.mtu = 1400 // raised on the peer's word, unconfirmed
-
-	c.observeMTU(&sendPacket{wireLen: 51, sentCount: maxRetry - mtuProbeLastAttempts})
-
-	assert.Equal(t, 1400, c.mtu)
-	assert.False(t, c.mtuDowngraded)
-}
-
-// Once the working size is confirmed, a probe succeeding is just loss. Without
-// this a burst of losses on one packet downgrades a path already proven to
-// carry the larger size — seen on a 2% loss link with no MTU problem at all.
-func TestConn_MTU_ConfirmedSizeSurvivesProbeSuccess(t *testing.T) {
+// Once the size is confirmed, a lost probe is just loss. Without this a burst
+// of losses downgrades a path already proven to carry the larger size.
+func TestConn_MTU_ConfirmedSizeSurvivesProbeLoss(t *testing.T) {
 	c := createTestConn(true, true)
 	c.mtu = 1400
 	c.observeMTU(&sendPacket{wireLen: 1400, sentCount: 0}) // proven to work
 
-	c.observeMTU(&sendPacket{wireLen: conservativeMTU, sentCount: maxRetry - mtuProbeLastAttempts, shrunk: true})
-
+	for range 2 * maxRetry {
+		c.onProbeLost(true)
+	}
 	assert.Equal(t, 1400, c.mtu, "a confirmed size must survive loss")
 	assert.False(t, c.mtuDowngraded)
 }
@@ -1578,7 +1692,9 @@ func TestConn_MTU_DowngradeIsSticky(t *testing.T) {
 	c := createTestConn(true, true)
 	c.listener.maxPayload = 1400
 	c.mtu = 1400
-	c.observeMTU(&sendPacket{wireLen: conservativeMTU, sentCount: maxRetry - mtuProbeLastAttempts, shrunk: true})
+	for range maxRetry {
+		c.onProbeLost(true)
+	}
 	assert.True(t, c.mtuDowngraded)
 
 	for i := 0; i < 10; i++ {
@@ -2515,7 +2631,7 @@ func TestConn_FlushStream_TimeoutWithoutQueueKeepsWindow(t *testing.T) {
 	connPair := NewConnPair("a", "b")
 	c.listener.localConn = connPair.Conn1
 	c.remoteAddr = getTestRemoteAddr()
-	c.mtu = testMaxPayload
+	c.mtu, c.mtuConfirmed = testMaxPayload, testMaxPayload
 	c.measurements = newMeasurements()
 	c.floorCur, c.srtt = 10*msNano, 10*msNano
 	c.rcvWndSize = rcvBufferCapacity
@@ -2544,7 +2660,7 @@ func TestConn_FlushStream_TimeoutIsALossEpisode(t *testing.T) {
 	connPair := NewConnPair("a", "b")
 	c.listener.localConn = connPair.Conn1
 	c.remoteAddr = getTestRemoteAddr()
-	c.mtu = testMaxPayload
+	c.mtu, c.mtuConfirmed = testMaxPayload, testMaxPayload
 	c.measurements = newMeasurements()
 	// Half of the round trip is queue
 	c.floorCur, c.srtt = 10*msNano, 20*msNano

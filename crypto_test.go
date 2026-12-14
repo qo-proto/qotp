@@ -465,49 +465,8 @@ func TestCryptoOverhead_Data(t *testing.T) {
 }
 
 // =============================================================================
-// DECRYPT WITH SECRETS / HOSTILE INPUT TESTS
+// HOSTILE INPUT TESTS
 // =============================================================================
-
-// DecryptWithSecrets is the offline/debugging entry point: round-trip every
-// message type through it
-func TestCryptoDecryptWithSecrets_RoundTrip(t *testing.T) {
-	key := randomBytes(32)
-	payload := []byte("a payload of some length")
-
-	// The unencrypted handshake messages have no payload
-	for _, msgType := range []cryptoMsgType{initKeyEp, initKeyIdSnd, initReqIdRcv, initCtEp, initCtIdSnd, initKeyIdRcv} {
-		msg, err := DecryptWithSecrets(encodeInit(msgType, 1, randomBytes(valueSize(msgType))), false, nil)
-		assert.NoError(t, err)
-		assert.Empty(t, msg)
-	}
-
-	// InitCtIdRcv only ever goes to the dialed peer, whatever the caller says
-	encData, err := encryptPacket(initCtIdRcv, 1, randomBytes(ctSize), key, 0, true, payload)
-	assert.NoError(t, err)
-	for _, isInitiator := range []bool{false, true} {
-		msg, err := DecryptWithSecrets(encData, isInitiator, key)
-		assert.NoError(t, err)
-		assert.Equal(t, payload, msg)
-	}
-
-	// Data, sent by the dialing peer, read by the dialed one
-	encData, err = encryptPacket(data, 1, nil, key, 7, true, payload)
-	assert.NoError(t, err)
-	msg, err := DecryptWithSecrets(encData, false, key)
-	assert.NoError(t, err)
-	assert.Equal(t, payload, msg)
-
-	_, err = DecryptWithSecrets(encData, true, key)
-	assert.Error(t, err, "wrong direction")
-	_, err = DecryptWithSecrets(encData, false, randomBytes(32))
-	assert.Error(t, err, "wrong key")
-	_, err = DecryptWithSecrets(encData, false, nil)
-	assert.Error(t, err, "no key")
-
-	encData[0] = uint8(data)<<5 | (cryptoVersion + 1)
-	_, err = DecryptWithSecrets(encData, false, key)
-	assert.Error(t, err, "another version")
-}
 
 // chainedDecrypt takes its XChaCha20 nonce from the first 24 bytes of the
 // sealed payload, so it needs snSize+24 bytes, not the snSize+macSize the
@@ -525,18 +484,5 @@ func TestCryptoDecrypt_ShortEncryptedPayload(t *testing.T) {
 			_, _, err := decryptPacket(msgType, buf, false, make([]byte, 32))
 			assert.Error(t, err, "msgType=%d encLen=%d must be rejected", msgType, encLen)
 		}
-	}
-}
-
-// DecryptWithSecrets is handed caller-allocated (exactly sized) buffers, so it
-// has no spare capacity to hide a short read behind.
-func TestCryptoDecryptWithSecrets_ShortPacket(t *testing.T) {
-	for _, encLen := range []int{footerDataSize, snSize + 23} {
-		size := aadLen(initCtIdRcv) + encLen
-		buf := make([]byte, size, size)
-		buf[0] = (uint8(initCtIdRcv) << 5) | cryptoVersion
-
-		_, err := DecryptWithSecrets(buf, false, make([]byte, 32))
-		assert.Error(t, err, "encLen=%d must be rejected", encLen)
 	}
 }

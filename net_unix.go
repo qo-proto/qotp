@@ -3,7 +3,6 @@
 package qotp
 
 import (
-	"net"
 	"net/netip"
 	"unsafe"
 
@@ -18,31 +17,14 @@ import (
 // ipv4RecvPktInfo.
 // =============================================================================
 
+var pktInfoV6 = [3]int{unix.IPPROTO_IPV6, unix.IPV6_RECVPKTINFO, 1}
+
+func setsockoptInt(fd uintptr, level, opt, value int) error {
+	return unix.SetsockoptInt(int(fd), level, opt, value)
+}
+
 // Room for one IPv6 pktinfo control message, which is the larger of the two.
 var pktInfoOobSize = unix.CmsgSpace(unix.SizeofInet6Pktinfo)
-
-// enablePktInfo asks the kernel to report, with every datagram, the address it
-// was actually sent to. Without it a wildcard-bound socket cannot know which
-// of the host's addresses a peer used.
-func enablePktInfo(conn *net.UDPConn) error {
-	rawConn, err := conn.SyscallConn()
-	if err != nil {
-		return err
-	}
-	var errIPv4, errIPv6 error
-	if err := rawConn.Control(func(fd uintptr) {
-		errIPv4 = unix.SetsockoptInt(int(fd), unix.IPPROTO_IP, ipv4RecvPktInfo, 1)
-		errIPv6 = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_RECVPKTINFO, 1)
-	}); err != nil {
-		return err
-	}
-	// A v4-only or v6-only socket rejects the other family's option; one
-	// working is enough.
-	if errIPv4 != nil && errIPv6 != nil {
-		return errIPv4
-	}
-	return nil
-}
 
 // parseLocalAddr pulls the datagram's destination address out of the control
 // message. Returns the zero Addr if it is not there, which leaves the reply's
