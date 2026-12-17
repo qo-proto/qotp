@@ -369,7 +369,7 @@ func TestProto_Decode_TooSmall_ForAck(t *testing.T) {
 }
 
 func TestProto_Decode_MinimumValidSize_AckOnly(t *testing.T) {
-	// ACK only: 1 + 4 + 3 + 2 + 1 = 11 bytes (24-bit offset)
+	// ACK only: 2 + 4 + 3 + 2 + 2 + 2 = 15 bytes (24-bit offset)
 	original := &payloadHeader{
 		ack: &ack{streamId: 1, offset: 100, len: 50},
 	}
@@ -560,11 +560,11 @@ func TestProto_Overhead(t *testing.T) {
 	}{
 		{false, true, false, false, 2 + 4 + 3},
 		{false, true, true, false, 2 + 4 + 6},
-		{true, false, false, false, 2 + 4 + 3 + 2 + 2},
-		{true, false, true, false, 2 + 4 + 6 + 2 + 2},
-		{true, true, false, false, 2 + 4 + 3 + 2 + 2 + 4 + 3},
+		{true, false, false, false, 2 + 4 + 3 + 2 + 2 + 2},
+		{true, false, true, false, 2 + 4 + 6 + 2 + 2 + 2},
+		{true, true, false, false, 2 + 4 + 3 + 2 + 2 + 2 + 4 + 3},
 		{false, true, false, true, 2 + 2 + 4 + 3},
-		{true, true, true, true, 2 + 2 + 4 + 6 + 2 + 2 + 4 + 6},
+		{true, true, true, true, 2 + 2 + 4 + 6 + 2 + 2 + 2 + 4 + 6},
 	} {
 		assert.Equal(t, tc.want, calcProtoOverhead(tc.hasAck, tc.hasStream, tc.isExtend, tc.hasMaxPayload), "%+v", tc)
 	}

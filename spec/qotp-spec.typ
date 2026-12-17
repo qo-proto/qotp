@@ -242,7 +242,7 @@ header. Sizes in bytes, in wire order:
 flags        1  always
 rcvWnd       1  always
 maxPayload   2  if kind 3
-ack         11  if kind 0 or ack (14 if extend)
+ack         13  if kind 0 or ack (16 if extend)
 streamHdr    7  if kind > 0      (10 if extend)
 data        ..
 ```
@@ -254,11 +254,12 @@ flags bit
 2     ack       ACK block too    (kind > 0)
 3     unreliable  best-effort, §6 (kind > 0)
 4     extend    48-bit offsets, not 24
-5..7  reserved  MUST be 0
+5     hold      hold ACKs, §5 (kind > 0)
+6..7  reserved  MUST be 0
 ```
 
 Only a packet with a stream header is acknowledged.
-With kind 0, bits 2 and 3 are ignored.
+With kind 0, bits 2, 3 and 5 are ignored.
 
 `maxPayload` (u16) is the sender's largest acceptable
 UDP payload, sent until the peer has acknowledged a
@@ -285,6 +286,7 @@ stream.
 4..6   offset (u24; u48 if extend)
 7..8   length (u16)
 9..10  run (u16)
+11..12 time (u16)
 ```
 
 `run` is how many bytes right below `offset` the
@@ -301,6 +303,20 @@ x = enc >> 11,  f = enc & 0x7FF
 x = 0:  value = enc
 else:   value = (2048 + f) << (x - 1)
 ```
+
+`time` is the receiver's clock when the ACK is sent,
+in units of 65,536 ns: bits 16 to 31 of a
+nanosecond clock, wrapping every 4.3 s. Only
+differences between stamps mean anything; the clocks
+need not agree. A sender MUST NOT let a stamp affect
+anything but `hold`: it may use the stamps to see
+whether its ACKs queue on the way back, and then set
+`hold` on its packets with a stream header. While the
+latest such packet from the peer has `hold`, a
+receiver MAY delay the ACK for in-order data by up to
+1 ms, or until two more packets of the stream have
+come, and let the next ACK's `run` answer it;
+otherwise it SHOULD send each ACK at once (Why, A.6).
 
 *Stream header.*
 

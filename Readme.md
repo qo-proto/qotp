@@ -446,15 +446,16 @@ Bits 0-1: kind        0  an ACK block and nothing else
 Bit 2:    ack         an ACK block as well (kinds 1-3)
 Bit 3:    unreliable  the stream is best-effort (kinds 1-3)
 Bit 4:    extend      48-bit offsets instead of 24-bit
-Bits 5-7: reserved
+Bit 5:    hold        the sender asks the receiver to hold its ACKs (kinds 1-3)
+Bits 6-7: reserved
 ```
 
 Only a packet with a stream header is acknowledged, and a close and
 `maxPayload` both have to be. So each is a kind of its own: neither can be
 written without a stream header, nor with the other. All four kinds are in
-use. The `ack` and `unreliable` bits go with any stream header; on an ACK
-packet they mean nothing and are ignored, so there is no flags byte a receiver
-has to refuse.
+use. The `ack`, `unreliable` and `hold` bits go with any stream header; on an
+ACK packet they mean nothing and are ignored, so there is no flags byte a
+receiver has to refuse.
 
 **Stream reliability** is the `unreliable` bit, on every packet that has a
 stream header. A best-effort stream never retransmits, so a once-announced
@@ -509,6 +510,7 @@ Next 4:           ACK Stream ID (32-bit) [kind 0, or ack]
 Next 3/6:         ACK Offset (24 or 48-bit) [kind 0, or ack]
 Next 2:           ACK Length (16-bit) [kind 0, or ack]
 Next 2:           ACK Run (16-bit, encoded) [kind 0, or ack]
+Next 2:           ACK Time (16-bit) [kind 0, or ack]
 Bytes A-A+3:      Stream ID (32-bit) [kinds 1-3]
 Bytes A+4-A+6/9:  Stream Offset (24 or 48-bit) [kinds 1-3]
 Bytes A+7/10+:    User Data
@@ -522,14 +524,35 @@ longer costs a retransmit or a loss. It is encoded like the receive window, in
 16 bits: exact below 4096, above that rounded down by less than 1/2048, up to
 about 4.4 TB. Rounded down, it never claims a byte that did not arrive.
 
-**Held ACKs.** The ACK-only answer to in-order reliable data is held when
-packets come less than 0.5 ms apart: the next ACK's run covers it. Up to two
-are held in a row, so one ACK answers up to three packets, and a held ACK
-goes out at most 1 ms after the first packet it answers. Out-of-order data,
-best-effort streams, the end of a stream and packets further apart are
-answered at once. On a path whose ACK direction is slow this cuts the ACKs to
-a third: 37 instead of 19 Mbit/s on a 50 Mbit/s path with a 1 Mbit/s return,
-89 instead of 54 on 100 with 2.
+**ACK time.** Every ACK carries the receiver's clock when it was sent: bits
+16-31 of its nanosecond clock, a unit of 65.5 us that wraps every 4.3 s. The
+sender compares only stamps with each other: its own clock at arrival minus
+the stamp is the offset between the clocks plus the ACK's one-way delay, and
+how far that rises above its minimum of the last 5-10 s is the queue the ACKs
+meet on their way back. The clocks need not agree, and nothing but the hold
+request below uses the stamp.
+
+**Held ACKs.** While the sender asks (the `hold` bit on its data), the
+ACK-only answer to in-order reliable data is held when packets come less than
+0.5 ms apart: the next ACK's run covers it. Up to two are held in a row, so
+one ACK answers up to three packets, and a held ACK goes out at most 1 ms
+after the first packet it answers. Out-of-order data, best-effort streams, the
+end of a stream and packets further apart are answered at once. On a path
+whose ACK direction is slow this cuts the ACKs to a third: 35 instead of 16
+Mbit/s on a 50 Mbit/s path with a 1 Mbit/s return, 90 instead of 39 on 100
+with 2.
+
+The sender asks when, for every ACK of a round trip, the ACKs queue on their
+way back by more than 2 ms and a quarter of the minimum round trip, on a path
+whose minimum round trip is at least 4 ms; the request lasts 10 s after the
+queue last showed. Holding everywhere cost elsewhere: next to TCP and QUIC on
+a 21-packet buffer the bunched ACKs made bursts that overflowed it, and QOTP's
+share of three flows rose from a third to a half; on localhost a 1 ms hold
+against a round trip of 10 us read as a queue, and bulk transfers with
+1452-byte packets stuck at 17 Mbit/s. The queue the stamp shows is capped at
+how far the sender's own round trip rose, and readings longer than the whole
+round trip, more than a quarter of them, stop the requests: a peer whose
+clock jumps, stops or lies can at worst have ACKs held or not held.
 
 #### Receive Window Encoding
 
@@ -923,13 +946,13 @@ Enables O(1) in-flight packet tracking and ACK processing.
 receive window, and 2 bytes more while it still carries `maxPayload`):
 - No ACK, 24-bit offset: 9 bytes
 - No ACK, 48-bit offset: 12 bytes
-- With ACK, 24-bit offset: 20 bytes
-- With ACK, 48-bit offset: 26 bytes
-- ACK-only (no stream header), 24-bit offset: 13 bytes
+- With ACK, 24-bit offset: 22 bytes
+- With ACK, 48-bit offset: 28 bytes
+- ACK-only (no stream header), 24-bit offset: 15 bytes
 
 **Total Minimum Overhead** (Data message with payload):
 - Best case: 40 bytes (9 + 6 + 16 + 9 transport header)
-- Typical: 40-51 bytes for data packets
+- Typical: 40-53 bytes for data packets
 - 1452-byte packet: ~2.8-3.5% overhead
 
 ## Implementation Details

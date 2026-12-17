@@ -459,9 +459,9 @@ func TestCryptoSizes_OnTheWire(t *testing.T) {
 func TestCryptoOverhead_Data(t *testing.T) {
 	const cryptoOverhead = minDataSizeHdr + footerDataSize
 	assert.Equal(t, cryptoOverhead+9, calcDataOverhead(nil, 100))
-	assert.Equal(t, cryptoOverhead+18+2, calcDataOverhead(&ack{offset: 1000}, 100))
+	assert.Equal(t, cryptoOverhead+18+2+2, calcDataOverhead(&ack{offset: 1000}, 100))
 	assert.Equal(t, cryptoOverhead+12, calcDataOverhead(nil, 0xFFFFFF+1), "48-bit offsets")
-	assert.Equal(t, cryptoOverhead+24+2, calcDataOverhead(&ack{offset: 0xFFFFFF + 1}, 100), "also when it is the ACK's that is large")
+	assert.Equal(t, cryptoOverhead+24+2+2, calcDataOverhead(&ack{offset: 0xFFFFFF + 1}, 100), "also when it is the ACK's that is large")
 }
 
 // =============================================================================

@@ -425,15 +425,33 @@ the start, three and two times.
   taken from 20 ms for up to 10 s, so the window cap is `4 × BW × 20 ms`, 1.3
   times the true BDP. That is still enough, since pacing, not the window,
   sets the rate. The reorder window follows `RTT_min` too.
-- **`ackHoldNano`** = 1 ms, **`ackHoldPackets`** = 2. The ACK for in-order
-  reliable data is held while packets come less than 0.5 ms apart, up to 2
-  in a row and 1 ms, so one ACK answers up to three packets. Example, alone
-  with a slow ACK direction: 50 Mbit/s with a 1 Mbit/s return 37 Mbit/s
-  instead of 19, 100 with 2 89 instead of 54; one held ACK (answering two)
-  gave 25 and 72. The cost: next to TCP and QUIC on a 2.4 ms buffer more of
-  QOTP's losses are forgiven as random, and its share of three flows there
-  rose from 34% to 50% (to 45% with one held ACK). Short transfers on clean
-  paths take 0.5–1% longer.
+- **`ackHoldNano`** = 1 ms, **`ackHoldPackets`** = 2. While the sender asks
+  (see `ackPathQueueNano`), the ACK for in-order reliable data is held while
+  packets come less than 0.5 ms apart, up to 2 in a row and 1 ms, so one ACK
+  answers up to three packets. Example, alone with a slow ACK direction: 50
+  Mbit/s with a 1 Mbit/s return 35 Mbit/s instead of 16, 100 with 2 90
+  instead of 39. Held always, they cost: next to TCP and QUIC on a 21-packet
+  buffer QOTP's share of three flows rose from 32% to 50%, and on localhost
+  bulk transfers with 1452-byte packets stuck at 17 Mbit/s in 6 of 10 runs.
+- **`ackPathQueueNano`** = 2 ms, **`ackPathQueueDiv`** = 4,
+  **`ackHoldMinRttNano`** = 4 ms, **`ackHoldAskNano`** = 10 s. The sender
+  asks for held ACKs when, for every ACK of a round trip, its ACKs queue on
+  the way back by more than 2 ms and a quarter of `RTT_min`, on a path whose
+  `RTT_min` is at least 4 ms; the request lasts 10 s after the queue last
+  showed. The queue is read from the ACK time: the sender's clock at arrival
+  minus the stamp, over its minimum. Example: 50 Mbit/s with a 1 Mbit/s
+  return asks within the first round trips; with a 100 kB return buffer,
+  where ACKs queue but are not dropped, 34 Mbit/s against 16 when asking on
+  ACK loss. Below 4 ms the hold would be most of the round trip.
+- **`ackPathPeriodNano`** = 5 s, **`ackPathSlackNano`** = 2 ms. The minimum
+  of the ACK delay is over this period and the one before, so the drift
+  between two clocks (up to 100 ppm, 1 ms in 10 s) stays below the 2 ms
+  needed to ask. The queue counts only up to the rise of the sender's own
+  round trip plus the slack; when more than a quarter of the readings in a
+  period are longer than the round trip itself, which no queue can be, the
+  requests stop. A peer whose clock jumps, stops or runs 1% off has ACKs
+  held at most 7% of the time on a path with a queue forward (simulated),
+  and never on one without.
 - **`probeRTTAfterNano`** = 8 s, **`probeRTTNano`** = 200 ms. When no RTT
   sample has come within the jitter allowance of `RTT_min` for 8 s after
   slow start, the window is held to half the BDP for 200 ms (at least one

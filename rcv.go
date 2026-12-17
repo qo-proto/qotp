@@ -2,6 +2,7 @@ package qotp
 
 import (
 	"sync"
+	"sync/atomic"
 )
 
 // =============================================================================
@@ -35,8 +36,9 @@ type receiver struct {
 	advertised      uint64 // free space the peer was last told about
 	// Payload admitted, counted on arrival so it does not freeze behind a
 	// head-of-line hole like the delivered offset does
-	received uint64
-	mu       sync.Mutex
+	received   uint64
+	mu         sync.Mutex
+	holdWanted atomic.Bool // the peer asks for held ACKs (see flagHold)
 }
 
 func newReceiveBuffer(capacity int) *receiver {
@@ -81,11 +83,12 @@ type reassemblyBuffer struct {
 	maxEnd, ackedEnd              uint64
 }
 
-// An in-order packet's ACK-only answer is held for the next packet when
-// packets come less than ackHoldNano/2 apart: the next ACK's run covers it.
-// Up to ackHoldPackets ACKs are held in a row, so one ACK answers up to
-// three packets, and it goes out at most ackHoldNano after the first. On a
-// path whose ACK direction is slow this cuts the ACKs to a third.
+// While the peer asks (flagHold, see ackPath), an in-order packet's ACK-only
+// answer is held for the next packet when packets come less than
+// ackHoldNano/2 apart: the next ACK's run covers it. Up to ackHoldPackets
+// ACKs are held in a row, so one ACK answers up to three packets, and it goes
+// out at most ackHoldNano after the first. On a path whose ACK direction is
+// slow this cuts the ACKs to a third.
 const ackHoldNano = uint64(1 * msNano)
 
 // ACKs held in a row at most (see ackHoldNano)
@@ -360,7 +363,7 @@ func (rb *receiver) getSndAck(nowNano uint64) *ack {
 // holds the lock
 func (rb *receiver) holdable(a *ack, start uint64) bool {
 	s := rb.streams[a.streamId]
-	return len(rb.ackList) == 0 && s != nil && !s.unreliable && a.len > 0 &&
+	return rb.holdWanted.Load() && len(rb.ackList) == 0 && s != nil && !s.unreliable && a.len > 0 &&
 		start == s.ackedEnd && a.offset+uint64(a.len) == s.maxEnd &&
 		s.arriveGapNano > 0 && s.arriveGapNano < ackHoldNano/2 &&
 		(s.closeAtOffset == nil || s.maxEnd < *s.closeAtOffset)

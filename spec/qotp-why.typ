@@ -302,10 +302,11 @@ closes, a stream header with `maxPayload`. All four
 values are used, and a close without a stream header,
 or `maxPayload` on a packet nobody acknowledges,
 cannot be written. A close does not carry
-`maxPayload`. Two more flags, an ACK block and the
-best-effort marker, go with any stream header and mean
-nothing on an ACK packet, where they are ignored: no
-flags byte has to be refused. The cost of the kind is
+`maxPayload`. Three more flags, an ACK block, the
+best-effort marker and the request to hold ACKs (A.6),
+go with any stream header and mean nothing on an ACK
+packet, where they are ignored: no flags byte has to
+be refused. The cost of the kind is
 a peer that closes its only stream before sending
 anything else and then only receives: it has no packet
 left to put `maxPayload` on, and the connection stays
@@ -463,16 +464,52 @@ packets right above a hole whose own ACKs were lost
 fall out of it, and with 10% loss each way the slowest
 tenth took 23% longer.
 
-The run also lets one ACK answer several packets. The
-ACK for in-order data is held while packets come less
-than 0.5 ms apart, up to two in a row and 1 ms, so the
-next one's run covers it. Where the ACK direction is
-the bottleneck, as on ADSL or a cable upload, a third
-of the ACKs doubles the rate: 37 instead of 19 Mbit/s
-with a 1 Mbit/s return. The price is a larger share
-next to TCP and QUIC on a 2.4 ms buffer: more of this
-flow's losses there are forgiven as random, and its
-share rose from a third to a half.
+The run also lets one ACK answer several packets. When
+the sender asks, the ACK for in-order data is held
+while packets come less than 0.5 ms apart, up to two in
+a row and 1 ms, so the next one's run covers it. Where
+the ACK direction is the bottleneck, as on ADSL or a
+cable upload, a third of the ACKs doubles the rate: 35
+instead of 16 Mbit/s with a 1 Mbit/s return.
+
+Held always, they cost elsewhere. The ACKs come in
+bunches, and the sender's packets with them: next to
+TCP and QUIC on a 21-packet buffer those bursts
+overflowed it by themselves, the loss test took the
+loss for the path's, and QOTP's share of three flows
+rose from a third to a half. On a short path the hold
+is many round trips: on localhost it read as a queue,
+the window fell to two packets, every ACK then waited
+out the hold, and bulk transfers of 1452-byte packets
+stuck at 17 Mbit/s in 6 of 10 runs.
+
+So the sender asks only when its ACKs queue on the way
+back. Every ACK carries the receiver's clock when it
+left. The sender's clock at its arrival minus that
+stamp is the offset between the clocks plus the ACK's
+one-way delay, and its rise over the minimum of the
+last 5 to 10 s is the queue. The sender asks when the
+queue exceeds 2 ms and a quarter of the minimum round
+trip for every ACK of a round trip, on a path whose
+minimum round trip is 4 ms or more, and the request
+lasts 10 s after the queue last showed. Asking on lost
+ACKs instead missed a slow return with a deep buffer,
+where an ACK-clocked sender's ACKs queue rather than
+drop: 16 instead of 34 Mbit/s.
+
+The stamp is the peer's word, so it decides nothing
+else, and only within what the sender measured itself:
+the queue it shows is capped at the rise of the
+sender's own round trip, and when more than a quarter
+of the readings are longer than the whole round trip,
+which no queue on the way back can be, the requests
+stop. A peer whose clock jumps, stops, drifts or lies
+can at worst have ACKs held where they need not be, or
+not held where they should be. Two bytes are enough:
+the unit, 65.5 µs, is below what two clocks drift apart
+in the window (up to 1 ms), and the stamp, which wraps
+every 4.3 s, is read right while the delay changes by
+less than 2.1 s from one ACK to the next.
 
 A packet's timer runs from its send, or from the
 latest ACK while no packet sent after it has been

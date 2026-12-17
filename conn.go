@@ -127,6 +127,8 @@ type Conn struct {
 	// The congestion window has held back new data since the last data
 	// packet went out (see encodeAndWrite)
 	heldByWindow bool
+	// Whether to ask the peer to hold its ACKs
+	ackPath ackPath
 
 	// When the last receive-window probe went out; reset when the window
 	// opens so a fresh block probes at once
@@ -658,6 +660,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 			// Karn: an ACK for retransmitted data is ambiguous, never measure it
 			if ackedPkt.sentCount == 0 && nowNano > ackedPkt.sentTimeNano {
 				c.updateMeasurements(nowNano-ackedPkt.sentTimeNano, ackedPkt, nowNano)
+				c.ackPath.observe(p.ack.time, nowNano-ackedPkt.sentTimeNano, c.rttMinNano, c.srtt, nowNano)
 			}
 			c.observeMTU(ackedPkt)
 			if ackStream := c.getOrCreateStream(p.ack.streamId); ackStream != nil && !ackStream.sndClosed.Load() && c.snd.checkStreamFullyAcked(p.ack.streamId) {
@@ -684,6 +687,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	}
 
 	if len(userData) > 0 {
+		c.rcv.holdWanted.Store(p.holdAcks)
 		if c.rcv.insert(s.streamID, p.streamOffset, nowNano, userData) == rcvInsertBufferFull {
 			c.rwndAnnounceDue = true
 		}
@@ -921,6 +925,7 @@ func (c *Conn) payloadHeader(s *Stream, ack *ack, offset uint64, isClose bool) *
 		rcvWnd:       c.rcv.freeAdvertise(),
 		isClose:      isClose,
 		unreliable:   s.unreliable.Load(),
+		holdAcks:     c.ackPath.hold,
 		ack:          ack,
 		streamId:     s.streamID,
 		streamOffset: offset,
@@ -932,6 +937,9 @@ func (c *Conn) payloadHeader(s *Stream, ack *ack, offset uint64, isClose bool) *
 }
 
 func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint64, isClose bool, nowNano uint64, trackInFlight bool) (int, uint64, error) {
+	if ack != nil {
+		ack.time = uint16(nowNano >> ackTimeShift)
+	}
 	p := c.payloadHeader(s, ack, offset, isClose)
 	encData, err := c.encode(p, userData, data)
 	if err != nil {

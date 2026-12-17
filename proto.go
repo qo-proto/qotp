@@ -36,10 +36,11 @@ const (
 	kindMaxPayload = 3 // a stream header, and the sender's maxPayload on the packet
 
 	// What a packet with a stream header may have besides. On an ACK packet
-	// the two mean nothing and are ignored: there is no flags byte to refuse.
+	// they mean nothing and are ignored: there is no flags byte to refuse.
 	flagAck        = 1 << 2 // an ACK block as well
 	flagUnreliable = 1 << 3 // the stream is best-effort: on every packet of it, as one that said so once could be lost
 	flagExtend     = 1 << 4 // 48-bit offsets, not 24
+	flagHold       = 1 << 5 // the sender asks for held ACKs (see ackPath)
 )
 
 type payloadHeader struct {
@@ -47,6 +48,7 @@ type payloadHeader struct {
 	rcvWnd       uint64 // free space in the sender's receive buffer
 	isClose      bool
 	unreliable   bool
+	holdAcks     bool
 	ack          *ack
 	streamId     uint32
 	streamOffset uint64
@@ -57,7 +59,13 @@ type ack struct {
 	offset   uint64
 	len      uint16
 	run      uint64 // bytes right below offset received without a gap, rounded down (see encodeAckRun)
+	time     uint16 // the receiver's clock when the ACK left (see ackTimeShift)
 }
+
+// Every ACK carries the receiver's clock when it left, bits 16 to 31 of its
+// nowNano: a unit of 65.5us that wraps every 4.3s. The sender only compares
+// stamps with each other, so the clocks need not agree (see ackPath).
+const ackTimeShift = 16
 
 // The run is on every ACK: if the ACKs of the packets below were lost, it
 // acknowledges them. It is encoded logarithmically, as the receive window, in
@@ -150,6 +158,9 @@ func encodeProto(p *payloadHeader, userData []byte) []byte {
 	if isExtend {
 		flags |= flagExtend
 	}
+	if hasStream && p.holdAcks {
+		flags |= flagHold
+	}
 
 	overhead := calcProtoOverhead(p.ack != nil, hasStream, isExtend, hasMaxPayload)
 	encoded := make([]byte, overhead+len(userData))
@@ -169,6 +180,8 @@ func encodeProto(p *payloadHeader, userData []byte) []byte {
 		binary.LittleEndian.PutUint16(encoded[offset:], p.ack.len)
 		offset += 2
 		binary.LittleEndian.PutUint16(encoded[offset:], encodeAckRun(p.ack.run))
+		offset += 2
+		binary.LittleEndian.PutUint16(encoded[offset:], p.ack.time)
 		offset += 2
 	}
 
@@ -201,6 +214,7 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 		rcvWnd:     decodeRcvWindow(data[1]),
 		isClose:    kind == kindClose,
 		unreliable: hasStream && flags&flagUnreliable != 0,
+		holdAcks:   hasStream && flags&flagHold != 0,
 	}
 	offset := 2
 
@@ -219,6 +233,8 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 		p.ack.len = binary.LittleEndian.Uint16(data[offset:])
 		offset += 2
 		p.ack.run = decodeAckRun(binary.LittleEndian.Uint16(data[offset:]))
+		offset += 2
+		p.ack.time = binary.LittleEndian.Uint16(data[offset:])
 		offset += 2
 	}
 
@@ -242,7 +258,7 @@ func calcProtoOverhead(hasAck, hasStream, isExtend, hasMaxPayload bool) int {
 		overhead += maxPayloadSize
 	}
 	if hasAck {
-		overhead += 4 + offsetSize(isExtend) + 2 + 2 // streamId + offset + len + run
+		overhead += 4 + offsetSize(isExtend) + 2 + 2 + 2 // streamId + offset + len + run + time
 	}
 	if hasStream {
 		overhead += 4 + offsetSize(isExtend) // streamId + offset
