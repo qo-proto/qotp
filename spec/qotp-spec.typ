@@ -36,7 +36,7 @@ reasoning behind each mechanism; references of the form
 Every packet is one UDP datagram. A sealed one:
 
 ```
-plaintext header   9 or 1097 bytes      <- AAD
+plaintext header   9 or 1161 bytes      <- AAD
 encrypted sn       6
 encrypted payload  variable
 MAC                16
@@ -55,12 +55,12 @@ bit  7 6 5 | 4 3 2 1 0
   columns: (auto, auto, 1fr),
   [*t*], [*name*], [*carries*],
   [0], [InitKeyEp], [`pubKeyEp`],
-  [1], [InitKeyIdSnd], [`identitySnd`],
-  [2], [InitReqIdRcv], [nothing: asks for `identityRcv`; or `ctIdRcv`],
-  [3], [InitCtEp], [`ctEp`],
-  [4], [InitCtIdSnd], [`ctIdSnd`],
-  [5], [InitKeyIdRcv], [`identityRcv`],
-  [6], [InitCtIdRcv], [`ctIdRcv`, then sealed like Data],
+  [1], [InitKeyIdSnd], [`pubKeyIdSnd`],
+  [2], [InitReqIdRcv], [nothing: asks for `pubKeyIdRcv`; or `ctIdRcv`, `hashSigSnd`],
+  [3], [InitCtEp], [`ctEp`, `hashSigRcv`],
+  [4], [InitCtIdSnd], [`ctIdSnd`, `hashSigRcv`],
+  [5], [InitKeyIdRcv], [`pubKeyIdRcv`],
+  [6], [InitCtIdRcv], [`ctIdRcv`, `hashSigSnd`, then sealed like Data],
   [7], [Data], [everything after the handshake],
 )
 
@@ -71,22 +71,27 @@ one.
 
 = 2. Handshake
 
-_Snd_ dials, _Rcv_ is dialed. Three ML-KEM-768 key
-pairs make the session key, each the same way: the
-public key (1184 bytes) travels one way, a ciphertext
-made from it (1088) comes back, and both sides hold
-the 32-byte secret inside. `Ep`, Snd's ephemeral key,
+_Snd_ dials, _Rcv_ is dialed. Three X-Wing key pairs
+make the session key, each the same way: the public key
+(1216 bytes) travels one way, a ciphertext made from it
+(1120) comes back, and both sides hold the 32-byte
+secret inside (§4). A key travels alone; a ciphertext
+travels with `hashSig`, the hash of its sender's
+signing key (Identity, below). `Ep`, Snd's ephemeral key,
 gives forward secrecy; `IdSnd` and `IdRcv`, the
-long-lived identity keys, prove their owners.
+long-lived identity keys, prove their owners. In the
+terms of PQNoise this is the pattern pqIX, and pqIK
+with a known identity; it is not a Noise protocol
+(Why, A.2).
 
 ```
 Snd -> Rcv  InitKeyEp     [pubKeyEp]     pad to 1232
-Snd -> Rcv  InitKeyIdSnd  [identitySnd]  pad to 1232
+Snd -> Rcv  InitKeyIdSnd  [pubKeyIdSnd]  pad to 1232
 Snd -> Rcv  InitReqIdRcv  []             pad to 1232
-Rcv -> Snd  InitCtEp      [ctEp]
-Rcv -> Snd  InitCtIdSnd   [ctIdSnd]
-Rcv -> Snd  InitKeyIdRcv  [identityRcv]
-Snd -> Rcv  InitCtIdRcv   [ctIdRcv], sealed
+Rcv -> Snd  InitCtEp      [ctEp, hashSigRcv]
+Rcv -> Snd  InitCtIdSnd   [ctIdSnd, hashSigRcv]
+Rcv -> Snd  InitKeyIdRcv  [pubKeyIdRcv]
+Snd -> Rcv  InitCtIdRcv   [ctIdRcv, hashSigSnd], sealed
 Rcv -> Snd  Data          ...
 ```
 
@@ -96,37 +101,46 @@ unanswered, with InitReqIdRcv each time; the reference
 implementation sends a re-sent flight twice. InitReqIdRcv
 is answered without state.
 
-*A known identity.* A Snd that has `identityRcv`
+*A known identity.* A Snd that has Rcv's identity
 already, from an earlier handshake or out of band, puts
-`ctIdRcv` into InitReqIdRcv, where the request has zeros.
+`ctIdRcv` and `hashSigSnd` into InitReqIdRcv, where the
+request has zeros.
 Rcv then sends no InitKeyIdRcv; with all three parts it
 sends a confirmation (§2, Completion):
 
 ```
-Snd -> Rcv  InitReqIdRcv  [ctIdRcv]      pad to 1232
+Snd -> Rcv  InitReqIdRcv  [ctIdRcv, hashSigSnd]  pad
 Rcv -> Snd  Data          sn 0, sealed
 Snd -> Rcv  InitCtIdRcv, then Data
 ```
 
-*Identity.* A peer shows `identity = pubKeyId |
-hashSig`: its identity key and the hash of its ML-DSA-65
-signing key, which protocols on top sign with; `part`
-is taken over it. The peer's ID, which fits a DNS record,
-is `H("qotp1 id" | H(pubKeyId) | hashSig)`. A Snd that
-dialed an ID MUST ignore an InitKeyIdRcv without it.
+*Identity.* A peer is known by `identity = pubKeyId |
+hashSig`: its identity key and the hash of its ML-DSA-87
+signing key, which protocols on top sign with. The
+peer's ID, which fits a DNS record (§10), is
+`H("qotp1 id" | H(pubKeyId) | hashSig)`. Snd takes
+`hashSigRcv` from the first Ct reply and MUST ignore a
+second one that brings another. A Snd that dialed an ID
+MUST NOT make `ctIdRcv` for a key and hash that do not
+give it, and MUST ignore the InitKeyIdRcv.
 
 *Key.* `H` is SHA3-256. Each pair gives one part of
 `K`, which seals InitCtIdRcv and Data:
 
 ```
-part = H("qotp1 part" | secret | pubKey | ct)
+part = H("qotp1 part" | secret | pubKey |
+         ct | hashSig)
 K = H("qotp1 session" |
       partEp | partIdSnd | partIdRcv)
 ```
 
-Rcv keeps only its parts, one per reply and one from a
-`ctIdRcv` in InitReqIdRcv, and tries them on
-InitCtIdRcv. A forged reply makes the handshake fail.
+`hashSig` is the one that came with the ciphertext:
+Rcv's in `partEp` and `partIdSnd`, Snd's in
+`partIdRcv`; so `K` binds both IDs. Rcv keeps only its
+parts, one per reply and one from a `ctIdRcv` in
+InitReqIdRcv, with the hash of Snd's identity key and
+`hashSigSnd`, and tries them on InitCtIdRcv. A forged
+reply makes the handshake fail.
 
 *Completion.* InitCtIdRcv carries a stream header and
 no data. When it opens, Rcv knows Snd's address and
@@ -177,27 +191,40 @@ they are also the start of the key. Requests are zero
 padded.
 
 ```
-InitKeyEp     0 type  1..1184 pubKeyEp
-InitKeyIdSnd  0 type  1..8 ID  9..1224 identitySnd
-InitReqIdRcv  0 type  1..8 ID  9..1096 zeros or ctIdRcv
-InitCtEp      0 type  1..8 ID  9..1096 ctEp
-InitCtIdSnd   0 type  1..8 ID  9..1096 ctIdSnd
-InitKeyIdRcv  0 type  1..8 ID  9..1224 identityRcv
-InitCtIdRcv   0 type  1..8 ID  9..1096 ctIdRcv
-              1097..1102 sn   1103.. payload + MAC
+InitKeyEp     0 type  1..1216 pubKeyEp
+InitKeyIdSnd  0 type  1..8 ID  9..1224 pubKeyIdSnd
+InitReqIdRcv  0 type  1..8 ID  9..1160 zeros, or
+              9..1128 ctIdRcv  1129..1160 hashSigSnd
+InitCtEp      0 type  1..8 ID  9..1128 ctEp
+              1129..1160 hashSigRcv
+InitCtIdSnd   0 type  1..8 ID  9..1128 ctIdSnd
+              1129..1160 hashSigRcv
+InitKeyIdRcv  0 type  1..8 ID  9..1224 pubKeyIdRcv
+InitCtIdRcv   0 type  1..8 ID  9..1128 ctIdRcv
+              1129..1160 hashSigSnd
+              1161..1166 sn   1167.. payload + MAC
 Data          0 type  1..8 ID
               9..14 sn        15.. payload + MAC
 ```
 
-`sn` is the encrypted sequence number (§4). A receiver
-MUST drop a packet shorter than its minimum: 1128
-bytes for InitCtIdRcv, 40 for Data, that is `header +
-6 (sn) + 16 (MAC) + 9 (smallest payload, §5)`.
+The replies are 1161, 1161 and 1225 bytes. `sn` is the
+encrypted sequence number (§4). A receiver MUST drop a
+packet shorter than its minimum: 1192 bytes for
+InitCtIdRcv, 40 for Data, that is `header + 6 (sn) +
+16 (MAC) + 9 (smallest payload, §5)`.
 
 = 4. Encryption
 
-One suite: ML-KEM-768, SHA3-256, ChaCha20-Poly1305 and
+One suite: X-Wing, SHA3-256, ChaCha20-Poly1305 and
 XChaCha20-Poly1305. No negotiation.
+
+X-Wing is the hybrid of ML-KEM-768 and X25519 of
+draft-ietf-hpke-pq (MLKEM768-X25519, KEM ID 0x647a): a
+key or ciphertext is the ML-KEM one followed by the
+X25519 one. It is used through HPKE (RFC 9180) in base
+mode with the KDF SHAKE256 (0x0011), the export-only
+AEAD (0xffff) and empty info: `ct` is HPKE's `enc`,
+and `secret` is `Export("qotp1 secret", 32)`.
 
 The payload is sealed with ChaCha20-Poly1305 under the
 key, with the plaintext header as additional data,
@@ -431,8 +458,8 @@ time run unboundedly ahead of the clock.
   [*value*], [*meaning*],
   [1], [protocol version],
   [1232], [MTU floor; size of a handshake request],
-  [1184], [ML-KEM-768 public key],
-  [1088], [ML-KEM-768 ciphertext],
+  [1216], [X-Wing public key (ML-KEM-768 1184, X25519 32)],
+  [1120], [X-Wing ciphertext (ML-KEM-768 1088, X25519 32)],
   [32], [SHA3-256 hash; every key],
   [8], [connection ID],
   [6], [sequence number (48-bit)],
@@ -459,3 +486,29 @@ time run unboundedly ahead of the clock.
 
 - Nonce reuse is prevented by the key ratchet and the
   direction bit.
+
+= 10. DNS records
+
+A peer MAY publish its ID in a TXT record under its
+host name, in either form:
+
+```
+_qotp.<host>  "v=qotp1; id=<ID>"     text
+_qotp.<host>  "qotp1" | ID           binary, 37 bytes
+```
+
+In the text form the ID is base64url without padding
+(RFC 4648 §5), 43 characters. The record is a list of
+`tag=value` fields separated by `;`, spaces around
+either ignored, and the first is `v=qotp1`. A client
+ignores tags it does not know and drops spaces inside
+a value. In the binary form the record is the 5 bytes
+`qotp1` followed by the 32 bytes of the ID.
+
+A client reads both forms and skips records of other
+kinds. A name whose qotp1 records name more than one
+ID has no valid one. The name is absolute: a client
+MUST NOT look it up under a search domain.
+
+An ID from DNS is as trustworthy as the answer:
+DNSSEC, or a resolver the client trusts.

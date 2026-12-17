@@ -128,8 +128,8 @@ listener, err := qotp.Listen(
 
 ## Example 4: Deterministic Keys
 
-Use a seed to derive a peer's two keys, the identity key (ML-KEM-768) and the
-signing key (ML-DSA-65), from one secret. Useful for:
+Use a seed to derive a peer's two keys, the identity key (X-Wing) and the
+signing key (ML-DSA-87), from one secret. Useful for:
 - Keeping the same identity across restarts
 - Having a stable ID (the hash over both keys) that peers can check
 
@@ -150,7 +150,7 @@ id := listener.PubKeyHash()
 ## Example 5: Knowing Who the Peer Is
 
 A peer's ID is a SHA3-256 hash over its identity key and its signing key. The
-identity keys themselves are 1184 bytes, too large to hand out beside an
+identity keys themselves are 1216 bytes, too large to hand out beside an
 address, so the peers exchange them in the handshake and each proves that it
 holds its own.
 
@@ -164,7 +164,7 @@ stream.Write([]byte("hello"))
 ```
 
 With the peer's identity given beforehand, the dial does not ask for it, and
-data goes out after one round trip instead of two. The identity is 1216
+data goes out after one round trip instead of two. The identity is 1248
 bytes, the identity key and the hash of the signing key; it may come from
 anywhere, as it counts only for the ID it hashes to:
 
@@ -172,6 +172,19 @@ anywhere, as it counts only for the ID it hashes to:
 // identity is the server's serverListener.Identity()
 id, err := clientListener.AddPeerIdentity(identity)
 conn, err := clientListener.DialWithHash("127.0.0.1:8888", id)
+```
+
+The ID can come from DNS. The server publishes one TXT record at
+`_qotp.<host>`, which `qotp.DNSRecord(id)` makes (or `go run ./cmd/qotp-dns
+record -seed FILE HOST` prints); `qotp.DNSRecordBinary(id)` is the same in
+binary. The client reads either:
+
+```go
+id, err := qotp.LookupDNS(ctx, "example.com")
+if err != nil {
+    return err // errors.Is(err, qotp.ErrNoDNSRecord): the host publishes no ID
+}
+conn, err := clientListener.DialWithHash("example.com:8888", id)
 ```
 
 Both sides can ask who the peer is. The answer is there once the handshake
@@ -196,13 +209,13 @@ without a connection:
 
 ```go
 // The signer: sends pubKeySig, pubKeyIdHash and the signature along
-prvKeySig := listener.PrvKeySig() // *mldsa.PrivateKey, ML-DSA-65
+prvKeySig := listener.PrvKeySig() // *mldsa.PrivateKey, ML-DSA-87
 sig, _ := prvKeySig.Sign(nil, msg, &mldsa.Options{})
 pubKeySig, pubKeyIdHash := prvKeySig.PublicKey().Bytes(), listener.PubKeyIdHash()
 
 // Anyone, later: is this signed by the peer with this ID?
 if qotp.PubKeyHash(pubKeyIdHash, pubKeySig) == id {
-    pk, _ := mldsa.NewPublicKey(mldsa.MLDSA65(), pubKeySig)
+    pk, _ := mldsa.NewPublicKey(mldsa.MLDSA87(), pubKeySig)
     err := mldsa.Verify(pk, msg, sig, &mldsa.Options{})
 }
 ```
@@ -458,8 +471,8 @@ Close (FIN) is always reliable, even on unreliable streams.
 | `WithListenAddr(addr)` | Bind to specific address |
 | `WithMaxPayload(maxPayload)` | Set max UDP payload (default: interfaceMTU - 48, at least 1232) |
 | `WithSeed(seed)` | Both keys from 64 bytes: a stable ID |
-| `WithPrvKeyId(key)` | Use a specific identity key (ML-KEM-768) |
-| `WithPrvKeySig(key)` | Use a specific signing key (ML-DSA-65) |
+| `WithPrvKeyId(key)` | Use a specific identity key (X-Wing, `hpke.MLKEM768X25519()`) |
+| `WithPrvKeySig(key)` | Use a specific signing key (ML-DSA-87) |
 | `WithMaxHalfOpen(n)` | Unfinished handshakes held (default 4096) |
 | `WithNetworkConn(conn)` | Custom network (for testing) |
 
@@ -474,7 +487,7 @@ Close (FIN) is always reliable, even on unreliable streams.
 | `HasActiveStreams()` | Check for active streams |
 | `Dial("host:port")` | Connect to whoever answers at the address |
 | `DialWithHash("host:port", id)` | Connect only to the peer with this ID |
-| `Identity()` | What the listener shows of itself in a handshake (1216 bytes), for a peer's `AddPeerIdentity` |
+| `Identity()` | What the listener shows of itself in a handshake (1248 bytes), for a peer's `AddPeerIdentity` |
 | `AddPeerIdentity(identity)` | Make a peer's identity known and get its ID: a `DialWithHash` to it sends data after one round trip instead of two |
 | `PubKeyHash()` | The listener's ID: a hash over its identity key and its signing key |
 | `PubKeyIdHash()` | The hash of the identity key, handed out with a signature |
@@ -520,6 +533,10 @@ Close (FIN) is always reliable, even on unreliable streams.
 | Name | Description |
 |------|-------------|
 | `PubKeyHash(pubKeyIdHash, pubKeySig)` | The ID for a hash of an identity key and a signing key, to check a signature |
+| `DNSRecord(id)` | The TXT record that publishes an ID at `_qotp.<host>`, as text |
+| `DNSRecordBinary(id)` | The same record in binary: `qotp1` and the 32 bytes |
+| `LookupDNS(ctx, host)` | The ID a host publishes in DNS, in either form |
+| `ErrNoDNSRecord` | Returned by `LookupDNS` for a host that publishes no ID |
 | `ErrConnectionClosed` | Wrapped, with the cause, by Read and Write on the streams of a connection that ended |
 
 ---

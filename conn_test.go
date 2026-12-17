@@ -2,8 +2,8 @@ package qotp
 
 import (
 	"bytes"
+	"crypto/hpke"
 	"crypto/mldsa"
-	"crypto/mlkem"
 	"crypto/sha3"
 	"encoding/binary"
 	"net/netip"
@@ -19,15 +19,16 @@ const testMaxPayload = 1400 // fixed test value for maxPayload
 // =============================================================================
 
 var (
-	seed1 = [mlkem.SeedSize]byte{1}
-	seed2 = [mlkem.SeedSize]byte{2}
-	seed3 = [mlkem.SeedSize]byte{3}
-	seed4 = [mlkem.SeedSize]byte{4}
+	seed1 = [64]byte{1}
+	seed2 = [64]byte{2}
+	seed3 = [64]byte{3}
+	seed4 = [64]byte{4}
 
-	prvIdAlice, _ = mlkem.NewDecapsulationKey768(seed1[:])
-	prvIdBob, _   = mlkem.NewDecapsulationKey768(seed2[:])
-	prvEpAlice, _ = mlkem.NewDecapsulationKey768(seed3[:])
-	prvIdCarol, _ = mlkem.NewDecapsulationKey768(seed4[:])
+	// The identity keys, as WithSeed derives them
+	prvIdAlice = testIdKey(seed1)
+	prvIdBob   = testIdKey(seed2)
+	prvEpAlice = testIdKey(seed3)
+	prvIdCarol = testIdKey(seed4)
 
 	// The signing keys, as WithSeed derives them
 	prvSigAlice = testSigKey(seed1)
@@ -42,15 +43,23 @@ var (
 	idBob   = idOf(identityBob)
 )
 
-func testSigKey(seed [mlkem.SeedSize]byte) *mldsa.PrivateKey {
-	prvKeySig, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), kdf("qotp1 sig seed", seed[:]))
+func testIdKey(seed [64]byte) hpke.PrivateKey {
+	prvKeyId, err := newIdKey(seed)
+	if err != nil {
+		panic(err)
+	}
+	return prvKeyId
+}
+
+func testSigKey(seed [64]byte) *mldsa.PrivateKey {
+	prvKeySig, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), kdf("qotp1 sig seed", seed[:]))
 	if err != nil {
 		panic(err)
 	}
 	return prvKeySig
 }
 
-func testIdentity(prvKeyId *mlkem.DecapsulationKey768, prvKeySig *mldsa.PrivateKey) []byte {
+func testIdentity(prvKeyId hpke.PrivateKey, prvKeySig *mldsa.PrivateKey) []byte {
 	identity, err := newIdentity(prvKeyId, prvKeySig)
 	if err != nil {
 		panic(err)
@@ -75,7 +84,7 @@ func (w *testSocket) TimeoutReadNow() error   { return nil }
 func (w *testSocket) Close() error            { return nil }
 func (w *testSocket) LocalAddrString() string { return "test" }
 
-func newTestListener(prvKeyId *mlkem.DecapsulationKey768, prvKeySig *mldsa.PrivateKey) *Listener {
+func newTestListener(prvKeyId hpke.PrivateKey, prvKeySig *mldsa.PrivateKey) *Listener {
 	return &Listener{
 		connMap:    newSharedLinkedMap[uint64, *Conn](),
 		localConn:  &testSocket{},
@@ -164,7 +173,7 @@ func runTestHandshake(t *testing.T, lAlice, lBob *Listener) (connAlice, connBob 
 // just dialed.
 func createTestConn(isSender, handshakeDone bool) *Conn {
 	sharedSecret := bytes.Repeat([]byte{1}, 32)
-	pubKeyEp := prvEpAlice.EncapsulationKey().Bytes()
+	pubKeyEp := prvEpAlice.PublicKey().Bytes()
 
 	c := &Conn{
 		connId:    binary.LittleEndian.Uint64(pubKeyEp),
@@ -509,17 +518,22 @@ func TestConnHandshake_WrongIdentityKeyRejected(t *testing.T) {
 	lAlice, _ := createTestListeners()
 	connAlice, err := lAlice.dial(getTestRemoteAddr(), idBob[:])
 	assert.NoError(t, err)
+	// The hash of Bob's signing key comes with a Ct reply
+	receive(t, lAlice, testCtEp(t, connAlice, identityBob))
 
-	mallory := encodeInit(initKeyIdRcv, connAlice.connId, identityCarol)
+	mallory := encodeInit(initKeyIdRcv, connAlice.connId, identityCarol[:pubKeySize])
 	_, err = lAlice.receive(mallory, getTestRemoteAddr(), netip.Addr{}, 0)
 	assert.ErrorContains(t, err, "expected hash")
 	assert.Nil(t, connAlice.hs.partIdRcv)
+	assert.Nil(t, lAlice.peer(idBob[:]))
 
-	bob := encodeInit(initKeyIdRcv, connAlice.connId, identityBob)
+	bob := encodeInit(initKeyIdRcv, connAlice.connId, identityBob[:pubKeySize])
 	receive(t, lAlice, bob)
 	assert.Len(t, connAlice.hs.partIdRcv, hashSize)
-	assert.Len(t, connAlice.hs.ctIdRcv, ctSize)
+	assert.Len(t, connAlice.hs.ctIdRcv, ctValueSize)
+	assert.Equal(t, identityAlice[pubKeySize:], connAlice.hs.ctIdRcv[ctSize:], "with the hash of Alice's signing key")
 	assert.Equal(t, idBob, connAlice.hs.idRcv)
+	assert.Equal(t, identityBob, lAlice.peer(idBob[:]), "known for the next dial")
 
 	// A repeat, or another key, changes nothing now
 	ct := connAlice.hs.ctIdRcv
@@ -529,8 +543,41 @@ func TestConnHandshake_WrongIdentityKeyRejected(t *testing.T) {
 	// Without a hash, whatever comes first is taken
 	connAny, err := lAlice.dial(getTestRemoteAddr(), nil)
 	assert.NoError(t, err)
-	receive(t, lAlice, encodeInit(initKeyIdRcv, connAny.connId, identityCarol))
+	receive(t, lAlice, encodeInit(initKeyIdRcv, connAny.connId, identityCarol[:pubKeySize]))
+	assert.Nil(t, connAny.hs.partIdRcv, "no ID without the hash of the signing key")
+	receive(t, lAlice, testCtEp(t, connAny, identityCarol))
 	assert.Equal(t, idOf(identityCarol), connAny.hs.idRcv)
+}
+
+// testCtEp is an InitCtEp for a dialing peer's ephemeral key, from the peer
+// with this identity
+func testCtEp(t *testing.T, c *Conn, identity []byte) []byte {
+	t.Helper()
+	ct, _, err := seal(c.hs.pubKeyEp)
+	assert.NoError(t, err)
+	return encodeInit(initCtEp, c.connId, append(ct, identity[pubKeySize:]...))
+}
+
+// Both Ct replies bring the hash of Rcv's signing key, and both must bring
+// the same: one that differs is dropped
+func TestConnHandshake_CtRepliesAgreeOnTheHash(t *testing.T) {
+	lAlice, lBob := createTestListeners()
+	connAlice, _ := lAlice.dial(getTestRemoteAddr(), nil)
+	connAlice.flushStream(connAlice.Stream(0), secondNano)
+	receive(t, lBob, sent(lAlice)...)
+	replies := sent(lBob)
+	assert.Equal(t, []cryptoMsgType{initCtEp, initCtIdSnd, initKeyIdRcv}, msgTypes(replies))
+
+	receive(t, lAlice, replies[0])
+	other := bytes.Clone(replies[1])
+	other[len(other)-1] ^= 1
+	_, err := lAlice.receive(other, getTestRemoteAddr(), netip.Addr{}, 0)
+	assert.ErrorContains(t, err, "signing key hash differs")
+	assert.Nil(t, connAlice.hs.partIdSnd)
+
+	receive(t, lAlice, replies[1], replies[2])
+	assert.Equal(t, phaseKeyed, connAlice.phase)
+	assert.Equal(t, idBob, connAlice.hs.idRcv)
 }
 
 // The replies are not authenticated. A forged ciphertext is taken, but leads
@@ -546,7 +593,7 @@ func TestConnHandshake_ForgedReplyFailsTheHandshake(t *testing.T) {
 
 	forgedCt, _, err := seal(connAlice.hs.pubKeyEp)
 	assert.NoError(t, err)
-	receive(t, lAlice, encodeInit(initCtEp, connAlice.connId, forgedCt))
+	receive(t, lAlice, encodeInit(initCtEp, connAlice.connId, append(forgedCt, identityBob[pubKeySize:]...)))
 	receive(t, lAlice, replies...)
 	assert.Equal(t, phaseKeyed, connAlice.phase)
 
@@ -740,7 +787,7 @@ func TestConnHandshake_IdentityKeyRequestIsStateless(t *testing.T) {
 
 	replies := sent(lBob)
 	assert.Equal(t, []cryptoMsgType{initKeyIdRcv}, msgTypes(replies))
-	assert.Equal(t, encodeInit(initKeyIdRcv, 42, identityBob), replies[0])
+	assert.Equal(t, encodeInit(initKeyIdRcv, 42, identityBob[:pubKeySize]), replies[0])
 	assert.Equal(t, 0, lBob.connMap.size())
 	assert.Equal(t, 0, lBob.halfOpen.size())
 }
@@ -759,7 +806,7 @@ func TestConnHandshake_RequestForDialedConnIgnored(t *testing.T) {
 	assert.Equal(t, 1, lAlice.connMap.size())
 	assert.Equal(t, 0, lAlice.halfOpen.size())
 
-	pkt, err := encryptPacket(initCtIdRcv, connAlice.connId, randomBytes(ctSize), randomBytes(32), 0, true, make([]byte, minProtoSize))
+	pkt, err := encryptPacket(initCtIdRcv, connAlice.connId, randomBytes(ctValueSize), randomBytes(32), 0, true, make([]byte, minProtoSize))
 	assert.NoError(t, err)
 	receive(t, lAlice, pkt)
 	assert.Equal(t, phaseInit, connAlice.phase)
@@ -783,7 +830,7 @@ func TestConnHandshake_WrongSideIgnored(t *testing.T) {
 	for _, msgType := range []cryptoMsgType{initCtEp, initCtIdSnd, initKeyIdRcv} {
 		value := randomBytes(valueSize(msgType))
 		if msgType == initKeyIdRcv {
-			value = identityCarol
+			value = identityCarol[:pubKeySize]
 		}
 		_, err := lBob.receive(encodeInit(msgType, connAlice.connId, value), getTestRemoteAddr(), netip.Addr{}, 0)
 		assert.ErrorContains(t, err, "connection not found")
@@ -801,7 +848,7 @@ func TestConnHandshake_WrongSideIgnored(t *testing.T) {
 	ct, _, err := seal(lAlice.identity[:pubKeySize])
 	assert.NoError(t, err)
 	p := &payloadHeader{streamId: 5}
-	pkt, err := encryptPacket(initCtIdRcv, connAlice.connId, ct, key, 0, true, encodeProto(p, nil))
+	pkt, err := encryptPacket(initCtIdRcv, connAlice.connId, append(ct, lBob.identity[pubKeySize:]...), key, 0, true, encodeProto(p, nil))
 	assert.NoError(t, err)
 	receive(t, lAlice, pkt)
 
@@ -827,8 +874,9 @@ func TestConnHandshake_InvalidPublicKey(t *testing.T) {
 	// The same from the other side: a dialing peer does not take it either
 	lAlice, _ := createTestListeners()
 	connAlice, _ := lAlice.dial(getTestRemoteAddr(), nil)
-	_, err := lAlice.receive(encodeInit(initKeyIdRcv, connAlice.connId, append(notAKey, identityBob[pubKeySize:]...)), getTestRemoteAddr(), netip.Addr{}, 0)
+	_, err := lAlice.receive(encodeInit(initKeyIdRcv, connAlice.connId, notAKey), getTestRemoteAddr(), netip.Addr{}, 0)
 	assert.ErrorContains(t, err, "InitKeyIdRcv")
+	assert.Nil(t, connAlice.hs.keyIdRcv)
 	assert.Nil(t, connAlice.hs.partIdRcv)
 }
 
@@ -842,7 +890,7 @@ func TestConnHandshake_TooEarly(t *testing.T) {
 	requests := sent(lAlice)
 	receive(t, lBob, requests[0]) // only the ephemeral key so far
 
-	early, err := encryptPacket(initCtIdRcv, connAlice.connId, randomBytes(ctSize), randomBytes(32), 0, true, make([]byte, minProtoSize))
+	early, err := encryptPacket(initCtIdRcv, connAlice.connId, randomBytes(ctValueSize), randomBytes(32), 0, true, make([]byte, minProtoSize))
 	assert.NoError(t, err)
 	_, err = lBob.receive(early, getTestRemoteAddr(), netip.Addr{}, 0)
 	assert.ErrorContains(t, err, "no session key opens it")
@@ -894,7 +942,7 @@ func TestListener_AddPeerIdentity(t *testing.T) {
 // A peer shows its identity key followed by the hash of its signing key, and
 // its ID is a hash over both: change either key and the ID is another
 func TestIdentity_ID(t *testing.T) {
-	pubKeyId := prvIdAlice.EncapsulationKey().Bytes()
+	pubKeyId := prvIdAlice.PublicKey().Bytes()
 	pubKeySig := prvSigAlice.PublicKey().Bytes()
 	hashId, hashSig := sha3.Sum256(pubKeyId), sha3.Sum256(pubKeySig)
 
@@ -908,42 +956,55 @@ func TestIdentity_ID(t *testing.T) {
 	assert.NotEqual(t, idAlice, idOf(testIdentity(prvIdAlice, prvSigBob)), "another signing key")
 	assert.NotEqual(t, idAlice, idOf(testIdentity(prvIdBob, prvSigAlice)), "another identity key")
 	assert.NotEqual(t, idAlice, PubKeyHash(hashId, prvSigBob.PublicKey().Bytes()))
-	assert.NotEqual(t, idAlice, PubKeyHash(sha3.Sum256(prvIdBob.EncapsulationKey().Bytes()), pubKeySig))
+	assert.NotEqual(t, idAlice, PubKeyHash(sha3.Sum256(prvIdBob.PublicKey().Bytes()), pubKeySig))
 }
 
 // The hash of the signing key is part of what the session key is made of.
 // Changed on the way, in either direction, it would give the peer another
-// ID: instead the two sides derive different keys and the handshake fails.
+// ID: instead the two sides derive different keys, and what one seals does
+// not open at the other.
 func TestConnHandshake_SigningKeyHashIsBound(t *testing.T) {
 	changeHash := func(encData []byte) []byte {
 		changed := bytes.Clone(encData)
-		changed[minDataSizeHdr+pubKeySize] ^= 1 // the first byte of the hash
+		changed[minDataSizeHdr+ctSize] ^= 1 // the first byte of the hash
 		return changed
 	}
+	now := uint64(secondNano)
 
-	for _, msgType := range []cryptoMsgType{initKeyIdSnd, initKeyIdRcv} {
-		lAlice, lBob := createTestListeners()
-		connAlice, _ := lAlice.dial(getTestRemoteAddr(), nil)
-		now := uint64(secondNano)
+	// Bob's, in both Ct replies: Alice takes it, and her InitCtIdRcv opens
+	// under no key of Bob's
+	lAlice, lBob := createTestListeners()
+	connAlice, _ := lAlice.dial(getTestRemoteAddr(), nil)
+	connAlice.flushStream(connAlice.Stream(0), now)
+	receive(t, lBob, sent(lAlice)...)
+	replies := sent(lBob)
+	replies[0], replies[1] = changeHash(replies[0]), changeHash(replies[1])
+	receive(t, lAlice, replies...)
+	assert.Equal(t, phaseKeyed, connAlice.phase)
+	assert.NotEqual(t, idBob, connAlice.hs.idRcv)
 
-		connAlice.flushStream(connAlice.Stream(0), now)
-		requests := sent(lAlice)
-		if msgType == initKeyIdSnd {
-			requests[1] = changeHash(requests[1])
-		}
-		receive(t, lBob, requests...)
-		replies := sent(lBob)
-		if msgType == initKeyIdRcv {
-			replies[2] = changeHash(replies[2])
-		}
-		receive(t, lAlice, replies...)
-		assert.Equal(t, phaseKeyed, connAlice.phase)
+	connAlice.flushStream(connAlice.Stream(0), now)
+	_, err := lBob.receive(sent(lAlice)[0], getTestRemoteAddr(), netip.Addr{}, now)
+	assert.ErrorContains(t, err, "no session key opens it")
+	assert.Equal(t, 0, lBob.connMap.size())
 
-		connAlice.flushStream(connAlice.Stream(0), now)
-		_, err := lBob.receive(sent(lAlice)[0], getTestRemoteAddr(), netip.Addr{}, now)
-		assert.ErrorContains(t, err, "no session key opens it", "changed in %d", msgType)
-		assert.Equal(t, 0, lBob.connMap.size())
-	}
+	// Alice's, in InitReqIdRcv when she knew Bob's identity: Bob's
+	// confirmation does not open at Alice
+	lAlice, lBob = createTestListeners()
+	_, err = lAlice.AddPeerIdentity(identityBob)
+	assert.NoError(t, err)
+	connAlice, _ = lAlice.dial(getTestRemoteAddr(), idBob[:])
+	connAlice.flushStream(connAlice.Stream(0), now)
+	requests := sent(lAlice)
+	requests[2] = changeHash(requests[2])
+	receive(t, lBob, requests...)
+	replies = sent(lBob)
+	assert.Equal(t, []cryptoMsgType{initCtEp, initCtIdSnd, data}, msgTypes(replies))
+	receive(t, lAlice, replies[:2]...)
+	assert.Equal(t, phaseKeyed, connAlice.phase)
+	_, err = lAlice.receive(replies[2], getTestRemoteAddr(), netip.Addr{}, now)
+	assert.Error(t, err)
+	assert.Equal(t, phaseKeyed, connAlice.phase, "not confirmed")
 }
 
 // DialWithHash takes only the peer with the ID: the right identity key with
@@ -953,13 +1014,11 @@ func TestConnHandshake_WrongSigningKeyRejected(t *testing.T) {
 	connAlice, err := lAlice.dial(getTestRemoteAddr(), idBob[:])
 	assert.NoError(t, err)
 
-	otherSigningKey := encodeInit(initKeyIdRcv, connAlice.connId, testIdentity(prvIdBob, prvSigCarol))
-	_, err = lAlice.receive(otherSigningKey, getTestRemoteAddr(), netip.Addr{}, 0)
+	receive(t, lAlice, testCtEp(t, connAlice, testIdentity(prvIdBob, prvSigCarol)))
+	_, err = lAlice.receive(encodeInit(initKeyIdRcv, connAlice.connId, identityBob[:pubKeySize]), getTestRemoteAddr(), netip.Addr{}, 0)
 	assert.ErrorContains(t, err, "expected hash")
 	assert.Nil(t, connAlice.hs.partIdRcv)
-
-	receive(t, lAlice, encodeInit(initKeyIdRcv, connAlice.connId, identityBob))
-	assert.Equal(t, idBob, connAlice.hs.idRcv)
+	assert.Nil(t, lAlice.peer(idBob[:]))
 }
 
 // =============================================================================
@@ -968,13 +1027,13 @@ func TestConnHandshake_WrongSigningKeyRejected(t *testing.T) {
 
 // newHandshakeRequest is an InitKeyEp with a new key: a handshake of its own
 func newHandshakeRequest() []byte {
-	prvKeyEp, _ := mlkem.GenerateKey768()
-	return encodeInit(initKeyEp, 0, prvKeyEp.EncapsulationKey().Bytes())
+	prvKeyEp, _ := xwing.GenerateKey()
+	return encodeInit(initKeyEp, 0, prvKeyEp.PublicKey().Bytes())
 }
 
 // Of an unfinished handshake Bob keeps the address and one part of the
-// session key for each reply, with Alice's ID: no key, no ciphertext and no
-// connection
+// session key for each reply, with the hash of Alice's identity key: no key,
+// no ciphertext and no connection
 func TestListenerHalfOpen_WhatIsKept(t *testing.T) {
 	lAlice, lBob := createTestListeners()
 	connAlice, _ := lAlice.dial(getTestRemoteAddr(), nil)
@@ -994,7 +1053,8 @@ func TestListenerHalfOpen_WhatIsKept(t *testing.T) {
 	assert.Len(t, h.partsEp[0], hashSize)
 	assert.Len(t, h.partsIdSnd, 1)
 	assert.Len(t, h.partsIdSnd[0].part, hashSize)
-	assert.Equal(t, idAlice, h.partsIdSnd[0].id)
+	assert.Equal(t, sha3.Sum256(identityAlice[:pubKeySize]), h.partsIdSnd[0].hashId)
+	assert.Nil(t, h.hashSigSnd, "the hash of her signing key comes with ctIdRcv")
 }
 
 // Nobody is refused: when there are too many unfinished handshakes, the one
@@ -1868,7 +1928,7 @@ func TestConn_FlushStream_Requests_SentAtOnce(t *testing.T) {
 		assert.Len(t, encData, conservativeMTU)
 	}
 	assert.Equal(t, c.hs.pubKeyEp, initValue(initKeyEp, flight[0]))
-	assert.Equal(t, identityAlice, initValue(initKeyIdSnd, flight[1]))
+	assert.Equal(t, identityAlice[:pubKeySize], initValue(initKeyIdSnd, flight[1]))
 
 	// Within the RTO: nothing
 	_, _, err = c.flushStream(s, 50*msNano)

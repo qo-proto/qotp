@@ -136,7 +136,7 @@ func TestDial_SetsCorrectState(t *testing.T) {
 	assert.True(t, conn.initiator)
 	assert.Equal(t, phaseInit, conn.phase)
 	assert.NotNil(t, conn.hs.prvKeyEp, "dial should generate ephemeral key")
-	assert.Equal(t, conn.hs.prvKeyEp.EncapsulationKey().Bytes(), conn.hs.pubKeyEp)
+	assert.Equal(t, conn.hs.prvKeyEp.PublicKey().Bytes(), conn.hs.pubKeyEp)
 	assert.Equal(t, binary.LittleEndian.Uint64(conn.hs.pubKeyEp), conn.connId, "the connId is the start of the ephemeral key")
 	assert.Nil(t, conn.hs.partIdRcv, "the peer's identity key is not known yet")
 	assert.Nil(t, conn.hs.wantIdRcv, "any identity key is accepted")

@@ -61,12 +61,13 @@ func main() {
 
 ## Key Design Choices
 
-- **Single crypto suite**: ML-KEM-768/chacha20poly1305, post-quantum key exchange
+- **Single crypto suite**: X-Wing (ML-KEM-768 + X25519)/chacha20poly1305, a hybrid key exchange: post-quantum, and as strong as X25519 should ML-KEM fail
 - **Always encrypted**: No plaintext option
 - **Key ratchet**: keys are replaced by a one-way hash before the sequence number can wrap; nothing is exchanged for it
 - **Mutual authentication**: both peers prove the identity key they present; a peer's ID is a 32-byte hash over that key and its signing key
-- **Identity by hash**: the 1184-byte identity keys are exchanged in band; only the ID needs publishing, in DNS for instance
-- **Signatures anyone can check**: the ID also names an ML-DSA-65 signing key, so a protocol on top can sign what it sends and anyone can trace the signature to the ID, long after the connection
+- **Identity by hash**: the 1216-byte identity keys are exchanged in band; only the ID needs publishing, in one DNS TXT record for instance (see DNS)
+- **Signatures anyone can check**: the ID also names an ML-DSA-87 signing key, so a protocol on top can sign what it sends and anyone can trace the signature to the ID, long after the connection
+- **PQNoise pattern**: the handshake is pqIX of PQNoise, the KEM version of the Noise framework, and pqIK when the dialed peer's identity is known; with X-Wing for every key it is hybrid in all three key pairs, not only in the ephemeral one as with Noise's HFS extension; split into packets that arrive in any order, and not a Noise protocol (Why, A.2)
 - **One handshake**: three requests, three replies, and data flows two round trips after the dial, once the dialed peer has proven itself; one round trip when its identity is known from an earlier connection. No 0-RTT, no early data, no packet that can be replayed
 - **No reflection**: until an address is proven, a peer sends one reply, smaller than the request, for each request it receives
 - **BBR-style congestion control**: paces at the measured delivery rate, bounds the data in flight by congestion loss, and tells random loss from congestion, so it carries lossy paths and shares a bottleneck with TCP and QUIC
@@ -74,7 +75,7 @@ func main() {
 - **Simple teardown**: FIN/ACK with timeout
 - **Compact**: ~3k LoC source code (find . -maxdepth 1 -type f ! -name '*_test.go' -print0 | xargs -0 tokei)
 
-In QOTP, there is 1 supported crypto algorithm (ML-KEM-768/chacha20-poly1305) as in contrast to TLS with
+In QOTP, there is 1 supported crypto algorithm (X-Wing/chacha20-poly1305) as in contrast to TLS with
 many options. It is mentioned [here](https://www.cs.auckland.ac.nz/~pgut001/pubs/bollocks.pdf) that there
 are 60 RFCs for TLS. However, the [Wikipedia](https://en.wikipedia.org/wiki/Transport_Layer_Security) site
 only mentions 9 primary RFCs and 48 extensions and informational RFCs, totalling 57 RFC.
@@ -88,6 +89,10 @@ only mentions 9 primary RFCs and 48 extensions and informational RFCs, totalling
 * https://eprints.ost.ch/id/eprint/846/
 * https://eprints.ost.ch/id/eprint/879/ (https://github.com/stalder-n/lrp2p-go)
 * https://eprints.ost.ch/id/eprint/979/
+* PQNoise, https://doi.org/10.1145/3548606.3560577 (implemented by https://github.com/NicsTr/clatter): the handshake's pattern, pqIX/pqIK
+* Noise HFS, KEM-based Hybrid Forward Secrecy for Noise, https://github.com/noiseprotocol/noise_hfs_spec/blob/master/noise_hfs.md: Noise's hybrid, a KEM beside the ephemeral Diffie-Hellman only (tokens `e1`, `ekem1`)
+* Hybrid PQNoise, Renckens et al., SecITC 2024, https://doi.org/10.1007/978-3-031-87760-5_12: each interactive Noise pattern combined with its PQNoise counterpart, X25519 and Kyber512
+* X-Wing, https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/ (in HPKE: https://datatracker.ietf.org/doc/draft-ietf-hpke-pq/): the hybrid KEM of every key pair, ML-KEM-768 and X25519
 
 ## Core Assumptions
 
@@ -107,10 +112,12 @@ only mentions 9 primary RFCs and 48 extensions and informational RFCs, totalling
 
 ### Message Flow
 
-*Snd* dials, *Rcv* is dialed. Three ML-KEM-768 key pairs make the session key,
-each the same way: the public key (1184 bytes) travels one way, a ciphertext
-made from it (1088 bytes) comes back, and both sides hold the 32-byte secret
-inside. A key and a ciphertext do not fit one packet, so each has its own;
+*Snd* dials, *Rcv* is dialed. Three key pairs make the session key, each the
+same way: the public key (1216 bytes) travels one way, a ciphertext made from
+it (1120 bytes) comes back, and both sides hold the 32-byte secret inside.
+Every pair is X-Wing, the hybrid of ML-KEM-768 and X25519 (an ML-KEM key or
+ciphertext followed by an X25519 one): the secret holds as long as either
+does. A key and a ciphertext do not fit one packet, so each has its own;
 everything fits the IPv6 minimum MTU.
 
 | Pair | Whose | Its secret gives |
@@ -120,21 +127,23 @@ everything fits the IPv6 minimum MTU.
 | `IdRcv` | Rcv's identity key | proof of Rcv's identity |
 
 Names say what a value is (`pubKey`, `ct` for ciphertext, `secret`) and which
-pair it belongs to. A message is named for the value it carries.
+pair it belongs to. A message is named for the value it carries. A key
+travels alone; a ciphertext travels with `hashSig`, the hash of its sender's
+signing key (see Identity), which is how each side learns the other's.
 
 ```
 Flight 1, Snd → Rcv (unencrypted, each padded to 1232 bytes)
   InitKeyEp      pubKeyEp
-  InitKeyIdSnd   pubKeyIdSnd, hashSigSnd
+  InitKeyIdSnd   pubKeyIdSnd
   InitReqIdRcv   nothing: asks for Rcv's identity key
 
 Flight 2, Rcv → Snd (unencrypted, one reply per request)
-  InitCtEp       ctEp                1097 bytes
-  InitCtIdSnd    ctIdSnd             1097 bytes
-  InitKeyIdRcv   pubKeyIdRcv, hashSigRcv   1225 bytes, no state kept
+  InitCtEp       ctEp, hashSigRcv      1161 bytes
+  InitCtIdSnd    ctIdSnd, hashSigRcv   1161 bytes
+  InitKeyIdRcv   pubKeyIdRcv           1225 bytes, no state kept
 
 Flight 3, Snd → Rcv (sealed under the session key)
-  InitCtIdRcv    ctIdRcv             1130 bytes, no stream data (with Snd's maxPayload)
+  InitCtIdRcv    ctIdRcv, hashSigSnd   1194 bytes, no stream data (with Snd's maxPayload)
 
 Flight 4, Rcv → Snd (sealed under the session key)
   Data           Rcv's answer; from here on both sides send normally
@@ -146,7 +155,7 @@ with the first flight, and Rcv proves itself with the second:
 ```
 Flight 1, Snd → Rcv
   InitKeyEp, InitKeyIdSnd   as above
-  InitReqIdRcv   ctIdRcv, in place of the padding
+  InitReqIdRcv   ctIdRcv, hashSigSnd, in place of the padding
 
 Flight 2, Rcv → Snd
   InitCtEp, InitCtIdSnd     as above, no InitKeyIdRcv
@@ -165,10 +174,10 @@ or one when it knew Rcv's identity; Rcv's leaves after one and a half.
 
 **Identity**
 
-A peer has two long-lived keys: the identity key (ML-KEM-768), which the
-handshake proves it holds, and a signing key (ML-DSA-65), which the handshake
-does not use. An identity key travels with `hashSig`, the SHA3-256 of the
-signing key, and one ID names both:
+A peer has two long-lived keys: the identity key (X-Wing), which the
+handshake proves it holds, and a signing key (ML-DSA-87), which the handshake
+does not use. Its ciphertexts travel with `hashSig`, the SHA3-256 of the
+signing key, and one ID names both keys:
 
 ```
 ID = H("qotp1 id" | H(pubKeyId) | hashSig)        Listener.PubKeyHash()
@@ -181,16 +190,42 @@ new keys, which a `Listen` without a seed creates.
 
 A listener keeps the identity of each peer it dials, by ID, up to 1024, and
 `AddPeerIdentity` adds one from elsewhere: what the peer's `Identity()` returns
-(1216 bytes), from disk or from DNS. A `DialWithHash` to a known ID then sends
+(1248 bytes: the identity key and `hashSig`), from disk for instance. A `DialWithHash` to a known ID then sends
 data a round trip sooner. An identity is only ever used for the ID it hashes
 to, so a wrong one cannot be planted, and one does not go stale: a peer with a
 new key has a new ID.
 
+**DNS**
+
+A peer publishes its ID in one TXT record under its host name (spec §10), as
+text or as binary; a client reads both:
+
+```
+_qotp.example.com. 3600 IN TXT "v=qotp1; id=Tbcm5ybeqNzjCtGms6cLzEqDJLqZXNTAa-W6Z8w_M6Q"
+_qotp.example.com. 3600 IN TXT "qotp1M\183&\231&\222..."   (the 32 bytes, as escapes)
+```
+
+`DNSRecord(id)` and `DNSRecordBinary(id)` make the record, `LookupDNS` reads it.
+The ID is all a peer needs: `DialWithHash` takes it, and a signature is checked
+against it. The tool `cmd/qotp-dns` makes a seed, prints its record, and checks
+what DNS serves:
+
+```
+go run ./cmd/qotp-dns new server.seed            # 128 hex digits, mode 0600; prints the ID
+go run ./cmd/qotp-dns record -seed server.seed example.com
+go run ./cmd/qotp-dns record -binary -seed server.seed example.com
+go run ./cmd/qotp-dns check -seed server.seed example.com
+```
+
+The ID is as trustworthy as the DNS answer: DNSSEC, or a resolver you trust.
+For a key change, lower the TTL first, then change the key and the record
+together: a client cannot tell which of two IDs the server has.
+
 **Signing, in the protocol on top**
 
 The signing key is for whatever runs over QOTP: it signs with
-`Listener.PrvKeySig()` and sends the signing key (1952 bytes) and the signature
-(3309 bytes) itself. Anyone who is given the signing key and the 32-byte
+`Listener.PrvKeySig()` and sends the signing key (2592 bytes) and the signature
+(4627 bytes) itself. Anyone who is given the signing key and the 32-byte
 `Listener.PubKeyIdHash()` can check them against an ID, with no connection at
 all:
 
@@ -205,14 +240,19 @@ should include the signer's ID.
 **Session key** (H = SHA3-256)
 
 ```
-part = H("qotp1 part" | secret | pubKey | ct)        one for each key pair
+part = H("qotp1 part" | secret | pubKey | ct | hashSig)   one for each key pair
 K    = H("qotp1 session" | partEp | partIdSnd | partIdRcv)
 ```
+
+The `hashSig` in a part is the one that came with its ciphertext: Rcv's in
+`partEp` and `partIdSnd`, Snd's in `partIdRcv`. So the session key binds both
+IDs, and a `hashSig` changed on the way leads to a key the peers do not share.
+Snd takes Rcv's from the first Ct reply and drops a second one that differs.
 
 A peer makes a part the moment it has the secret, and needs neither the key
 nor the ciphertext afterwards. So of a handshake that is not finished Rcv keeps
 no connection, only the parts it has made, one for each reply and one from
-InitReqIdRcv's ciphertext, about 300 bytes. When InitCtIdRcv arrives it tries
+InitReqIdRcv's ciphertext, with Snd's `hashSig`, about 300 bytes. When InitCtIdRcv arrives it tries
 them: normally there is one of each kind.
 
 The replies of flight 2 are not authenticated. A forged one leads to a key the
@@ -258,7 +298,7 @@ confirmation under a key is the same packet, which repeats no nonce.
 A packet with a forged source address must not draw more traffic than it cost:
 
 - The three requests are padded to 1232 bytes; shorter ones are dropped
-- Each reply (1097 or 1225 bytes), with a confirmation (40 bytes), is smaller
+- Each reply (1161 or 1225 bytes), with a confirmation (40 bytes), is smaller
   than the request that draws it
 - Until InitCtIdRcv opens, Rcv only answers requests, never on a timer. Snd's
   timers carry the handshake.
@@ -295,13 +335,14 @@ CryptoVersion       = 1
 MacSize             = 16 bytes (Poly1305)
 SnSize              = 6 bytes (48-bit sequence number)
 MinProtoSize        = 9 bytes (minimum payload)
-PubKeySize          = 1184 bytes (ML-KEM-768 public key)
-CtSize              = 1088 bytes (ML-KEM-768 ciphertext)
+PubKeySize          = 1216 bytes (X-Wing public key: ML-KEM-768 1184 + X25519 32)
+CtSize              = 1120 bytes (X-Wing ciphertext: ML-KEM-768 1088 + X25519 32)
 HashSize            = 32 bytes (SHA3-256: keys and peer IDs)
+CtValueSize         = 1152 bytes (ciphertext + hashSig of its sender)
 HeaderSize          = 1 byte
 ConnIdSize          = 8 bytes
 
-InitCtSizeHdr           = 1097 bytes (header + connId + ciphertext)
+InitCtSizeHdr           = 1161 bytes (header + connId + ciphertext + hashSig)
 MinDataSizeHdr          = 9 bytes (header + connId)
 FooterDataSize          = 22 bytes (6 SN + 16 MAC)
 MinPacketSize           = 40 bytes (9 + 22 + 9)
@@ -323,23 +364,23 @@ Unencrypted. Padded with zeros to 1232 bytes to prevent amplification attacks.
 ```
 InitKeyEp
 Byte 0:          Header (version=1, type=000)
-Bytes 1-1184:    pubKeyEp (ML-KEM-768)
+Bytes 1-1216:    pubKeyEp (X-Wing)
                  First 8 bytes = Connection ID
-Bytes 1185+:     Padding
+Bytes 1217+:     Padding
 
 InitKeyIdSnd
 Byte 0:          Header (version=1, type=001)
 Bytes 1-8:       Connection ID
-Bytes 9-1192:    pubKeyIdSnd (ML-KEM-768)
-Bytes 1193-1224: hashSigSnd, the SHA3-256 of Snd's signing key
+Bytes 9-1224:    pubKeyIdSnd (X-Wing)
 Bytes 1225+:     Padding
 
 InitReqIdRcv
 Byte 0:          Header (version=1, type=010)
 Bytes 1-8:       Connection ID
-Bytes 9-1096:    zeros: a request for Rcv's identity key; or ctIdRcv
-                 (ML-KEM-768), when Snd has the key already
-Bytes 1097+:     Padding
+Bytes 9-1160:    zeros: a request for Rcv's identity key; or, when Snd has
+                 the key already, ctIdRcv (X-Wing, bytes 9-1128) and
+                 hashSigSnd, the SHA3-256 of Snd's signing key (1129-1160)
+Bytes 1161+:     Padding
 ```
 
 **Connection ID**: First 64 bits of pubKeyEp, used for the lifetime of the connection.
@@ -351,11 +392,15 @@ Unencrypted, not padded.
 ```
 Byte 0:          Header (version=1)
 Bytes 1-8:       Connection ID
-Bytes 9-1096:    ctEp or ctIdSnd (ML-KEM-768), 1097 bytes in total
-Bytes 9-1224:    pubKeyIdRcv (ML-KEM-768) and hashSigRcv, 1225 bytes in total
+InitCtEp, InitCtIdSnd, 1161 bytes
+Bytes 9-1128:    ctEp or ctIdSnd (X-Wing)
+Bytes 1129-1160: hashSigRcv, the SHA3-256 of Rcv's signing key
+
+InitKeyIdRcv, 1225 bytes
+Bytes 9-1224:    pubKeyIdRcv (X-Wing)
 ```
 
-#### InitCtIdRcv (Type 110, 1130 bytes)
+#### InitCtIdRcv (Type 110, 1194 bytes)
 
 Sealed under the session key. Its payload is a stream header without data,
 with Snd's `maxPayload`.
@@ -363,9 +408,10 @@ with Snd's `maxPayload`.
 ```
 Byte 0:          Header (version=1, type=110)
 Bytes 1-8:       Connection ID
-Bytes 9-1096:    ctIdRcv (ML-KEM-768)
-Bytes 1097-1102: Encrypted Sequence Number (48-bit)
-Bytes 1103+:     Encrypted Payload (11 bytes)
+Bytes 9-1128:    ctIdRcv (X-Wing)
+Bytes 1129-1160: hashSigSnd
+Bytes 1161-1166: Encrypted Sequence Number (48-bit)
+Bytes 1167+:     Encrypted Payload (11 bytes)
 Last 16:         MAC (Poly1305)
 ```
 
@@ -937,8 +983,8 @@ Enables O(1) in-flight packet tracking and ACK processing.
 
 **Crypto Layer Overhead**:
 - Handshake requests: 3 × 1232 bytes (no data, padding)
-- Handshake replies: 1097 + 1097 + 1225 bytes (no data)
-- InitCtIdRcv: 1130 bytes (1097 header + 6 SN + 16 MAC + 11 payload, no data)
+- Handshake replies: 1161 + 1161 + 1225 bytes (no data)
+- InitCtIdRcv: 1194 bytes (1161 header + 6 SN + 16 MAC + 11 payload, no data)
 - Confirmation, with a known identity: 40 bytes, in place of InitKeyIdRcv
 - Data: 40+ bytes (9 header + 6 SN + 16 MAC + ≥9 payload)
 
@@ -1061,11 +1107,15 @@ stream.Write([]byte("hello"))
 //   id := serverListener.PubKeyHash()
 conn, _ := listener.DialWithHash("127.0.0.1:8888", id)
 
-// Client: knows the server's identity (serverListener.Identity(), 1216 bytes)
+// Client: knows the server's identity (serverListener.Identity(), 1248 bytes)
 // and sends data a round trip sooner. After one connection the listener
 // knows it anyway.
 id, _ = listener.AddPeerIdentity(identity)
 conn, _ = listener.DialWithHash("127.0.0.1:8888", id)
+
+// Client: takes the ID from DNS (_qotp.example.com, see DNS)
+id, err := qotp.LookupDNS(ctx, "example.com")
+conn, _ = listener.DialWithHash("example.com:8888", id)
 
 // Either side: who is the peer? Known once the handshake has proven it.
 // A Conn and a Stream both answer.
@@ -1145,10 +1195,10 @@ qotp.WithMaxPayload(1400)
 // Most unfinished handshakes kept (default 4096); above it the oldest goes
 qotp.WithMaxHalfOpen(1024)
 
-// Pre-configured identity key (ML-KEM-768)
+// Pre-configured identity key (X-Wing)
 qotp.WithPrvKeyId(privateKey)
 
-// Pre-configured signing key (ML-DSA-65), for the protocol on top
+// Pre-configured signing key (ML-DSA-87), for the protocol on top
 qotp.WithPrvKeySig(signingKey)
 
 // Derive both keys from a 64-byte seed

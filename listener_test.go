@@ -3,8 +3,9 @@ package qotp
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
+	"crypto/hpke"
 	"crypto/mldsa"
-	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha3"
 	"io"
@@ -18,10 +19,10 @@ import (
 )
 
 var (
-	testPrvSeed1   = [mlkem.SeedSize]byte{1, 31: 1}
-	testPrvSeed2   = [mlkem.SeedSize]byte{2, 31: 2}
-	testPrvKey1, _ = mlkem.NewDecapsulationKey768(testPrvSeed1[:])
-	testPrvKey2, _ = mlkem.NewDecapsulationKey768(testPrvSeed2[:])
+	testPrvSeed1 = [64]byte{1, 31: 1}
+	testPrvSeed2 = [64]byte{2, 31: 2}
+	testPrvKey1  = testIdKey(testPrvSeed1)
+	testPrvKey2  = testIdKey(testPrvSeed2)
 )
 
 // =============================================================================
@@ -68,7 +69,7 @@ func TestListen_WithSeed(t *testing.T) {
 	listener, err := Listen(WithSeed(testPrvSeed1))
 	assert.NoError(t, err)
 	assert.NotNil(t, listener)
-	assert.Equal(t, testPrvKey1.EncapsulationKey().Bytes(), listener.prvKeyId.EncapsulationKey().Bytes())
+	assert.Equal(t, testPrvKey1.PublicKey().Bytes(), listener.prvKeyId.PublicKey().Bytes())
 	defer listener.Close()
 }
 
@@ -85,13 +86,13 @@ func TestListen_WithSeed_BothKeys(t *testing.T) {
 	assert.Equal(t, l1.PrvKeySig().Bytes(), l2.PrvKeySig().Bytes())
 	assert.NotEqual(t, l1.PubKeyHash(), other.PubKeyHash())
 	assert.NotEqual(t, l1.PrvKeySig().Bytes(), other.PrvKeySig().Bytes())
-	assert.Len(t, l1.PrvKeySig().PublicKey().Bytes(), mldsa.MLDSA65PublicKeySize)
+	assert.Len(t, l1.PrvKeySig().PublicKey().Bytes(), mldsa.MLDSA87PublicKeySize)
 }
 
 // The signing key is given, or the listener makes a new one. Either way the
 // ID names it, and what the listener hands out lets anyone compute that ID.
 func TestListen_SigningKey(t *testing.T) {
-	prvKeySig, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	prvKeySig, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	assert.NoError(t, err)
 	given, err := Listen(WithNetworkConn(&testSocket{}), WithPrvKeyId(testPrvKey1), WithPrvKeySig(prvKeySig))
 	assert.NoError(t, err)
@@ -106,14 +107,14 @@ func TestListen_SigningKey(t *testing.T) {
 	assert.Equal(t, random1.PubKeyIdHash(), random2.PubKeyIdHash())
 
 	for _, l := range []*Listener{given, random1, random2} {
-		assert.Equal(t, sha3.Sum256(testPrvKey1.EncapsulationKey().Bytes()), l.PubKeyIdHash())
+		assert.Equal(t, sha3.Sum256(testPrvKey1.PublicKey().Bytes()), l.PubKeyIdHash())
 		assert.Equal(t, l.PubKeyHash(), PubKeyHash(l.PubKeyIdHash(), l.PrvKeySig().PublicKey().Bytes()))
 	}
 
-	notMLDSA65, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	notMLDSA87, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	assert.NoError(t, err)
-	_, err = Listen(WithNetworkConn(&testSocket{}), WithPrvKeySig(notMLDSA65))
-	assert.ErrorContains(t, err, "ML-DSA-65")
+	_, err = Listen(WithNetworkConn(&testSocket{}), WithPrvKeySig(notMLDSA87))
+	assert.ErrorContains(t, err, "ML-DSA-87")
 }
 
 func TestListen_WithPrvKeyId(t *testing.T) {
@@ -122,6 +123,15 @@ func TestListen_WithPrvKeyId(t *testing.T) {
 	assert.NotNil(t, listener)
 	assert.Equal(t, testPrvKey1, listener.prvKeyId)
 	defer listener.Close()
+
+	// Only an X-Wing key: an identity key of another KEM would not fit
+	// the handshake
+	p256, err := hpke.DHKEM(ecdh.P256()).GenerateKey()
+	assert.NoError(t, err)
+	_, err = Listen(WithNetworkConn(&testSocket{}), WithPrvKeyId(p256))
+	assert.ErrorContains(t, err, "X-Wing")
+	_, err = Listen(WithNetworkConn(&testSocket{}), WithPrvKeyId(nil))
+	assert.ErrorContains(t, err, "X-Wing")
 }
 
 func TestListen_WithMaxPayload(t *testing.T) {
@@ -155,7 +165,7 @@ func TestListen_MultipleOptions(t *testing.T) {
 	)
 	assert.NoError(t, err)
 	assert.NotNil(t, listener)
-	assert.Equal(t, testPrvKey1.EncapsulationKey().Bytes(), listener.prvKeyId.EncapsulationKey().Bytes())
+	assert.Equal(t, testPrvKey1.PublicKey().Bytes(), listener.prvKeyId.PublicKey().Bytes())
 	assert.Equal(t, 1300, listener.maxPayload)
 	defer listener.Close()
 }

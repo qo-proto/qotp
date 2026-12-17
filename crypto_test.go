@@ -1,7 +1,8 @@
 package qotp
 
 import (
-	"crypto/mlkem"
+	"bytes"
+	"crypto/hpke"
 	"crypto/rand"
 	"encoding/binary"
 	"testing"
@@ -19,8 +20,8 @@ func randomBytes(n int) []byte {
 	return b
 }
 
-func generateTestKey(t *testing.T) *mlkem.DecapsulationKey768 {
-	privKey, err := mlkem.GenerateKey768()
+func generateTestKey(t *testing.T) hpke.PrivateKey {
+	privKey, err := xwing.GenerateKey()
 	if err != nil {
 		t.Fatalf("failed to generate key: %v", err)
 	}
@@ -149,24 +150,24 @@ func TestCryptoChainedDecrypt_CorruptedMAC(t *testing.T) {
 // =============================================================================
 
 // testExchange is what one key pair puts into a handshake: the public key
-// goes one way, the ciphertext made from it comes back, and both sides hold
-// the secret inside
+// goes one way, the ciphertext made from it comes back with its sender's
+// hashSig (ctValue), and both sides hold the secret inside
 type testExchange struct {
-	pubKey, ct, secret []byte
+	pubKey, ctValue, secret []byte
 }
 
-func newTestExchange(t *testing.T, prvKey *mlkem.DecapsulationKey768) testExchange {
-	pubKey := prvKey.EncapsulationKey().Bytes()
+func newTestExchange(t *testing.T, prvKey hpke.PrivateKey) testExchange {
+	pubKey := prvKey.PublicKey().Bytes()
 	ct, secret, err := seal(pubKey)
 	assert.NoError(t, err)
-	opened, err := prvKey.Decapsulate(ct)
+	opened, err := open(prvKey, ct)
 	assert.NoError(t, err)
 	assert.Equal(t, secret, opened, "both sides hold the secret")
-	return testExchange{pubKey, ct, secret}
+	return testExchange{pubKey, append(ct, randomBytes(hashSize)...), secret}
 }
 
 func (e testExchange) part() []byte {
-	return part(e.secret, e.pubKey, e.ct)
+	return part(e.secret, e.pubKey, e.ctValue)
 }
 
 // testExchanges are the three of a handshake: Snd's ephemeral key, Snd's
@@ -186,22 +187,64 @@ func TestCryptoKdf_LabelsSeparateKeys(t *testing.T) {
 
 func TestCryptoSeal(t *testing.T) {
 	prvKey := generateTestKey(t)
-	ct, secret, err := seal(prvKey.EncapsulationKey().Bytes())
+	pubKey := prvKey.PublicKey().Bytes()
+	assert.Len(t, pubKey, pubKeySize)
+	ct, secret, err := seal(pubKey)
 	assert.NoError(t, err)
 	assert.Len(t, ct, ctSize)
 	assert.Len(t, secret, 32)
 
-	opened, err := prvKey.Decapsulate(ct)
+	opened, err := open(prvKey, ct)
 	assert.NoError(t, err)
 	assert.Equal(t, secret, opened)
 
+	// Each seal is another ciphertext and another secret
+	ct2, secret2, err := seal(pubKey)
+	assert.NoError(t, err)
+	assert.NotEqual(t, ct, ct2)
+	assert.NotEqual(t, secret, secret2)
+
 	// A ciphertext for another key opens to noise, without an error
-	other, err := generateTestKey(t).Decapsulate(ct)
+	other, err := open(generateTestKey(t), ct)
 	assert.NoError(t, err)
 	assert.NotEqual(t, secret, other)
 
 	_, _, err = seal(make([]byte, pubKeySize-1))
 	assert.Error(t, err, "not a public key")
+	_, err = open(prvKey, ct[:ctSize-1])
+	assert.Error(t, err, "not a ciphertext")
+}
+
+// Both halves of X-Wing count: a ciphertext whose ML-KEM part or whose
+// X25519 part is another opens to another secret
+func TestCryptoSeal_Hybrid(t *testing.T) {
+	prvKey := generateTestKey(t)
+	ct, secret, err := seal(prvKey.PublicKey().Bytes())
+	assert.NoError(t, err)
+	otherCt, _, err := seal(prvKey.PublicKey().Bytes())
+	assert.NoError(t, err)
+
+	const mlkemCtSize = ctSize - x25519Size
+	for _, mixed := range [][]byte{
+		append(bytes.Clone(otherCt[:mlkemCtSize]), ct[mlkemCtSize:]...),
+		append(bytes.Clone(ct[:mlkemCtSize]), otherCt[mlkemCtSize:]...),
+	} {
+		opened, err := open(prvKey, mixed)
+		assert.NoError(t, err)
+		assert.NotEqual(t, secret, opened)
+	}
+}
+
+// The seed gives the same identity key every time, and another seed another
+func TestCryptoIdKey_FromSeed(t *testing.T) {
+	a, err := newIdKey([64]byte{1})
+	assert.NoError(t, err)
+	b, err := newIdKey([64]byte{1})
+	assert.NoError(t, err)
+	c, err := newIdKey([64]byte{2})
+	assert.NoError(t, err)
+	assert.Equal(t, a.PublicKey().Bytes(), b.PublicKey().Bytes())
+	assert.NotEqual(t, a.PublicKey().Bytes(), c.PublicKey().Bytes())
 }
 
 // The session key depends on every secret and on everything that was on the
@@ -214,13 +257,17 @@ func TestCryptoSessionKey_BindsTranscript(t *testing.T) {
 	assert.Len(t, ep.part(), hashSize)
 
 	for _, exchange := range []*testExchange{&ep, &idSnd, &idRcv} {
-		for _, value := range []*[]byte{&exchange.pubKey, &exchange.ct, &exchange.secret} {
-			original := *value
-			changed := append([]byte{}, original...)
-			changed[0] ^= 1
-			*value = changed
-			assert.NotEqual(t, key, keyOf())
-			*value = original
+		for _, value := range []*[]byte{&exchange.pubKey, &exchange.ctValue, &exchange.secret} {
+			// The first byte and the last: of ctValue, the last is the
+			// sender's hashSig
+			for _, i := range []int{0, len(*value) - 1} {
+				original := *value
+				changed := append([]byte{}, original...)
+				changed[i] ^= 1
+				*value = changed
+				assert.NotEqual(t, key, keyOf())
+				*value = original
+			}
 		}
 	}
 	assert.Equal(t, key, keyOf())
@@ -241,11 +288,11 @@ func TestCryptoInit_Layout(t *testing.T) {
 		valLen  int
 		size    int
 	}{
-		{initKeyIdSnd, identitySize, conservativeMTU},
-		{initReqIdRcv, ctSize, conservativeMTU}, // the ciphertext, once Snd has Rcv's key; zeros otherwise
-		{initCtEp, ctSize, 1097},
-		{initCtIdSnd, ctSize, 1097},
-		{initKeyIdRcv, identitySize, 1225},
+		{initKeyIdSnd, pubKeySize, conservativeMTU},
+		{initReqIdRcv, ctValueSize, conservativeMTU}, // ctIdRcv and hashSigSnd, once Snd has Rcv's key; zeros otherwise
+		{initCtEp, ctValueSize, 1161},
+		{initCtIdSnd, ctValueSize, 1161},
+		{initKeyIdRcv, pubKeySize, 1225},
 	}
 	for _, tt := range tests {
 		value := randomBytes(tt.valLen)
@@ -262,7 +309,7 @@ func TestCryptoInit_Layout(t *testing.T) {
 
 // InitKeyEp has no connId field: the connId is the first 8 bytes of the key
 func TestCryptoInitKeyEp_Layout(t *testing.T) {
-	pubKeyEp := generateTestKey(t).EncapsulationKey().Bytes()
+	pubKeyEp := generateTestKey(t).PublicKey().Bytes()
 	connId := binary.LittleEndian.Uint64(pubKeyEp)
 	encData := encodeInit(initKeyEp, connId, pubKeyEp)
 
@@ -294,13 +341,13 @@ func TestCryptoInit_RepliesSmallerThanRequests(t *testing.T) {
 // =============================================================================
 
 func TestCryptoInitCtIdRcv_BasicFlow(t *testing.T) {
-	key, ct := randomBytes(32), randomBytes(ctSize)
+	key, ct := randomBytes(32), randomBytes(ctValueSize)
 	payload := make([]byte, minProtoSize)
 
 	encData, err := encryptPacket(initCtIdRcv, 12345, ct, key, 0, true, payload)
 	assert.NoError(t, err)
-	assert.Equal(t, 1128, len(encData))
-	assert.Equal(t, 1128, minSize(initCtIdRcv))
+	assert.Equal(t, 1192, len(encData))
+	assert.Equal(t, 1192, minSize(initCtIdRcv))
 	assert.Equal(t, uint64(12345), binary.LittleEndian.Uint64(encData[headerSize:]))
 	assert.Equal(t, ct, initValue(initCtIdRcv, encData))
 
@@ -313,16 +360,16 @@ func TestCryptoInitCtIdRcv_BasicFlow(t *testing.T) {
 func TestCryptoInitCtIdRcv_NilKeys(t *testing.T) {
 	_, err := encryptPacket(initCtIdRcv, 12345, nil, randomBytes(32), 0, true, []byte("test1234"))
 	assert.Error(t, err, "no ciphertext")
-	_, err = encryptPacket(initCtIdRcv, 12345, randomBytes(ctSize), nil, 0, true, []byte("test1234"))
+	_, err = encryptPacket(initCtIdRcv, 12345, randomBytes(ctValueSize), nil, 0, true, []byte("test1234"))
 	assert.Error(t, err, "no key")
-	_, err = encryptPacket(data, 12345, randomBytes(ctSize), randomBytes(32), 0, true, []byte("test1234"))
+	_, err = encryptPacket(data, 12345, randomBytes(ctValueSize), randomBytes(32), 0, true, []byte("test1234"))
 	assert.Error(t, err, "a Data packet carries no ciphertext")
 }
 
 // The ciphertext is the AEAD's additional data: readable, not modifiable
 func TestCryptoInitCtIdRcv_TamperedCiphertext(t *testing.T) {
 	key := randomBytes(32)
-	encData, err := encryptPacket(initCtIdRcv, 12345, randomBytes(ctSize), key, 0, true, make([]byte, minProtoSize))
+	encData, err := encryptPacket(initCtIdRcv, 12345, randomBytes(ctValueSize), key, 0, true, make([]byte, minProtoSize))
 	assert.NoError(t, err)
 
 	encData[minDataSizeHdr+100] ^= 1
@@ -405,7 +452,7 @@ func TestCryptoFullHandshake(t *testing.T) {
 
 	// Flight 3: Snd's last ciphertext, sealed under the session key
 	payload := make([]byte, minProtoSize)
-	encData, err := encryptPacket(initCtIdRcv, connId, idRcv.ct, key, 0, true, payload)
+	encData, err := encryptPacket(initCtIdRcv, connId, idRcv.ctValue, key, 0, true, payload)
 	assert.NoError(t, err)
 	msg, _, err := decryptPacket(initCtIdRcv, encData, false, key)
 	assert.NoError(t, err)
@@ -429,7 +476,7 @@ func TestCryptoFullHandshake(t *testing.T) {
 	// A peer that sent someone else's identity key cannot open the
 	// ciphertext made for it, and so never has the session key
 	impostor := idSnd
-	impostor.secret, err = generateTestKey(t).Decapsulate(idSnd.ct)
+	impostor.secret, err = open(generateTestKey(t), idSnd.ctValue[:ctSize])
 	assert.NoError(t, err)
 	assert.NotEqual(t, key, sessionKey(ep.part(), impostor.part(), idRcv.part()))
 }
@@ -443,10 +490,10 @@ func TestCryptoFullHandshake(t *testing.T) {
 // still carries maxPayload.
 func TestCryptoSizes_OnTheWire(t *testing.T) {
 	assert.Equal(t, 40, minSize(data))
-	assert.Equal(t, 1097, minSize(initCtEp))
-	assert.Equal(t, 1097, minSize(initCtIdSnd))
+	assert.Equal(t, 1161, minSize(initCtEp))
+	assert.Equal(t, 1161, minSize(initCtIdSnd))
 	assert.Equal(t, 1225, minSize(initKeyIdRcv))
-	assert.Equal(t, 1128, minSize(initCtIdRcv))
+	assert.Equal(t, 1192, minSize(initCtIdRcv))
 	assert.Equal(t, 1192, conservativeMTU-calcDataOverhead(nil, 0))
 }
 

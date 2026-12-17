@@ -32,11 +32,35 @@ defaults.
 
 There is no cipher negotiation because negotiation is
 where downgrade attacks live. Version 0 exchanged keys
-with X25519; version 1 uses ML-KEM-768, which is
-believed to hold against a quantum computer, including
-one that opens today's recorded traffic later. The
+with X25519; version 1 uses X-Wing, ML-KEM-768 and
+X25519 together. ML-KEM is believed to hold against a
+quantum computer, including one that opens today's
+recorded traffic later; X25519 has held against every
+other attack for twenty years, while ML-KEM and its
+implementations are young. X-Wing hashes both secrets
+into one, so it holds as long as either does. The
 version bits selected the successor, which is what they
 are for.
+
+*Why X25519.* It adds 32 bytes to a key and to a
+ciphertext, which leaves both in one packet beside the
+connection ID, and about 0.14 ms of CPU to each side of
+a handshake, which doubles what ML-KEM alone costs. Any
+other curve costs more of both: a P-384 point is 49
+bytes even compressed, which pushes a key past the 1232
+bytes of a packet, and its arithmetic is ten times
+slower. The classical half only has to hold until a
+quantum computer exists, and then no curve helps. X448
+is in neither Go's standard library nor its x/crypto.
+The KEM stays at ML-KEM-768: an ML-KEM-1024 key and
+ciphertext are 1568 bytes each, more than a packet
+holds, so the handshake would need messages in halves
+and their reassembly.
+
+X-Wing is used through HPKE, in export-only mode: the
+sender's `enc` is the ciphertext, the exported value
+the secret. That is how Go offers it, and the export
+adds a label, so the secret is QOTP's alone.
 
 The sequence number is encrypted separately, under a
 nonce taken from the sealed payload, so that a passive
@@ -50,10 +74,10 @@ moving parts.
 A key exchange in the Diffie-Hellman style lets either
 side combine its own secret with the other's public
 key, so two 32-byte keys in one packet each way were a
-whole handshake. ML-KEM does not work that way. Only
-the holder of a key can open what was sealed to it, a
-key is 1184 bytes and a ciphertext 1088, and no two of
-them fit a 1232-byte packet. So every key and every
+whole handshake. A KEM does not work that way. Only
+the holder of a key can open what was sealed to it, an
+X-Wing key is 1216 bytes and a ciphertext 1120, and no
+two of them fit a 1232-byte packet. So every key and every
 ciphertext has a packet of its own, and the names say
 which: `Key` or `Ct`, and the pair it belongs to.
 
@@ -79,23 +103,30 @@ makes the two sides derive different keys, and the
 handshake fails; the forger learns nothing, as it
 still lacks the secret of Rcv's identity key.
 
-A 1184-byte key does not belong in a DNS record; a
+A 1216-byte key does not belong in a DNS record; a
 32-byte hash fits anywhere. That is why the key is
 fetched in band and checked against the hash, and why
-a peer is named by the hash. Once fetched, it is kept
-(below).
+a peer is named by the hash (DNS, below). Once
+fetched, it is kept (below).
 
 *A signing key in the ID.* A KEM key proves its holder
 to the peer it talks to, and to nobody else: there is
 nothing to show a third party. A protocol on top that
 wants its requests and responses checkable later needs
-signatures, and an ML-DSA-65 key and signature are 1952
-and 3309 bytes, too much for a handshake packet. So the
+signatures, and an ML-DSA-87 key and signature are 2592
+and 4627 bytes, too much for a handshake packet. So the
 handshake carries only the 32-byte hash of the signing
-key, next to the identity key, and the ID is a hash
-over both. The handshake does not prove that the peer
+key, and the ID is a hash over it and the identity key.
+The hash goes with each ciphertext a peer sends: a key
+fills its packet, and a ciphertext leaves room. The
+session key binds it, as each part is taken over the
+ciphertext with the hash beside it. The handshake does not prove that the peer
 holds the signing key, only which one its ID names;
 what is signed should therefore include the ID.
+The signing key is ML-DSA-87, the strongest of the
+three sets: only its hash travels, so the handshake
+pays nothing for it, and a protocol on top pays 4627
+bytes per signature instead of 3309.
 
 *The session key* is a hash over the three secrets and
 every public value of the handshake. Leave out a
@@ -108,7 +139,8 @@ round trip later, or at once if it knew Rcv's key
 
 *In parts.* The hash is taken in two steps: each pair
 first gives a 32-byte part, over its secret, key and
-ciphertext. Rcv makes the part when it answers a
+ciphertext, with the hash of the signing key that came
+along. Rcv makes the part when it answers a
 request and then needs neither key nor ciphertext, so
 all it holds for an address nobody has proven is the
 parts, about 300 bytes, and no connection. A repeated
@@ -177,7 +209,7 @@ key the same packet, so a repeat reuses no nonce for
 anything else.
 
 *Handshake packets carry no stream data.* InitCtIdRcv
-has room for 102 bytes of it. Using that room would
+has room for 38 bytes of it. Using that room would
 put the message type into the send buffer, and make
 "which packet carries the ciphertext when this is
 re-sent" a question. A Data packet goes out with it
@@ -219,6 +251,126 @@ The connection ID is the first 8 bytes of the
 ephemeral key: unique enough for one listener, free to
 compute, unlinkable to the identity, and it lets a
 receiver find the key before it decrypts.
+
+*Noise.* In the terms of PQNoise, the Noise framework
+with KEMs in place of Diffie-Hellman (Angel, Dowling,
+Hülsing, Schwabe and Weber, CCS 2022,
+#link("https://doi.org/10.1145/3548606.3560577")[doi:10.1145/3548606.3560577]), this handshake
+is the pattern pqIX, and pqIK when Snd knows Rcv's
+identity. `e` is Snd's ephemeral key, `s` an identity
+key, `ekem` and `skem` the ciphertexts made for the
+peer's ephemeral and identity key:
+
+```
+pqIX               QOTP
+-> e, s            InitKeyEp, InitKeyIdSnd,
+                   InitReqIdRcv
+<- ekem, skem, s   InitCtEp, InitCtIdSnd,
+                   InitKeyIdRcv
+-> skem            InitCtIdRcv
+
+pqIK, Rcv's s known beforehand
+-> skem, e, s      InitReqIdRcv [ctIdRcv],
+                   InitKeyEp, InitKeyIdSnd
+<- ekem, skem      InitCtEp, InitCtIdSnd,
+                   confirmation
+```
+
+The tokens, their order and what each message proves
+are the same. Four things differ, each for a reason
+given above:
+
+- *Flights, not messages.* A Noise message is one
+  packet, read in order, and a running hash covers
+  all that was sent so far. A QOTP flight is three
+  packets that arrive in any order and are re-sent
+  one by one. So there is no running hash; the
+  session key hashes every key and ciphertext
+  instead, in parts, to the same end: two sides that
+  saw different handshakes cannot agree on a key.
+- *Nothing is encrypted before the session key.*
+  Noise encrypts `s` and `skem` once it has a key: in
+  pqIX Rcv's identity, under the secrets of `ekem`
+  and `skem`, in pqIK Snd's, under the secret of the
+  first `skem`. That hides an identity from a passive
+  observer. QOTP sends both in the clear: an ID is
+  meant to be published, a peer that wants to stay
+  unknown uses new keys, and a reply that is not
+  encrypted does not depend on the others.
+- *No payload before the answer.* Noise lets every
+  message carry a payload, with whatever security the
+  handshake has reached. QOTP sends data only under a
+  key the peer has confirmed (above), so there is
+  nothing to grade.
+- *Addresses.* Noise leaves the transport to its
+  user; QOTP pads the requests and answers one for
+  one (Reflection, above).
+
+IX rather than XX: XX would hide both identities from
+a passive observer, but it sends Snd's identity key
+only in the third message and the ciphertext for it in
+a fourth, so Rcv would know Snd half a round trip
+later and hold state for an unproven address longer.
+The ciphertexts also carry `hashSig`, which has no
+counterpart in Noise. The primitives are X-Wing for
+every key, SHA3-256 and ChaCha20-Poly1305; SHA3 is
+not one of Noise's hash functions, and there is no
+HKDF chain. So QOTP takes the pattern, not the
+framework: it has no Noise protocol name, and a Noise
+implementation cannot talk to it.
+
+*Hybrid.* Noise makes a handshake hybrid with its HFS
+extension (Perrin, _KEM-based Hybrid Forward Secrecy
+for Noise_, 2018,
+#link("https://github.com/noiseprotocol/noise_hfs_spec/blob/master/noise_hfs.md")[github.com/noiseprotocol/noise_hfs_spec]):
+a KEM pair, the tokens `e1` and `ekem1`, goes beside
+the ephemeral Diffie-Hellman, and each secret is mixed
+into the chaining key in turn. Only the ephemeral
+exchange becomes post-quantum; the identity keys stay
+classical. Renckens, Rønne, Großschädl and Ryan
+(SecITC 2024,
+#link("https://doi.org/10.1007/978-3-031-87760-5_12")[doi:10.1007/978-3-031-87760-5_12])
+combine each interactive Noise pattern with its PQNoise
+counterpart instead, X25519 beside Kyber512. QOTP is
+hybrid in all three pairs, as a combination of IX and
+pqIX is, but it combines inside the KEM: X-Wing
+(#link("https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/")[draft-connolly-cfrg-xwing-kem])
+takes the place of every KEM of pqIX, and the pattern
+stays the one above.
+
+*DNS.* What a peer publishes is its ID, one TXT
+record at `_qotp.` in front of its host name (§10).
+That is the minimum, and all that is needed: the
+handshake checks the identity key against it, and a
+signature is checked against it with the hash of the
+identity key and the signing key, which the signer
+sends along. Publishing the identity as well would
+save the first connection a round trip, but takes
+1216 bytes, more than one UDP answer holds, so two
+records more and a rule for halves that do not match.
+After one connection the identity is known anyway.
+
+A record is TXT in either of two forms, text or
+binary. TXT because every DNS provider and every
+resolver library handles it; a record type of our own
+would need the generic syntax of RFC 3597 in the zone
+file, which many providers refuse, and Go's resolver
+cannot ask for it. Inside TXT both forms cost a client
+a few lines. Text, `v=qotp1; id=` and 43 characters of
+base64url, survives every web form and is readable in
+`dig`; base64url and not standard base64, so that an
+ID can go into a URL or a file name as it is. Binary,
+`qotp1` and the 32 bytes, is 16 bytes shorter and
+needs no decoding, but a zone file writes it as
+escapes, and not every provider takes those.
+
+A name may hold both forms, as long as they name one
+ID: with two IDs a client could not tell which one the
+server has. A key change therefore waits out the TTL:
+lower it first, then change the key and the record
+together. The name is looked up as an absolute name:
+under a search domain, the record would be another
+host's.
 
 = A.3 Path MTU
 
@@ -890,7 +1042,7 @@ and never before it has a session key at all, since
 the hash of nothing is something anybody can compute.
 
 Version 0 exchanged fresh keys here instead. With
-ML-KEM that would put an 1184-byte key into a data
+a KEM that would put a 1216-byte key into a data
 packet, which leaves no room beside it, to guard
 against a wrap that a sender reaches after `2^47`
 packets. The ratchet is one-way, so an old key cannot

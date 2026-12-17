@@ -2,8 +2,8 @@ package qotp
 
 import (
 	"bytes"
+	"crypto/hpke"
 	"crypto/mldsa"
-	"crypto/mlkem"
 	"crypto/sha3"
 	"errors"
 	"fmt"
@@ -35,7 +35,7 @@ const maxPeers = 1024
 
 type Listener struct {
 	localConn  NetworkConn
-	prvKeyId   *mlkem.DecapsulationKey768
+	prvKeyId   hpke.PrivateKey   // X-Wing
 	prvKeySig  *mldsa.PrivateKey // not used here: a protocol on top signs with it
 	identity   []byte            // pubKeyId | hash of the signing key, as it goes on the wire
 	connMap    *sharedLinkedMap[uint64, *Conn]
@@ -67,7 +67,7 @@ type Listener struct {
 // =============================================================================
 
 type listenOption struct {
-	prvKeyId    *mlkem.DecapsulationKey768
+	prvKeyId    hpke.PrivateKey
 	prvKeySig   *mldsa.PrivateKey
 	localConn   NetworkConn
 	listenAddr  *net.UDPAddr
@@ -97,11 +97,20 @@ func WithNetworkConn(c NetworkConn) ListenFunc {
 	return func(o *listenOption) error { o.localConn = c; return nil }
 }
 
-func WithPrvKeyId(k *mlkem.DecapsulationKey768) ListenFunc {
-	return func(o *listenOption) error { o.prvKeyId = k; return nil }
+// WithPrvKeyId sets the identity key, an X-Wing key
+// (hpke.MLKEM768X25519). Without it, and without WithSeed, the listener
+// makes a new one.
+func WithPrvKeyId(k hpke.PrivateKey) ListenFunc {
+	return func(o *listenOption) error {
+		if k == nil || k.KEM().ID() != xwing.ID() {
+			return errors.New("the identity key must be an X-Wing key")
+		}
+		o.prvKeyId = k
+		return nil
+	}
 }
 
-// WithPrvKeySig sets the ML-DSA-65 key that a protocol on top signs with.
+// WithPrvKeySig sets the ML-DSA-87 key that a protocol on top signs with.
 // The listener's ID names it along with the identity key, so a signature can
 // be traced to the ID by anyone (see PubKeyHash). Without it, and without
 // WithSeed, the listener makes a new one.
@@ -122,13 +131,13 @@ func WithListenAddr(addr string) ListenFunc {
 
 // WithSeed derives both of the listener's keys, the identity key and the
 // signing key, from one secret: the same seed gives the same ID
-func WithSeed(seed [mlkem.SeedSize]byte) ListenFunc {
+func WithSeed(seed [64]byte) ListenFunc {
 	return func(o *listenOption) error {
-		prvKeyId, err := mlkem.NewDecapsulationKey768(seed[:])
+		prvKeyId, err := newIdKey(seed)
 		if err != nil {
 			return err
 		}
-		prvKeySig, err := mldsa.NewPrivateKey(mldsa.MLDSA65(), kdf("qotp1 sig seed", seed[:]))
+		prvKeySig, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), kdf("qotp1 sig seed", seed[:]))
 		if err != nil {
 			return err
 		}
@@ -151,14 +160,14 @@ func Listen(options ...ListenFunc) (*Listener, error) {
 
 	// A listener that is given no keys makes new ones: an ID nobody knows
 	if o.prvKeyId == nil {
-		k, err := mlkem.GenerateKey768()
+		k, err := xwing.GenerateKey()
 		if err != nil {
 			return nil, err
 		}
 		o.prvKeyId = k
 	}
 	if o.prvKeySig == nil {
-		k, err := mldsa.GenerateKey(mldsa.MLDSA65())
+		k, err := mldsa.GenerateKey(mldsa.MLDSA87())
 		if err != nil {
 			return nil, err
 		}
@@ -247,7 +256,7 @@ func (l *Listener) PubKeyIdHash() [hashSize]byte {
 }
 
 // Identity is what the listener shows of itself in a handshake: its identity
-// key followed by the hash of its signing key, 1216 bytes. Given to
+// key followed by the hash of its signing key, 1248 bytes. Given to
 // AddPeerIdentity on another listener, it saves a round trip when that one
 // dials this one.
 func (l *Listener) Identity() []byte {
@@ -257,13 +266,13 @@ func (l *Listener) Identity() []byte {
 // AddPeerIdentity makes a peer's identity known (see Identity), as a
 // handshake with it does, and returns the peer's ID. A DialWithHash to that
 // ID then sends data after one round trip instead of two. The identity may
-// come from anywhere, DNS included: it is only used for the ID it hashes to.
+// come from anywhere: it is only used for the ID it hashes to.
 // The listener keeps up to 1024; above that an arbitrary one goes.
 func (l *Listener) AddPeerIdentity(identity []byte) ([hashSize]byte, error) {
 	if len(identity) != identitySize {
 		return [hashSize]byte{}, fmt.Errorf("an identity is %d bytes, not %d", identitySize, len(identity))
 	}
-	if _, err := mlkem.NewEncapsulationKey768(identity[:pubKeySize]); err != nil {
+	if _, err := xwing.NewPublicKey(identity[:pubKeySize]); err != nil {
 		return [hashSize]byte{}, err
 	}
 	return l.addPeer(identity), nil
@@ -341,13 +350,13 @@ func (l *Listener) newConn(connId uint64, remoteAddr netip.AddrPort, initiator b
 }
 
 // newIdentity is what a peer with these two keys shows of itself (see idOf)
-func newIdentity(prvKeyId *mlkem.DecapsulationKey768, prvKeySig *mldsa.PrivateKey) ([]byte, error) {
+func newIdentity(prvKeyId hpke.PrivateKey, prvKeySig *mldsa.PrivateKey) ([]byte, error) {
 	pubKeySig := prvKeySig.PublicKey().Bytes()
-	if len(pubKeySig) != mldsa.MLDSA65PublicKeySize {
-		return nil, errors.New("the signing key must be an ML-DSA-65 key")
+	if len(pubKeySig) != mldsa.MLDSA87PublicKeySize {
+		return nil, errors.New("the signing key must be an ML-DSA-87 key")
 	}
 	hashSig := sha3.Sum256(pubKeySig)
-	return append(prvKeyId.EncapsulationKey().Bytes(), hashSig[:]...), nil
+	return append(prvKeyId.PublicKey().Bytes(), hashSig[:]...), nil
 }
 
 // keepHalfOpen stores an unfinished handshake as the newest. When there are

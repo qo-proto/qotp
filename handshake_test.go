@@ -3,7 +3,6 @@ package qotp
 import (
 	"bytes"
 	"crypto/mldsa"
-	"crypto/mlkem"
 	"encoding/binary"
 	"net/netip"
 	"testing"
@@ -153,7 +152,7 @@ func TestHandshake_Flow(t *testing.T) {
 	for _, encData := range n.sentA {
 		assert.Equal(t, conservativeMTU, len(encData), "requests are padded")
 	}
-	for i, size := range []int{1097, 1097, 1225} {
+	for i, size := range []int{1161, 1161, 1225} {
 		assert.Equal(t, size, len(n.sentB[i]))
 	}
 	assert.Empty(t, n.gotB)
@@ -161,7 +160,7 @@ func TestHandshake_Flow(t *testing.T) {
 	// Flights 3 and 4: no stream data before Bob has answered
 	n.step(nil, nil)
 	assert.Equal(t, []cryptoMsgType{initCtIdRcv}, n.types(n.sentA[3:]), "no Data packet until Bob answers")
-	assert.Equal(t, 1130, len(n.sentA[3]))
+	assert.Equal(t, 1194, len(n.sentA[3]))
 	assert.Empty(t, n.gotB)
 	connB, _ := n.b.connMap.get(connA.connId)
 	assert.Equal(t, phaseReady, connB.phase, "InitCtIdRcv proves Alice to Bob")
@@ -221,7 +220,7 @@ func TestHandshake_SignatureTracedToID(t *testing.T) {
 
 	// Anyone, later
 	assert.Equal(t, idB, PubKeyHash(pubKeyIdHash, pubKeySig))
-	pk, err := mldsa.NewPublicKey(mldsa.MLDSA65(), pubKeySig)
+	pk, err := mldsa.NewPublicKey(mldsa.MLDSA87(), pubKeySig)
 	assert.NoError(t, err)
 	assert.NoError(t, mldsa.Verify(pk, msg, sig, &mldsa.Options{}))
 
@@ -613,13 +612,13 @@ func TestHandshake_KnownKey_InitCtIdRcvLost(t *testing.T) {
 // forged builds what anyone can: the three requests, with keys of the
 // attacker's own
 func forged() [][]byte {
-	prvKeyEp, _ := mlkem.GenerateKey768()
-	prvKeyId, _ := mlkem.GenerateKey768()
-	pubKeyEp := prvKeyEp.EncapsulationKey().Bytes()
+	prvKeyEp, _ := xwing.GenerateKey()
+	prvKeyId, _ := xwing.GenerateKey()
+	pubKeyEp := prvKeyEp.PublicKey().Bytes()
 	connId := binary.LittleEndian.Uint64(pubKeyEp)
 	return [][]byte{
 		encodeInit(initKeyEp, connId, pubKeyEp),
-		encodeInit(initKeyIdSnd, connId, testIdentity(prvKeyId, prvSigCarol)),
+		encodeInit(initKeyIdSnd, connId, prvKeyId.PublicKey().Bytes()),
 		encodeInit(initReqIdRcv, connId, nil),
 	}
 }
@@ -701,7 +700,7 @@ func TestHandshake_Reflection_WholeFlight(t *testing.T) {
 	requests := forged()
 	connId := binary.LittleEndian.Uint64(requests[0][headerSize:])
 	p := encodeProto(&payloadHeader{maxPayload: 9000, rcvWnd: 1 << 30}, []byte("GET /big"))
-	guess, _ := encryptPacket(initCtIdRcv, connId, randomBytes(ctSize), randomBytes(32), 0, true, p)
+	guess, _ := encryptPacket(initCtIdRcv, connId, randomBytes(ctValueSize), randomBytes(32), 0, true, p)
 	early, _ := encryptPacket(data, connId, nil, randomBytes(32), 1, true, p)
 
 	sent := victim(t, n.b, n.pair.Conn2, append(requests, guess, early, guess)...)
@@ -716,7 +715,7 @@ func TestHandshake_Reflection_CiphertextAlone(t *testing.T) {
 	n := newHsNet(t)
 	ct, _, err := seal(n.b.Identity()[:pubKeySize])
 	assert.NoError(t, err)
-	_, err = n.b.receive(encodeInit(initReqIdRcv, 7, ct), netip.MustParseAddrPort("192.0.2.1:1000"), netip.Addr{}, secondNano)
+	_, err = n.b.receive(encodeInit(initReqIdRcv, 7, append(ct, identityCarol[pubKeySize:]...)), netip.MustParseAddrPort("192.0.2.1:1000"), netip.Addr{}, secondNano)
 	assert.NoError(t, err)
 	assert.Empty(t, n.pair.Conn2.writeQueue)
 	assert.Equal(t, 0, n.b.halfOpen.size(), "and keeps nothing")
@@ -730,7 +729,7 @@ func TestHandshake_Reflection_WholeFlightWithCiphertext(t *testing.T) {
 	connId := binary.LittleEndian.Uint64(requests[0][headerSize:])
 	ct, _, err := seal(n.b.Identity()[:pubKeySize])
 	assert.NoError(t, err)
-	requests[2] = encodeInit(initReqIdRcv, connId, ct)
+	requests[2] = encodeInit(initReqIdRcv, connId, append(ct, identityCarol[pubKeySize:]...))
 
 	sent := victim(t, n.b, n.pair.Conn2, requests...)
 	assert.Equal(t, []cryptoMsgType{initCtEp, initCtIdSnd, data}, n.types(sent))

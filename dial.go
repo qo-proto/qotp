@@ -1,7 +1,6 @@
 package qotp
 
 import (
-	"crypto/mlkem"
 	"encoding/binary"
 	"errors"
 	"net"
@@ -45,19 +44,20 @@ func resolve(addr string) (netip.AddrPort, error) {
 // dial creates the connection with a new ephemeral key, whose first 8 bytes
 // are the connId. Nothing is sent before the first Flush.
 func (l *Listener) dial(remoteAddr netip.AddrPort, wantIdRcv []byte) (*Conn, error) {
-	prvKeyEp, err := mlkem.GenerateKey768()
+	prvKeyEp, err := xwing.GenerateKey()
 	if err != nil {
 		return nil, err
 	}
 	hs := &handshake{
 		prvKeyEp:  prvKeyEp,
-		pubKeyEp:  prvKeyEp.EncapsulationKey().Bytes(),
+		pubKeyEp:  prvKeyEp.PublicKey().Bytes(),
 		wantIdRcv: wantIdRcv,
 	}
 	// A peer whose identity is known gets the ciphertext for its key with
 	// the first flight, and can prove itself a round trip sooner
 	if identity := l.peer(wantIdRcv); identity != nil {
-		if err := hs.takeIdRcv(identity); err != nil {
+		hs.keyIdRcv, hs.hashSigRcv = identity[:pubKeySize], identity[pubKeySize:]
+		if _, err := hs.takeIdRcv(l.identity[pubKeySize:]); err != nil {
 			return nil, err
 		}
 	}

@@ -2,7 +2,8 @@ package qotp
 
 import (
 	"bytes"
-	"crypto/mlkem"
+	"crypto/hpke"
+	"crypto/sha3"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -14,33 +15,60 @@ import (
 )
 
 // handshake is what the dialing peer, Snd, holds until its session key is
-// settled. Each of the three ML-KEM key pairs gives one part of that key
-// (see part): Snd's ephemeral pair, for forward secrecy, and the identity
-// pair of each peer, which proves its owner.
+// settled. Each of the three key pairs gives one part of that key (see
+// part): Snd's ephemeral pair, for forward secrecy, and the identity pair of
+// each peer, which proves its owner.
 type handshake struct {
-	prvKeyEp  *mlkem.DecapsulationKey768 // opens ctEp
+	prvKeyEp  hpke.PrivateKey // opens ctEp
 	pubKeyEp  []byte
 	wantIdRcv []byte // the ID Rcv must have, nil for any
 
-	partEp, partIdSnd, partIdRcv []byte         // nil until the reply has arrived
-	ctIdRcv                      []byte         // made from Rcv's identity key, sent in InitReqIdRcv and InitCtIdRcv
-	idRcv                        [hashSize]byte // Rcv's ID
+	partEp, partIdSnd, partIdRcv []byte // nil until the reply has arrived
+	// Rcv's identity key, from InitKeyIdRcv, and the hash of its signing
+	// key, from the first Ct reply; or both, at the dial, from what the
+	// listener knows (see AddPeerIdentity). Together they give Rcv's ID.
+	keyIdRcv, hashSigRcv []byte
+	// ctIdRcv and the hash of our signing key, sent in InitReqIdRcv and
+	// InitCtIdRcv
+	ctIdRcv []byte
+	idRcv   [hashSize]byte // Rcv's ID
 }
 
-// takeIdRcv takes Rcv's identity, from InitKeyIdRcv or, at the dial, from
-// what the listener knows (see AddPeerIdentity), and makes the ciphertext for
-// its key
-func (h *handshake) takeIdRcv(identity []byte) error {
+// takeCt opens the ciphertext of a Ct reply and makes its part. Each Ct
+// reply brings the hash of Rcv's signing key, and each part binds it: one
+// that differs from the hash already taken is not Rcv's.
+func (h *handshake) takeCt(prvKey hpke.PrivateKey, pubKey, value []byte) ([]byte, error) {
+	hashSig := value[ctSize:]
+	if h.hashSigRcv != nil && !bytes.Equal(hashSig, h.hashSigRcv) {
+		return nil, errors.New("signing key hash differs from the one taken")
+	}
+	secret, err := open(prvKey, value[:ctSize])
+	if err != nil {
+		return nil, err
+	}
+	h.hashSigRcv = bytes.Clone(hashSig)
+	return part(secret, pubKey, value), nil
+}
+
+// takeIdRcv makes the ciphertext for Rcv's identity key once Rcv's ID is
+// known, and returns Rcv's identity; nil while the ID is not known yet, or
+// the part is made already
+func (h *handshake) takeIdRcv(hashSigSnd []byte) ([]byte, error) {
+	if h.partIdRcv != nil || h.keyIdRcv == nil || h.hashSigRcv == nil {
+		return nil, nil
+	}
+	identity := append(bytes.Clone(h.keyIdRcv), h.hashSigRcv...)
 	id := idOf(identity)
 	if h.wantIdRcv != nil && !bytes.Equal(id[:], h.wantIdRcv) {
-		return errors.New("identity key does not have the expected hash")
+		return nil, errors.New("identity key does not have the expected hash")
 	}
-	ct, secret, err := seal(identity[:pubKeySize])
+	ct, secret, err := seal(h.keyIdRcv)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	h.partIdRcv, h.ctIdRcv, h.idRcv = part(secret, identity, ct), ct, id
-	return nil
+	ctValue := append(ct, hashSigSnd...)
+	h.partIdRcv, h.ctIdRcv, h.idRcv = part(secret, h.keyIdRcv, ctValue), ctValue, id
+	return identity, nil
 }
 
 // complete reports whether all three parts of the session key are known
@@ -60,14 +88,16 @@ type halfOpen struct {
 	partsEp    [][]byte
 	partsIdSnd []idPart
 	// From the ciphertext InitReqIdRcv brings when Snd knew our identity
-	// key, nil otherwise
-	partIdRcv []byte
+	// key, with the hash of Snd's signing key that comes with it; nil
+	// otherwise
+	partIdRcv, hashSigSnd []byte
 }
 
-// idPart is a part made from Snd's identity key, with the ID that key gives Snd
+// idPart is a part made from Snd's identity key, with the hash of that key:
+// with the hash of Snd's signing key it gives Snd's ID
 type idPart struct {
-	part []byte
-	id   [hashSize]byte
+	part   []byte
+	hashId [hashSize]byte
 }
 
 type connPhase int
@@ -310,7 +340,7 @@ func (l *Listener) answerRequest(encData []byte, rAddr netip.AddrPort, msgType c
 
 	// Our identity key is public: answered and forgotten
 	if msgType == initReqIdRcv && bytes.Count(value, []byte{0}) == len(value) {
-		return [][]byte{encodeInit(initKeyIdRcv, connId, l.identity)}, nil
+		return [][]byte{encodeInit(initKeyIdRcv, connId, l.identity[:pubKeySize])}, nil
 	}
 	// A late repeat for a handshake that is finished, or our own request
 	// sent back to us
@@ -340,27 +370,30 @@ func (l *Listener) answerRequest(encData []byte, rAddr netip.AddrPort, msgType c
 			return nil, nil
 		}
 		if h.partIdRcv == nil {
-			secret, err := l.prvKeyId.Decapsulate(value)
+			secret, err := open(l.prvKeyId, value[:ctSize])
 			if err != nil {
 				return nil, fmt.Errorf("InitReqIdRcv: %w", err)
 			}
-			h.partIdRcv = part(secret, l.identity, value)
+			h.partIdRcv = part(secret, l.identity[:pubKeySize], value)
+			h.hashSigSnd = bytes.Clone(value[ctSize:])
 		}
 	} else {
 		// The key and the ciphertext are needed here and never again: what
-		// the session key takes of them is in the part
-		ct, secret, err := seal(value[:pubKeySize])
+		// the session key takes of them is in the part. The ciphertext goes
+		// with the hash of our signing key, which Snd needs for our ID.
+		ct, secret, err := seal(value)
 		if err != nil {
 			return nil, fmt.Errorf("handshake request %d: %w", msgType, err)
 		}
+		ctValue := append(ct, l.identity[pubKeySize:]...)
 		replyType := initCtEp
 		if msgType == initKeyEp {
-			h.partsEp = append(h.partsEp, part(secret, value, ct))
+			h.partsEp = append(h.partsEp, part(secret, value, ctValue))
 		} else {
-			h.partsIdSnd = append(h.partsIdSnd, idPart{part(secret, value, ct), idOf(value)})
+			h.partsIdSnd = append(h.partsIdSnd, idPart{part(secret, value, ctValue), sha3.Sum256(value)})
 			replyType = initCtIdSnd
 		}
-		replies = append(replies, encodeInit(replyType, connId, ct))
+		replies = append(replies, encodeInit(replyType, connId, ctValue))
 	}
 	h.lastNano = nowNano
 	l.keepHalfOpen(connId, h)
@@ -393,19 +426,19 @@ func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort, msgType
 		return nil, nil, 0, fmt.Errorf("connection not found: %d", connId)
 	}
 
-	partIdRcv := h.partIdRcv
+	partIdRcv, hashSigSnd := h.partIdRcv, h.hashSigSnd
 	if msgType == initCtIdRcv {
-		ct := initValue(initCtIdRcv, encData)
-		secret, err := l.prvKeyId.Decapsulate(ct)
+		value := initValue(initCtIdRcv, encData)
+		secret, err := open(l.prvKeyId, value[:ctSize])
 		if err != nil {
 			return nil, nil, 0, fmt.Errorf("InitCtIdRcv: %w", err)
 		}
-		partIdRcv = part(secret, l.identity, ct)
+		partIdRcv, hashSigSnd = part(secret, l.identity[:pubKeySize], value), value[ctSize:]
 	}
 
 	// Normally there is one part of each kind, and one key to try. A forged
 	// packet opens under none and changes nothing: a ciphertext not made
-	// for our key decapsulates to noise, without an error.
+	// for our key decapsulates to noise.
 	for _, partEp := range h.partsEp {
 		for _, idSnd := range h.partsIdSnd {
 			key := sessionKey(partEp, idSnd.part, partIdRcv)
@@ -418,7 +451,7 @@ func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort, msgType
 				return nil, nil, 0, err
 			}
 			conn.setSessionKey(key)
-			conn.ready(idSnd.id)
+			conn.ready(idFrom(idSnd.hashId, hashSigSnd))
 			// From our reply to this packet is a round trip: the first RTT
 			// sample, or a path slower than the default RTO never yields
 			// one. Karn: not if a request was repeated.
@@ -475,24 +508,35 @@ func (c *Conn) decodeReply(encData []byte, msgType cryptoMsgType, nowNano uint64
 	value := initValue(msgType, encData)
 	switch {
 	case msgType == initCtEp && hs.partEp == nil:
-		secret, err := hs.prvKeyEp.Decapsulate(value)
+		p, err := hs.takeCt(hs.prvKeyEp, hs.pubKeyEp, value)
 		if err != nil {
 			return fmt.Errorf("InitCtEp: %w", err)
 		}
-		hs.partEp = part(secret, hs.pubKeyEp, value)
+		hs.partEp = p
 
 	case msgType == initCtIdSnd && hs.partIdSnd == nil:
-		secret, err := c.listener.prvKeyId.Decapsulate(value)
+		p, err := hs.takeCt(c.listener.prvKeyId, c.listener.identity[:pubKeySize], value)
 		if err != nil {
 			return fmt.Errorf("InitCtIdSnd: %w", err)
 		}
-		hs.partIdSnd = part(secret, c.listener.identity, value)
+		hs.partIdSnd = p
 
-	case msgType == initKeyIdRcv && hs.partIdRcv == nil:
-		if err := hs.takeIdRcv(value); err != nil {
+	case msgType == initKeyIdRcv && hs.keyIdRcv == nil:
+		if _, err := xwing.NewPublicKey(value); err != nil {
 			return fmt.Errorf("InitKeyIdRcv: %w", err)
 		}
-		c.listener.addPeer(value) // the next dial to its ID takes a round trip less
+		hs.keyIdRcv = bytes.Clone(value)
+	}
+
+	// Rcv's ID needs its identity key and the hash of its signing key,
+	// which come in different replies
+	identity, err := hs.takeIdRcv(c.listener.identity[pubKeySize:])
+	if err != nil {
+		hs.keyIdRcv = nil // a later InitKeyIdRcv may be Rcv's
+		return fmt.Errorf("Rcv's identity: %w", err)
+	}
+	if identity != nil {
+		c.listener.addPeer(identity) // the next dial to its ID takes a round trip less
 	}
 
 	if c.phase == phaseInit && hs.complete() {
@@ -891,7 +935,7 @@ func (c *Conn) flushHandshake(s *Stream, nowNano uint64) (uint64, error) {
 			flight = append(flight, encodeInit(initKeyEp, c.connId, hs.pubKeyEp))
 		}
 		if hs.partIdSnd == nil {
-			flight = append(flight, encodeInit(initKeyIdSnd, c.connId, c.listener.identity))
+			flight = append(flight, encodeInit(initKeyIdSnd, c.connId, c.listener.identity[:pubKeySize]))
 		}
 		// Asks for Rcv's identity key or, once Snd has it, brings the
 		// ciphertext for it, and Rcv can prove itself a round trip sooner
