@@ -92,8 +92,9 @@ Rcv -> Snd  Data          ...
 
 Each request draws one reply, in any order; a repeat
 draws a new ciphertext. Snd re-sends the requests still
-unanswered, with InitReqIdRcv each time. InitReqIdRcv is
-answered without state.
+unanswered, with InitReqIdRcv each time; the reference
+implementation sends a re-sent flight twice. InitReqIdRcv
+is answered without state.
 
 *A known identity.* A Snd that has `identityRcv`
 already, from an earlier handshake or out of band, puts

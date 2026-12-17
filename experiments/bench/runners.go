@@ -189,9 +189,11 @@ func runQOTP(addr string, dir bench.Dir, size uint64, until time.Time, prog *ato
 			sent += uint64(n)
 		}
 
-		if data, err := stream.Read(); err == nil && len(data) > 0 {
-			recvd += uint64(len(data))
+		data, err := stream.Read()
+		if errors.Is(err, qotp.ErrConnectionClosed) {
+			return err
 		}
+		recvd += uint64(len(data))
 
 		if dir == bench.Upload {
 			// BytesDelivered is connection-wide acked payload, which includes

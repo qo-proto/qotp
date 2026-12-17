@@ -158,6 +158,15 @@ the start, three and two times.
 
   With 2, alone on xm gave 60 Mbit/s instead of 101: its rate jumps from 100
   to 300 Mbit/s every 6 s, and 2 steps per probe do not keep up.
+- **`probeGrowPct`** = 110 (%), **`probeGrowRounds`** = 30,
+  **`probeNoGrowRounds`** = 2. When the rate, not `inflight_hi`, holds the
+  flow back, the probe goes on while no queue shows and the delivery rate
+  grows by 10% a round (once it grew, one round without growth is allowed),
+  up to 30 rounds. Without this a probe ends after one round there, and a
+  path whose rate rose is found at most 25% per probe cycle. Example, alone
+  on a link that drops from 100 to 2 Mbit/s and back every 10 s: 27 Mbit/s
+  instead of 7.5; from 100 to 10: 38 instead of 30. No pair or three-flow
+  run changed.
 - **`drainGain`** = 75 (%). One round paced at 75% after a probe empties the
   queue the probe built. Higher leaves some of it, which takes share on a
   deep buffer. Example: at 95, g's share was 51 in the sweep, then 45 against
@@ -276,8 +285,17 @@ the start, three and two times.
   QOTP held 17 to 19 Mbit/s instead of anything from 2 to 20, and the TCP
   flow kept 60% of what it gets beside another TCP flow instead of 79%. At
   0.001% a loss event comes about every 100k packets, more than the window
-  holds, so 65536 slows the decline there rather than ending it; 10 Gbit/s
-  at 0.0001% needs more (by a model, not measured).
+  holds, so 65536 alone slows the decline there rather than ending it (see
+  `pathWindowSeconds`).
+- **`pathWindowSeconds`** = 10 s. The path window is `pathWindowPackets`, or
+  what 10 s carry at the path's rate if that is more (above about 70
+  Mbit/s): rare loss is rare in time, not in packets. Example, alone
+  (December 15): 300 Mbit/s, 90 ms, 0.001% +15%; 1 Gbit/s, 40 ms, 0.001%
+  +31%. By a controller model, 10 Gbit/s at 100 ms and 0.0001% gave 2954
+  Mbit/s with 65536 and 7603 with 10 s; 65536 ratchets down from 2.5 Gbit/s
+  up. 5 s did about as well, 30 s a little better at 0.00001%. Beside TCP
+  nothing changed measurably (b, od, ff, ri, rk; on the policer od, six
+  runs, TCP kept 35 Mbit/s against 33 with 65536 alone).
 - **`persistGain`** = 2.0. A test finds the loss that stayed. Up to twice
   that rate is tolerated from then on, and without a queue it is the floor
   of the regardless limit below. Example, alone with 1, 2, 4 (for 1 and 4
@@ -330,10 +348,14 @@ the start, three and two times.
   could have come.
 - **`handshakeRTO`** = 1 s. How long the dialing peer waits for a reply
   before it re-sends its handshake flight; doubled per attempt up to
-  `maxRTO`, `maxRetry + 1` sends in all. Example: unanswered, the flight goes
-  out at 0, 1, 3, 5 and 7 s, and the connection ends at 9 s. At 300 ms on a
-  600 ms path, the flight (three 1232-byte packets, each drawing a reply)
-  goes twice before the reply comes, and the handshake gives no RTT sample.
+  `maxRTO`, `maxRetry + 1` sends in all; a re-sent flight goes out twice,
+  since the path lost it. Example: unanswered, the flight goes out at 0, 1,
+  3, 5 and 7 s, and the connection ends at 9 s. At 300 ms on a 600 ms path,
+  the flight (three 1232-byte packets, each drawing a reply) goes again, as
+  two copies, before the reply comes, and the handshake gives no RTT sample.
+  Sending a re-sent flight once, setups at 20% loss failed 3.0% of
+  the time (19 of 640) instead of none of 480, and 4 KB took 0.425 s at the
+  median instead of 0.29.
 - **`minRTO`** = 100 ms. The floor of the RTO's margin above the smoothed
   round trip, `RTO = SRTT + max(4 × RTTVAR, minRTO)`, not of the RTO. Example:
   on a steady 20 ms path the RTO is 120 ms; with `minRTO` at 20 ms it is
@@ -349,7 +371,8 @@ the start, three and two times.
 - **`maxRetry`** = 4. Retransmissions of a packet before the connection ends,
   if the peer has never acknowledged anything. Once it has, the packet keeps
   going out, spaced like its last wait, and only `readDeadline` ends a
-  silent connection. It also sets the handshake's sends (`maxRetry + 1`), the
+  silent connection. It also sets the handshake's sends (`maxRetry + 1`
+  flights), the
   backoff's cap (`maxRetry − 1` doublings), which attempts go out at
   1232 bytes if the packet is larger: the last 2 (`mtuProbeLastAttempts`),
   and how many MTU probes may be lost while later packets get through before
@@ -402,6 +425,26 @@ the start, three and two times.
   taken from 20 ms for up to 10 s, so the window cap is `4 × BW × 20 ms`, 1.3
   times the true BDP. That is still enough, since pacing, not the window,
   sets the rate. The reorder window follows `RTT_min` too.
+- **`ackHoldNano`** = 1 ms, **`ackHoldPackets`** = 2. The ACK for in-order
+  reliable data is held while packets come less than 0.5 ms apart, up to 2
+  in a row and 1 ms, so one ACK answers up to three packets. Example, alone
+  with a slow ACK direction: 50 Mbit/s with a 1 Mbit/s return 37 Mbit/s
+  instead of 19, 100 with 2 89 instead of 54; one held ACK (answering two)
+  gave 25 and 72. The cost: next to TCP and QUIC on a 2.4 ms buffer more of
+  QOTP's losses are forgiven as random, and its share of three flows there
+  rose from 34% to 50% (to 45% with one held ACK). Short transfers on clean
+  paths take 0.5–1% longer.
+- **`probeRTTAfterNano`** = 8 s, **`probeRTTNano`** = 200 ms. When no RTT
+  sample has come within the jitter allowance of `RTT_min` for 8 s after
+  slow start, the window is held to half the BDP for 200 ms (at least one
+  SRTT), so a standing queue drains before the minimum expires. Example,
+  alone on a 20 Mbit/s path with a 120 ms buffer: queue 355 ms mean, 556 at
+  the 95th percentile without it, 52 and 67 with it, at the same rate; on a
+  cable upload path 132/216 ms against 45/55. It fires only where a queue
+  stands. The cost: next to TCP about 5% of the share; a 90 s transfer over
+  a 120 ms buffer 1% slower; and on a path whose ACK direction is the
+  bottleneck 17% (19.0 against 15.7 Mbit/s): there the minimum crept up to
+  include the reverse queue without it, and the window grew with it.
 
 ## Deadlines
 
@@ -446,8 +489,15 @@ These are constants, not variables, but they shape the same mechanisms:
   arbitrary one is dropped.
 - **`mtuProbeLastAttempts`** = 2. A packet on its last 2 attempts goes out
   at 1232 bytes if it is larger (see `maxRetry`), so data still gets through
-  when the path's MTU shrinks after its size was confirmed. It does not move
-  the MTU.
+  when the path's MTU shrinks after its size was confirmed. If such a send is
+  acknowledged after the confirmed size failed three times, the size is
+  unconfirmed: data goes out at the size that got through, and the
+  negotiated size is probed again. Example: when the path's MTU fell 15 s
+  into a transfer, to 1400 bytes on a 100 Mbit/s path and to 1280 on a 50
+  Mbit/s one, the connection without this kept sending full-size packets:
+  11.8 Mbit/s on the first, and the second ended; with it, 85 and 40 Mbit/s.
+  On lossy links the size was sometimes unconfirmed by chance, which costs
+  only the probe that confirms it again.
 - **`conservativeMTU`** = 1232 bytes, the IPv6 minimum of 1280 less 48 bytes
   of headers: the floor of the packet size and the unit of the windows above.
   The packet size is the smaller `maxPayload` of the two peers, once an ACK
@@ -457,7 +507,8 @@ These are constants, not variables, but they shape the same mechanisms:
   and does not back off the RTO, and it is sent again at the proven size.
   After `maxRetry` probes lost while later packets got through, the
   connection stays at 1232 bytes; a probe lost to a timeout does not count,
-  and a confirmed size is never lowered.
+  and loss alone never lowers a confirmed size (see
+  `mtuProbeLastAttempts`).
   Example: 1 MB over a path with an MTU below 1500 (1280, 1400, 1460) took
   2.34 s when the full size was used at once, until a retransmission at
   1232 bytes got through (1.37 s with `mtuProbeLastAttempts` at 3), and

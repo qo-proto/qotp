@@ -403,13 +403,13 @@ func TestReceiveBuffer_Insert_AfterClose_StillAcked(t *testing.T) {
 	rb.insert(1, 10, 0, []byte("XXXX"))
 
 	// First ack is from Insert at offset 0
-	ack := rb.getSndAck()
+	ack := rb.getSndAck(0)
 	assert.NotNil(t, ack)
 	assert.Equal(t, uint64(0), ack.offset)
 	assert.Equal(t, uint16(4), ack.len)
 
 	// Second ack is from Insert at offset 10 (dropped but still ACKed)
-	ack = rb.getSndAck()
+	ack = rb.getSndAck(0)
 	assert.NotNil(t, ack)
 	assert.Equal(t, uint64(10), ack.offset)
 	assert.Equal(t, uint16(4), ack.len)
@@ -555,7 +555,7 @@ func TestReceiveBuffer_QueueAck(t *testing.T) {
 
 	rb.queueAck(1, 100, 50)
 
-	ack := rb.getSndAck()
+	ack := rb.getSndAck(0)
 	assert.NotNil(t, ack)
 	assert.Equal(t, uint32(1), ack.streamId)
 	assert.Equal(t, uint64(100), ack.offset)
@@ -565,7 +565,7 @@ func TestReceiveBuffer_QueueAck(t *testing.T) {
 func TestReceiveBuffer_GetSndAck_Empty(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 
-	ack := rb.getSndAck()
+	ack := rb.getSndAck(0)
 
 	assert.Nil(t, ack)
 }
@@ -575,8 +575,8 @@ func TestReceiveBuffer_GetSndAck_FIFO(t *testing.T) {
 	rb.queueAck(1, 100, 10)
 	rb.queueAck(2, 200, 20)
 
-	ack1 := rb.getSndAck()
-	ack2 := rb.getSndAck()
+	ack1 := rb.getSndAck(0)
+	ack2 := rb.getSndAck(0)
 
 	assert.Equal(t, uint32(1), ack1.streamId)
 	assert.Equal(t, uint32(2), ack2.streamId)
@@ -624,7 +624,7 @@ func TestReceiveBuffer_Insert_GeneratesAck(t *testing.T) {
 
 	rb.insert(1, 50, 0, []byte("data"))
 
-	ack := rb.getSndAck()
+	ack := rb.getSndAck(0)
 	require.NotNil(t, ack)
 	assert.Equal(t, uint32(1), ack.streamId)
 	assert.Equal(t, uint64(50), ack.offset)
@@ -634,11 +634,11 @@ func TestReceiveBuffer_Insert_GeneratesAck(t *testing.T) {
 func TestReceiveBuffer_Insert_Duplicate_StillGeneratesAck(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 	rb.insert(1, 0, 0, []byte("data"))
-	rb.getSndAck() // consume first ack
+	rb.getSndAck(0) // consume first ack
 
 	rb.insert(1, 0, 0, []byte("data"))
 
-	ack := rb.getSndAck()
+	ack := rb.getSndAck(0)
 	require.NotNil(t, ack)
 	assert.Equal(t, uint64(0), ack.offset)
 }

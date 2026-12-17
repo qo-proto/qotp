@@ -229,6 +229,13 @@ func (c *Conn) cleanupStream(streamID uint32) {
 // out at the size proven, and one packet at a time at the negotiated size:
 // the probe (see flush). A probe is data, and its loss is not congestion.
 func (c *Conn) observeMTU(pkt *sendPacket) {
+	// A last attempt, cut down to conservativeMTU, got through where the
+	// confirmed size failed three times: the path may have changed. The
+	// size is unconfirmed, so data goes at the size proven and the
+	// negotiated size is probed again.
+	if pkt.shrunk && pkt.sentCount > maxRetry-mtuProbeLastAttempts && c.mtuConfirmed >= c.mtu {
+		c.mtuConfirmed, c.mtuProbeFails = int(pkt.wireLen), 0
+	}
 	if pkt.sentCount != 0 {
 		return // an ACK for a retransmit could answer either send
 	}
@@ -317,8 +324,9 @@ func (l *Listener) answerRequest(encData []byte, rAddr netip.AddrPort, msgType c
 	if !exists {
 		h = &halfOpen{remoteAddr: rAddr}
 	}
-	// Snd sends each of the two requests maxRetry+1 times at most
-	if h.remoteAddr != rAddr || len(h.partsEp)+len(h.partsIdSnd) >= 2*(int(maxRetry)+1) {
+	// Snd sends each of the two requests 2*maxRetry+1 times at most: once,
+	// then twice on each retry (see the repeated flight in flushHandshake)
+	if h.remoteAddr != rAddr || len(h.partsEp)+len(h.partsIdSnd) >= 2*(2*int(maxRetry)+1) {
 		return nil, nil
 	}
 
@@ -730,7 +738,10 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		idleNano = min(idleNano, dueNano)
 	}
 
-	ack := c.rcv.getSndAck()
+	ack := c.rcv.getSndAck(nowNano)
+	if w := c.rcv.heldWait(nowNano); w > 0 {
+		idleNano = min(idleNano, w)
+	}
 
 	// Expired best-effort packets are dropped, not retransmitted
 	c.dataInFlight -= c.snd.drainExpiredBestEffort(s.streamID, c.rtoNano(), nowNano)
@@ -762,7 +773,7 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// Pacing blocks everything but ACKs
 	if c.nextWriteTime > nowNano {
 		if ack == nil {
-			return 0, c.nextWriteTime - nowNano, nil
+			return 0, min(c.nextWriteTime-nowNano, idleNano), nil
 		}
 		return c.sendControlPacket(s, ack, nowNano)
 	}
@@ -893,6 +904,10 @@ func (c *Conn) flushHandshake(s *Stream, nowNano uint64) (uint64, error) {
 		flight = append(flight, encData)
 	}
 
+	// A flight sent again goes twice: the path loses packets
+	if c.initSendCount > 1 {
+		flight = append(flight, flight...)
+	}
 	for _, encData := range flight {
 		if err := c.listener.localConn.WriteToUDPAddrPort(encData, c.remoteAddr, c.localAddr, nowNano); err != nil {
 			return 0, err

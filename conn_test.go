@@ -672,15 +672,16 @@ func TestConnHandshake_RepeatsAreLimited(t *testing.T) {
 	connAlice.flushStream(connAlice.Stream(0), uint64(secondNano))
 	requests := sent(lAlice)
 
-	for range maxRetry + 1 {
+	// Alice sends each request once, then twice on each retry
+	for range 2*maxRetry + 1 {
 		receive(t, lBob, requests[0], requests[1])
 		assert.Len(t, sent(lBob), 2)
 	}
 	receive(t, lBob, requests[0], requests[1])
 	assert.Empty(t, sent(lBob))
 	h, _ := lBob.halfOpen.get(connAlice.connId)
-	assert.Len(t, h.partsEp, int(maxRetry)+1)
-	assert.Len(t, h.partsIdSnd, int(maxRetry)+1)
+	assert.Len(t, h.partsEp, 2*int(maxRetry)+1)
+	assert.Len(t, h.partsIdSnd, 2*int(maxRetry)+1)
 }
 
 // A handshake belongs to the address that started it: a request for it from
@@ -1686,6 +1687,30 @@ func TestConn_MTU_ConfirmedSizeSurvivesProbeLoss(t *testing.T) {
 	assert.False(t, c.mtuDowngraded)
 }
 
+// The path changes after the size was confirmed: a last attempt, cut down to
+// conservativeMTU, gets through where the confirmed size failed. The size is
+// unconfirmed, data goes at the size proven, and the negotiated size is probed
+// again; maxRetry lost probes then downgrade.
+func TestConn_MTU_ShrunkLastAttemptUnconfirms(t *testing.T) {
+	c := createTestConn(true, true)
+	c.mtu = 1400
+	c.observeMTU(&sendPacket{wireLen: 1400, sentCount: 0})
+	assert.Equal(t, 1400, c.mtuConfirmed)
+
+	c.observeMTU(&sendPacket{wireLen: conservativeMTU, sentCount: maxRetry - mtuProbeLastAttempts, shrunk: true})
+	assert.Equal(t, 1400, c.mtuConfirmed, "the first cut-down send: it could be loss")
+
+	c.observeMTU(&sendPacket{wireLen: conservativeMTU, sentCount: maxRetry - mtuProbeLastAttempts + 1, shrunk: true})
+	assert.Equal(t, conservativeMTU, c.mtuConfirmed, "unconfirmed")
+	assert.Equal(t, 1400, c.mtu, "the negotiated size is probed again")
+
+	for range maxRetry {
+		c.onProbeLost(true)
+	}
+	assert.True(t, c.mtuDowngraded)
+	assert.Equal(t, conservativeMTU, c.mtu)
+}
+
 // The downgrade lasts for the life of the connection: the peer re-advertising
 // its interface MTU on every packet says nothing about the path in between.
 func TestConn_MTU_DowngradeIsSticky(t *testing.T) {
@@ -1871,17 +1896,18 @@ func TestConn_FlushStream_Requests_ResendsWhatIsUnanswered(t *testing.T) {
 	assert.Empty(t, sent(lAlice))
 	assert.Equal(t, handshakeRTO-950*msNano, wait)
 
+	// A flight sent again goes twice
 	now += wait
 	_, _, err = c.flushStream(s, now)
 	assert.NoError(t, err)
-	assert.Equal(t, []cryptoMsgType{initKeyEp, initReqIdRcv}, msgTypes(sent(lAlice)))
+	assert.Equal(t, []cryptoMsgType{initKeyEp, initReqIdRcv, initKeyEp, initReqIdRcv}, msgTypes(sent(lAlice)))
 
 	receive(t, lBob, requests[0])
 	receive(t, lAlice, sent(lBob)...)
 	now += 2 * handshakeRTO // the second wait is twice the first
 	_, _, err = c.flushStream(s, now)
 	assert.NoError(t, err)
-	assert.Equal(t, []cryptoMsgType{initReqIdRcv}, msgTypes(sent(lAlice)))
+	assert.Equal(t, []cryptoMsgType{initReqIdRcv, initReqIdRcv}, msgTypes(sent(lAlice)))
 }
 
 func TestConn_FlushStream_Requests_GiveUp(t *testing.T) {
@@ -1894,17 +1920,18 @@ func TestConn_FlushStream_Requests_GiveUp(t *testing.T) {
 	assert.NoError(t, err)
 
 	// Five sends in all: the wait starts at handshakeRTO and doubles up to
-	// maxRTO. Just before a wait is over nothing goes out.
+	// maxRTO. Just before a wait is over nothing goes out. The first flight
+	// is 3 packets, each one sent again goes twice: 6.
 	socket := lAlice.localConn.(*testSocket)
 	for i, waitSec := range []uint64{1, 2, 2, 2} {
 		now += waitSec*secondNano - 1
 		_, _, err = c.flushStream(s, now)
 		assert.NoError(t, err)
-		assert.Equal(t, 3*(i+1), len(socket.sent), "too early")
+		assert.Equal(t, 3+6*i, len(socket.sent), "too early")
 		now++
 		_, _, err = c.flushStream(s, now)
 		assert.NoError(t, err)
-		assert.Equal(t, 3*(i+2), len(socket.sent))
+		assert.Equal(t, 3+6*(i+1), len(socket.sent))
 	}
 
 	// After 9 seconds without a reply the handshake is given up
@@ -1915,7 +1942,7 @@ func TestConn_FlushStream_Requests_GiveUp(t *testing.T) {
 	_, _, err = c.flushStream(s, now+1)
 	assert.ErrorContains(t, err, "handshake")
 	assert.Equal(t, 9*secondNano, int(now+1-start))
-	assert.Equal(t, 3*5, len(socket.sent))
+	assert.Equal(t, 3+6*4, len(socket.sent))
 }
 
 // With the session key Alice sends InitCtIdRcv, which carries no stream
@@ -2002,7 +2029,7 @@ func TestConn_FlushStream_Keyed_ResendsInitCtIdRcv(t *testing.T) {
 		assert.NoError(t, err)
 	}
 	again := sent(lAlice)
-	assert.Equal(t, []cryptoMsgType{initCtIdRcv}, msgTypes(again))
+	assert.Equal(t, []cryptoMsgType{initCtIdRcv, initCtIdRcv}, msgTypes(again), "sent again, twice")
 	assert.Equal(t, initValue(initCtIdRcv, first[0]), initValue(initCtIdRcv, again[0]), "the same ciphertext")
 }
 
@@ -2017,7 +2044,7 @@ func TestConn_FlushStream_Keyed_GivesUp(t *testing.T) {
 		assert.NoError(t, err)
 		now += 2500 * msNano
 	}
-	assert.Equal(t, int(maxRetry)+1, len(sent(lAlice)))
+	assert.Equal(t, 1+2*int(maxRetry), len(sent(lAlice)), "once, then twice per retry")
 
 	_, _, err = c.flushStream(s, now)
 	assert.ErrorContains(t, err, "handshake")
@@ -2208,7 +2235,7 @@ func TestConn_RwndProbe_IsAcknowledgedByPeer(t *testing.T) {
 	assert.True(t, peer.rcv.hasPendingAcks(), "peer must acknowledge the probe")
 
 	// And that ACK carries the window, which is what the sender was missing.
-	queued := peer.rcv.getSndAck()
+	queued := peer.rcv.getSndAck(0)
 	assert.NotNil(t, queued)
 	assert.Equal(t, uint32(7), queued.streamId)
 
@@ -2363,7 +2390,7 @@ func TestConn_EmptyPacket_AckedOnEveryArrival(t *testing.T) {
 	}
 
 	acked := 0
-	for c.rcv.getSndAck() != nil {
+	for c.rcv.getSndAck(0) != nil {
 		acked++
 	}
 	assert.Equal(t, 3, acked, "one acknowledgement per arrival")

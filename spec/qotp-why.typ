@@ -192,6 +192,10 @@ smaller. That bounds one reply; it does not bound a
 peer that retransmits. So until an address is proven
 Rcv has no timers at all. It sends one reply for each
 request, and Snd, who wants the connection, re-sends.
+A re-sent flight goes out twice: the path that lost it
+loses packets, and at 20% loss 3% of setups failed with
+one copy, none with two. Each copy draws its own reply,
+so the bound holds.
 QUIC allows a server three times what it received;
 one-for-one is simpler to state, and there is nothing
 Rcv needs the rest for.
@@ -243,8 +247,8 @@ probe lost while packets sent after it got through
 failed where they did not, and after four of those the
 connection drops to 1232 for its whole life. One lost
 to a timeout does not count: everything else may have
-been lost with it. A size once confirmed is never
-downgraded: after that, loss is congestion, not an MTU
+been lost with it. Loss alone never lowers a confirmed
+size: after that, loss is congestion, not an MTU
 problem. A best-effort packet is never the probe, as
 its loss would not be seen: it waits at the size shown.
 
@@ -259,8 +263,16 @@ on lossy links saw no false downgrade.
 
 From its fourth send on a packet still goes out at
 1232, so that data gets through if the path's MTU
-shrinks after the size was confirmed. That no longer
-changes the connection's size.
+shrinks after the size was confirmed. If that send is
+acknowledged where the confirmed size failed three
+times, the path has likely changed: the size is
+unconfirmed, data goes out at the size shown, and the
+agreed size is probed again, as at the start. Without
+this a connection whose path's MTU fell to 1400 bytes
+carried 12 Mbit/s of 100, and one whose MTU fell to
+1280 ended; with it they carried 85 and 40 of 50. On a
+lossy link a size is now and then unconfirmed by
+chance, which costs the probe that confirms it again.
 
 = A.4 What rides on every packet
 
@@ -451,6 +463,17 @@ packets right above a hole whose own ACKs were lost
 fall out of it, and with 10% loss each way the slowest
 tenth took 23% longer.
 
+The run also lets one ACK answer several packets. The
+ACK for in-order data is held while packets come less
+than 0.5 ms apart, up to two in a row and 1 ms, so the
+next one's run covers it. Where the ACK direction is
+the bottleneck, as on ADSL or a cable upload, a third
+of the ACKs doubles the rate: 37 instead of 19 Mbit/s
+with a 1 Mbit/s return. The price is a larger share
+next to TCP and QUIC on a 2.4 ms buffer: more of this
+flow's losses there are forgiven as random, and its
+share rose from a third to a half.
+
 A packet's timer runs from its send, or from the
 latest ACK while no packet sent after it has been
 acknowledged, as TCP restarts its timer with every ACK
@@ -627,6 +650,16 @@ another TCP flow, 43). Paced at less than 1.25, a probe
 finds less bandwidth than random loss takes: at 1.05
 and 3% loss the rate fell from 62 to 47 Mbit/s.
 
+When the rate, not the bound, holds the flow back, a
+probe goes on while no queue shows and the delivery
+rate grows by a tenth a round, for up to 30 rounds;
+once it grew, one round without growth is allowed.
+Ended after one round there, a probe found a path whose
+rate had risen a quarter at a time, once per probe
+cycle: on a link that fell from 100 to 2 Mbit/s and
+back every 10 s, the flow carried 7.5 Mbit/s, and 27
+with the longer probe.
+
 A probe is due when a loss-based flow of the same
 window would have grown back after a loss: after 0.4
 round trips per packet of window, or after the time
@@ -642,6 +675,18 @@ next probe is 0.63 of the usual, two in the time CUBIC takes to
 recover from twice the reduction. Not after a loss
 without a queue: a policer drops what is above its rate
 whatever the bound was.
+
+A flow that keeps a deep buffer full never sees the
+path's minimum round trip again; once that minimum
+expires, the standing queue becomes the new one and the
+window grows with it, so the queue creeps up. So when
+no sample has come near the minimum for 8 s, the window
+is held to half the bandwidth-delay product for 200 ms,
+at least a round trip, as BBR's ProbeRTT does. On a
+20 Mbit/s path with a 120 ms buffer the queue fell from
+355 ms on average to 52, at the same rate; next to a
+TCP flow it costs about 5% of the share, and it fires
+only where a queue stands.
 
 Slow start doubles the window per round trip, paced at
 twice the window per round trip so that pacing is never
@@ -740,8 +785,9 @@ keep a shared policer dropping, the test sees that too,
 and the flow takes a share nearer to theirs.
 
 The path's loss rate is taken over at most its last
-65536 packets, and a test is no longer unless two
-windows are. Rare loss needs
+65536 packets, or what 10 s carry at its rate if that
+is more, and a test is no longer unless two windows
+are. Rare loss needs
 that length: at 0.001% a window of 16384 packets rarely
 held two loss events, the test found none, and every
 random loss reduced the bound to 75%, so on long fast
@@ -752,7 +798,12 @@ instead of 161, and a geostationary link of 25 Mbit/s
 with 0.05% loss held 17 to 19 instead of anywhere from
 2 to 20. The cost is on that link: a TCP flow next to
 this one keeps 60% of what it gets next to another TCP
-flow, 79% before.
+flow, 79% before. Rare loss is rare in time, not in
+packets: above about 70 Mbit/s 65536 packets last less
+than 10 s, and by a model of the controller a path of
+10 Gbit/s, 100 ms and 0.0001% loss ratcheted down to
+2954 Mbit/s with 65536 and held 7603 with 10 s; on the
+emulator 300 Mbit/s at 0.001% gained 15%, 1 Gbit/s 31%.
 
 A buffer of a millisecond or two shows neither as
 delay nor as a queue when the loss is reported, but it
@@ -850,7 +901,7 @@ reference implementation's, with their provenance.
   [initial RTO, 200 ms],
   [the estimate before any RTT sample; RFC 6298's 1 s would stall the first loss recovery on a fast path],
   [handshake timeout, 1 s],
-  [until the first reply the path is unknown, and a first flight re-sent too early costs three full packets and three replies; the first reply is an RTT sample, so a single lost packet is still repaired fast],
+  [until the first reply the path is unknown, and a first flight re-sent too early costs six full packets and six replies (a re-sent flight goes twice); the first reply is an RTT sample, so a single lost packet is still repaired fast],
   [RTO margin floor, 100 ms (RTO ≥ SRTT + 100 ms)],
   [below it, timers fire on jitter rather than loss],
   [RTO ceiling, 2 s],
@@ -865,10 +916,12 @@ reference implementation's, with their provenance.
   [TCP Veno's threshold for a loss to be congestion (A.11)],
   [loss rate, 5% of 256 to 512 packets],
   [above it loss is congestion whatever the delay says (A.11), 10% from a window of 30 packets; the counters are halved at 512],
-  [path loss window, 65536 packets],
-  [the path's loss rate and the longest loss test (A.11); with 16384, loss of 0.001% rarely showed two loss events, and every random loss reduced the bound],
+  [path loss window, 65536 packets or 10 s],
+  [the path's loss rate and the longest loss test (A.11); with 16384, loss of 0.001% rarely showed two loss events, and every random loss reduced the bound; above about 70 Mbit/s 10 s at the path's rate is longer],
   [min-RTT trusted, 10 s],
   [BBR's RTProp window; a minimum older than this may belong to a path that has since changed],
+  [min-RTT not seen again, 8 s; then half the BDP for 200 ms],
+  [before the minimum expires, so a standing queue drains and does not become the minimum (A.10)],
   [bandwidth filter, 10 rounds],
   [BBR's BtlBw window; with the best of the last two probe cycles it spans the rounds between probes (A.9)],
   [send and receive buffers, 16 MB],

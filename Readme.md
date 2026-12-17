@@ -479,8 +479,8 @@ only on evidence, never on ordinary loss:
 - An ACK for a **first transmission** proves that its size traverses the path. Until the negotiated size is proven, data goes out at the largest size proven so far, at least `conservativeMTU`, and one packet at a time at the negotiated size: the probe. The probe is data — no separate probe traffic. Its ACK confirms the size, and from then on every packet is full size
 - A probe's loss is not congestion: it is no loss event and does not back off the RTO. The probe is retransmitted at the proven size, and the next new packet is the next probe
 - A best-effort packet is never the probe, since its loss would not be seen: until the size is confirmed, best-effort data goes out at the proven size
-- A probe lost while packets sent after it got through (by the count or the time threshold, not by a timeout) failed at its size. After `maxRetry` (4) such probes the connection downgrades to `conservativeMTU`, logs a warning, and stays there for its life. Later `maxPayload` advertisements cannot undo it. A probe lost to a timeout does not count, and a confirmed size is never downgraded
-- A packet within `mtuProbeLastAttempts` (2) of giving up is retransmitted at `conservativeMTU`, so that data gets through if the path's MTU shrinks after it was confirmed. That does not move the MTU
+- A probe lost while packets sent after it got through (by the count or the time threshold, not by a timeout) failed at its size. After `maxRetry` (4) such probes the connection downgrades to `conservativeMTU`, logs a warning, and stays there for its life. Later `maxPayload` advertisements cannot undo it. A probe lost to a timeout does not count, and loss alone never lowers a confirmed size
+- A packet within `mtuProbeLastAttempts` (2) of giving up is retransmitted at `conservativeMTU`, so that data gets through if the path's MTU shrinks after it was confirmed. If that cut-down send is acknowledged after the confirmed size failed three times, the path may have changed: the size is unconfirmed, data goes out at the size that got through, and the negotiated size is probed again as at the start
 
 Inferring an MTU problem from loss instead, as an earlier version did, made the
 MTU oscillate many times a second on any lossy path and re-split in-flight data
@@ -521,6 +521,15 @@ retransmit list as delivered, without an RTT or rate sample, so a lost ACK no
 longer costs a retransmit or a loss. It is encoded like the receive window, in
 16 bits: exact below 4096, above that rounded down by less than 1/2048, up to
 about 4.4 TB. Rounded down, it never claims a byte that did not arrive.
+
+**Held ACKs.** The ACK-only answer to in-order reliable data is held when
+packets come less than 0.5 ms apart: the next ACK's run covers it. Up to two
+are held in a row, so one ACK answers up to three packets, and a held ACK
+goes out at most 1 ms after the first packet it answers. Out-of-order data,
+best-effort streams, the end of a stream and packets further apart are
+answered at once. On a path whose ACK direction is slow this cuts the ACKs to
+a third: 37 instead of 19 Mbit/s on a 50 Mbit/s path with a 1 Mbit/s return,
+89 instead of 54 on 100 with 2.
 
 #### Receive Window Encoding
 
@@ -589,7 +598,10 @@ inflight_hi = max(min(inflight_hi, in_flight) × 0.85, inflight_hi / 2)
 ```
 
 - **Probe**: up to 5 rounds; each round without congestion loss raises
-  `inflight_hi` by 5%. One drain round follows.
+  `inflight_hi` by 5%. When the rate, not `inflight_hi`, holds the flow back,
+  the probe goes on while no queue shows and the delivery rate grows by 10% a
+  round (once it grew, one round without growth is allowed), up to 30 rounds:
+  a path whose rate rose is found within one probe. One drain round follows.
 - **Probe interval**: `0.4 × W` round trips or `cbrt(0.59 × W)` seconds,
   whichever comes first (`W` the window in packets): when a CUBIC flow of the
   same window would have recovered from a loss. The time is 0.63 of that
@@ -610,15 +622,17 @@ inflight_hi = max(min(inflight_hi, in_flight) × 0.85, inflight_hi / 2)
   `inflight_hi` to 75%.
 - **Loss test**: every reduction after slow start starts one: the next
   packets, enough for 4 loss events at the path's loss rate but no more than
-  65536, and at least two windows and 64 packets. While it runs, loss
+  the path window, and at least two windows and 64 packets. While it runs, loss
   without a queue does not reduce again; a probe ends it. If at least
   half of the expected events come, the loss stayed and is the path's: up to
   twice its rate is tolerated from then on. A loss event is all that is lost
   within `SRTT/2` of its first loss (TFRC's loss event rate), so a burst is
-  one event. The path's rate is measured over the last 32768 to 65536
-  packets: at 1e-5 loss a shorter window rarely holds two events, the test
+  one event. The path's rate is measured over the last half to whole path
+  window: 65536 packets, or what 10 seconds carry at the path's rate if that
+  is more. At 1e-5 loss a shorter window rarely holds two events, the test
   finds none, and every random loss reduces again, which ratchets the rate
-  down on a long fast path.
+  down on a long fast path; rare loss is rare in time, so above about 70
+  Mbit/s the window grows with the rate.
 - **Small buffers**: a probe that loses in 2 or more loss events, at more than
   3 times the rate between probes, filled a buffer too small to show as delay:
   its last step is taken back and the bound is reduced as for a congestion
@@ -663,6 +677,13 @@ the extremal min/max filters below.
 monotonic staircase of candidates (oldest & smallest first). Higher samples
 during queue buildup never displace the minimum; when the minimum expires,
 the best still-valid candidate takes over.
+
+**ProbeRTT**: when no sample has come near `RTT_min` (within the jitter
+allowance of the queue check) for 8 seconds after slow start, the flow's own
+queue may be hiding it: for 200 ms, and at least one SRTT, the window is held
+to half the BDP, the queue drains, and the minimum shows again. On a deep
+buffer the standing queue otherwise becomes the minimum once the old one
+expires, and the window grows with it.
 
 **BW_max filter**: windowed maximum over the best sample of each of the last
 10 packet-timed rounds (not per-ACK), and after slow start also the best of
@@ -849,8 +870,9 @@ where retransmitting stale data is worse than dropping it.
 - Configured via the `readDeadline` variable
 - Unanswered handshake: the dialing peer re-sends its flight after 1 second,
   then with backoff, and the connection errors after `maxRetry` re-sends (9s
-  without any reply). The dialed peer never re-sends on its own (see
-  Reflection).
+  without any reply). A re-sent flight goes out twice: the path that lost it
+  loses packets, and each copy draws its own reply. The dialed peer never
+  re-sends on its own (see Reflection).
 - A dialed peer drops a handshake that is not finished 10 seconds after its
   last request. It holds at most 4096 of them (`WithMaxHalfOpen`); above that
   the oldest goes, so no request is refused and a handshake only has to outlast

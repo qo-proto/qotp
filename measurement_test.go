@@ -899,9 +899,6 @@ func TestProbe_StepsWhileTheBoundHolds(t *testing.T) {
 		m := newMeasurements()
 		m.state = ccAvoidance
 		m.bwMax, m.rttMinNano = 1_000_000, 100*msNano // the BDP cap is 400kB
-		if hi == 0 {
-			m.bwMax, hi = 0, math.MaxUint64 // neither a bandwidth estimate nor a bound
-		}
 		m.inflightHi = hi
 		m.advancePhase(secondNano)
 		assert.Equal(t, ccProbe, m.probePhase)
@@ -912,16 +909,70 @@ func TestProbe_StepsWhileTheBoundHolds(t *testing.T) {
 	m := probe(300_000)
 	assert.Equal(t, ccProbe, m.probePhase, "300kB x 0.9 is below the cap: another step")
 
+	// Above the cap the rate, not the bound, holds the flow back: the first
+	// round's ACKs are for packets sent before it, so a second round sees
+	// whether the delivery rate grows (see TestProbe_GoesOnWhileTheRateGrows)
 	m = probe(450_000)
-	assert.Equal(t, ccDrain, m.probePhase, "450kB x 0.9 is above the cap: one step")
-	assert.Equal(t, uint64(450_000*probeStepPct/100), m.inflightHi)
+	assert.Equal(t, ccProbe, m.probePhase, "450kB x 0.9 is above the cap: the rate is judged next round")
+	assert.Equal(t, uint64(450_000*probeStepPct/100), m.inflightHi, "one step")
+	m.advancePhase(secondNano)
+	assert.Equal(t, ccDrain, m.probePhase, "the rate did not grow")
 
 	m = probe(math.MaxUint64)
-	assert.Equal(t, ccDrain, m.probePhase, "no bound yet: one round")
+	assert.Equal(t, ccProbe, m.probePhase, "no bound yet: the rate is judged next round")
+	m.advancePhase(secondNano)
+	assert.Equal(t, ccDrain, m.probePhase, "the rate did not grow")
 	assert.Equal(t, uint64(math.MaxUint64), m.inflightHi)
+}
 
-	m = probe(0)
-	assert.Equal(t, ccDrain, m.probePhase, "no bound and no estimate: one round")
+// The rate, not the bound, holds the flow back: the probe goes on while the
+// delivery rate grows by probeGrowPct a round, up to probeGrowRounds rounds,
+// one round without growth allowed. A queue ends it.
+func TestProbe_GoesOnWhileTheRateGrows(t *testing.T) {
+	start := func() *measurements {
+		m := newMeasurements()
+		m.state = ccAvoidance
+		m.bwMax, m.rttMinNano = 1_000_000, 100*msNano // the BDP cap is 400kB
+		m.inflightHi = 450_000                        // above it
+		m.advancePhase(secondNano)
+		assert.Equal(t, ccProbe, m.probePhase)
+		m.advancePhase(secondNano) // round 1: not judged
+		assert.Equal(t, ccProbe, m.probePhase)
+		return &m
+	}
+	grow := func(m *measurements) {
+		m.lastRoundBw = max(m.lastRoundBw, m.bwMax) * probeGrowPct / 100
+	}
+
+	m := start()
+	for range probeGrowRounds - 2 {
+		grow(m)
+		m.advancePhase(secondNano)
+		assert.Equal(t, ccProbe, m.probePhase, "the rate grows")
+	}
+	grow(m)
+	m.advancePhase(secondNano)
+	assert.Equal(t, ccDrain, m.probePhase, "probeGrowRounds at most")
+	hi := uint64(450_000)
+	for range probeRounds {
+		hi = hi * probeStepPct / 100
+	}
+	assert.Equal(t, hi, m.inflightHi, "the bound steps probeRounds times only")
+
+	m = start()
+	grow(m)
+	m.advancePhase(secondNano)
+	assert.Equal(t, ccProbe, m.probePhase, "grew")
+	m.advancePhase(secondNano)
+	assert.Equal(t, ccProbe, m.probePhase, "one round without growth goes on")
+	m.advancePhase(secondNano)
+	assert.Equal(t, ccDrain, m.probePhase, "the second ends the probe")
+
+	m = start()
+	m.floorCur, m.srtt = 20*msNano, 25*msNano
+	grow(m)
+	m.advancePhase(secondNano)
+	assert.Equal(t, ccDrain, m.probePhase, "a queue ends it, growth or not")
 }
 
 // An ACK sooner after a retransmission than half the minimum round trip is
@@ -1334,4 +1385,77 @@ func TestCongestion_LossThatDoesNotFollowTheQueue(t *testing.T) {
 	m.clear.sent = correlationWindowPackets - m.queue.sent - 1
 	m.isCongestion(0, testMss)
 	assert.InDelta(t, correlationWindowPackets/2, m.queue.sent+m.clear.sent, 1)
+}
+
+// Rare loss is rare in time, not in packets: on a fast path the window that
+// counts the path's loss covers pathWindowSeconds at the path's rate
+func TestPathWindow_CoversSecondsOnAFastPath(t *testing.T) {
+	m := newMeasurements()
+	assert.Equal(t, pathWindowPackets, m.pathWindow(conservativeMTU), "no rate yet")
+	m.bwMax = 1_250_000 // 10 Mbit/s: 10s are ~10k packets
+	assert.Equal(t, pathWindowPackets, m.pathWindow(conservativeMTU))
+	m.bwMax = 125_000_000 // 1 Gbit/s: 10s are ~1M packets
+	assert.Equal(t, pathWindowSeconds*m.bwMax/conservativeMTU, m.pathWindow(conservativeMTU))
+}
+
+// A minimum not seen again for probeRTTAfterNano may be the flow's own queue:
+// for probeRTTNano, and at least a round trip, at most half the BDP is in
+// flight, so the queue drains. A sample near the minimum resets the watch.
+func TestProbeRTT_DrainsAQueueThatHidesTheMinimum(t *testing.T) {
+	m := newMeasurements()
+	m.state = ccAvoidance
+	m.bwMax = 1_000_000 // with a 20ms minimum the BDP is 20kB
+	start := uint64(secondNano)
+	now := start
+	sample := func(rtt uint64) {
+		m.updateMeasurements(rtt, &sendPacket{}, now)
+		m.setWindow()
+	}
+
+	sample(20 * msNano)
+	for now < start+probeRTTAfterNano {
+		now += 100 * msNano
+		sample(60 * msNano) // the queue hides the minimum
+		assert.Zero(t, m.probeRTTEndNano, "not before probeRTTAfterNano")
+	}
+	for m.probeRTTEndNano == 0 && now < start+rttMinTTLNano {
+		now += 100 * msNano
+		sample(60 * msNano)
+	}
+	assert.NotZero(t, m.probeRTTEndNano, "before the minimum expires")
+	assert.Equal(t, uint64(20*msNano), m.rttMinNano)
+	assert.Equal(t, uint64(10_000), m.cwnd, "half the BDP")
+	began := now
+
+	for m.probeRTTEndNano != 0 {
+		now += 50 * msNano
+		sample(20 * msNano) // drained
+	}
+	assert.Equal(t, began+probeRTTNano, now, "probeRTTNano, longer than srtt here")
+	assert.Greater(t, m.cwnd, uint64(10_000), "the window is back")
+	assert.Equal(t, now, m.rttMinSeenNano, "the watch starts over")
+
+	// Near the minimum, within what jitter adds, is seen
+	for range 300 {
+		now += 100 * msNano
+		if now%(5*secondNano) == 0 {
+			sample(20*msNano + queueDelayMin/2)
+		} else {
+			sample(60 * msNano)
+		}
+		assert.Zero(t, m.probeRTTEndNano, "the minimum shows every 5s")
+	}
+}
+
+// In startup the window grows from the minimum: no ProbeRTT
+func TestProbeRTT_NotInStartup(t *testing.T) {
+	m := newMeasurements()
+	now := uint64(secondNano)
+	m.updateMeasurements(20*msNano, &sendPacket{}, now)
+	for range 100 {
+		now += 100 * msNano
+		m.updateMeasurements(60*msNano, &sendPacket{}, now)
+	}
+	assert.Equal(t, ccStartup, m.state)
+	assert.Zero(t, m.probeRTTEndNano)
 }

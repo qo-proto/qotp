@@ -389,7 +389,7 @@ func TestHandshake_Hash_Mismatch(t *testing.T) {
 			assert.Equal(t, initReqIdRcv, msgType, "only the unanswered request is repeated")
 		}
 	}
-	assert.Equal(t, 3+int(maxRetry), len(n.sentA))
+	assert.Equal(t, 3+2*int(maxRetry), len(n.sentA), "each retry goes twice")
 	assert.Equal(t, 0, n.a.connMap.size(), "the dial is given up")
 	assertNothingKept(t, n.b)
 }

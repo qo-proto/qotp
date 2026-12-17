@@ -57,11 +57,18 @@ var (
 	// each round without congestion loss, up to probeRounds; one round at
 	// drainGain follows. Small steps, because a policer has no queue for the
 	// excess and drops it from every flow. Paced lower, a probe finds less
-	// than random loss takes.
-	probeGain    = uint64(125)
-	probeStepPct = uint64(105)
-	probeRounds  = uint64(5)
-	drainGain    = uint64(75)
+	// than random loss takes. While the rate, not inflightHi, holds the flow
+	// back, the probe goes on as long as no queue shows and the delivery rate
+	// grows by probeGrowPct a round (once it grew, one round without growth
+	// is allowed), up to probeGrowRounds: a path whose rate rose is found
+	// within one probe, not over many.
+	probeGain         = uint64(125)
+	probeStepPct      = uint64(105)
+	probeRounds       = uint64(5)
+	probeGrowPct      = uint64(110)
+	probeGrowRounds   = uint64(30)
+	probeNoGrowRounds = uint64(2)
+	drainGain         = uint64(75)
 	// The next probe is due when a loss-based flow of the same window would
 	// be back after a loss: probeIntervalPct round trips per 100 packets of
 	// window, or CUBIC's K (RFC 9438, C 0.4, reduction to 0.765) of
@@ -118,13 +125,14 @@ var (
 	// (TFRC, RFC 5348), so a burst is one. The rate that stayed averages
 	// this test and the ones before; up to persistGain times it is then
 	// tolerated, with a credit of what persistHorizon packets lose at it.
-	// The path's rate and the test are capped at pathWindowPackets: at 1e-5
-	// loss a shorter window rarely holds two events, the test then finds
-	// none, and every random loss reduces again.
+	// The path's rate and the test are capped at the path window (see
+	// pathWindow): at 1e-5 loss a shorter window rarely holds two events,
+	// the test then finds none, and every random loss reduces again.
 	lossTestBetaPct    = uint64(75)
 	lossTestEvents     = uint64(4)
 	lossTestMinPackets = uint64(64)
 	pathWindowPackets  = uint64(65536)
+	pathWindowSeconds  = uint64(10)
 	persistGain        = 2.0
 	persistHorizon     = 4096.0
 	persistCreditMin   = 8.0
@@ -163,6 +171,11 @@ var (
 	halfOpenDeadline = uint64(maxRetry+1) * maxRTO
 
 	rttMinTTLNano = uint64(10 * secondNano)
+	// A minimum not seen again for probeRTTAfterNano may be the flow's own
+	// queue: for probeRTTNano, and at least a round trip, at most half the
+	// BDP is in flight, so the queue drains and the minimum shows again
+	probeRTTAfterNano = uint64(8 * secondNano)
+	probeRTTNano      = uint64(200 * msNano)
 )
 
 // rttMinEntry is a min-RTT candidate that becomes the minimum once older,
@@ -206,9 +219,10 @@ type measurements struct {
 	srttShared, rttvarShared atomic.Uint64
 
 	// Min-RTT filter: candidates ascending in age and value, [0] is the minimum
-	rttMinWin   [filterLen]rttMinEntry
-	rttMinCount int
-	rttMinNano  uint64 // rttMinWin[0].rttNano, cached
+	rttMinWin                       [filterLen]rttMinEntry
+	rttMinCount                     int
+	rttMinNano                      uint64 // rttMinWin[0].rttNano, cached
+	rttMinSeenNano, probeRTTEndNano uint64
 
 	// Consecutive RTO retransmissions without a new RTT sample in between:
 	// every packet waits this many doublings of the RTO, or a path that has
@@ -237,7 +251,7 @@ type measurements struct {
 	lossEpochNano uint64
 
 	recent lossCount // over about lossWindowPackets (see lossRatePct)
-	// The loss test (see lossTestBetaPct): loss over pathWindowPackets;
+	// The loss test (see lossTestBetaPct): loss over the path window;
 	// when the latest loss event began; whether a test runs, whether the
 	// reduction it calls for is still to be made, from when and for how
 	// many packets it counts, and what it counted; what it found
@@ -291,6 +305,10 @@ type measurements struct {
 	// Packet-timed rounds
 	roundAckedTarget uint64 // acked.bytes at which the current round ends
 	roundBwBest      uint64
+	lastRoundBw      uint64 // roundBwBest of the round that just ended
+	probeBwPrev      uint64 // rate at the last round of the probe that grew
+	probeNoGrow      uint64 // rounds since
+	probeGrew        bool
 	prevRoundBwBest  uint64
 }
 
@@ -352,6 +370,18 @@ func (m *measurements) updateMeasurements(rttNano uint64, pkt *sendPacket, nowNa
 	m.updateRTT(rttNano)
 	m.rtoBackoff = 0
 	m.updateMinRTT(rttNano, nowNano)
+	// Near the minimum counts: within what jitter adds (see queueShowsAt)
+	if rttNano <= m.rttMinNano+queueDelayMin+queueJitterGain*m.rttDev || m.rttMinSeenNano == 0 {
+		m.rttMinSeenNano = nowNano
+	}
+	if m.state != ccStartup {
+		switch {
+		case m.probeRTTEndNano == 0 && nowNano-m.rttMinSeenNano > probeRTTAfterNano:
+			m.probeRTTEndNano = nowNano + max(probeRTTNano, m.srtt)
+		case m.probeRTTEndNano != 0 && nowNano >= m.probeRTTEndNano:
+			m.probeRTTEndNano, m.rttMinSeenNano = 0, nowNano
+		}
+	}
 	if nowNano-m.floorAtNano > floorPeriodNano {
 		m.floorAtNano, m.floorPrev, m.floorCur = nowNano, m.floorCur, m.srtt
 		m.ceilPrev, m.ceilCur = m.ceilCur, m.srtt
@@ -475,6 +505,7 @@ func (m *measurements) finishRound() {
 	}
 
 	m.roundAckedTarget = m.acked.bytes
+	m.lastRoundBw = m.roundBwBest
 	m.roundBwBest = 0
 	m.roundLimited = false
 	if m.state == ccAvoidance {
@@ -560,7 +591,7 @@ func (m *measurements) isCongestion(lost, mss uint64) bool {
 		m.eventNano = m.acked.timeNano
 	}
 	m.recent.add(lost, event, lossWindowPackets)
-	m.path.add(lost, event, pathWindowPackets)
+	m.path.add(lost, event, m.pathWindow(mss))
 	switch m.sentPhase {
 	case ccCruise:
 		m.cruise.add(lost, event, cruiseWindowPackets)
@@ -647,9 +678,9 @@ func (m *measurements) lossFollowsQueue() bool {
 func (m *measurements) startLossTest(mss uint64) {
 	m.lossTest = true
 	m.lossTestNano = m.acked.timeNano + m.srtt
-	m.testLen, m.test = pathWindowPackets, lossCount{}
+	m.testLen, m.test = m.pathWindow(mss), lossCount{}
 	if m.path.events > 0 {
-		m.testLen = min(lossTestEvents*m.path.sent/m.path.events, pathWindowPackets)
+		m.testLen = min(lossTestEvents*m.path.sent/m.path.events, m.pathWindow(mss))
 	}
 	m.testLen = max(m.testLen, 2*m.cwnd/mss, lossTestMinPackets)
 }
@@ -740,9 +771,23 @@ func (m *measurements) setWindow() {
 		}
 		cwnd = min(cwnd, m.inflightHi*gain/100)
 	}
+	if m.probeRTTEndNano != 0 && m.bwMax > 0 && m.rttMinNano != math.MaxUint64 {
+		cwnd = min(cwnd, m.bwMax*m.rttMinNano/secondNano/2)
+	}
 	if cwnd != math.MaxUint64 {
 		m.cwnd = max(cwnd, minWindowPackets*conservativeMTU)
 	}
+}
+
+// rateBound reports whether a probe round at probeGain stays below the bound
+func (m *measurements) rateBound() bool {
+	if m.inflightHi == math.MaxUint64 {
+		return true
+	}
+	if m.bwMax == 0 || m.rttMinNano == math.MaxUint64 {
+		return false
+	}
+	return m.inflightHi*headroomPct/100 >= m.bwMax*m.rttMinNano/secondNano*probeGain/100
 }
 
 // bdpWindow is cwndGainPct of the BDP, MaxUint64 until that is known
@@ -763,8 +808,16 @@ func (m *measurements) advancePhase(nowNano uint64) {
 	switch m.probePhase {
 	case ccProbe:
 		m.probeRound++
+		// The first round's ACKs are for packets sent before it
+		if m.probeRound > 1 {
+			if m.lastRoundBw >= m.probeBwPrev*probeGrowPct/100 {
+				m.probeBwPrev, m.probeNoGrow, m.probeGrew = m.lastRoundBw, 0, true
+			} else {
+				m.probeNoGrow++
+			}
+		}
 		recovered := false
-		if !m.congested && m.inflightHi != math.MaxUint64 {
+		if !m.congested && m.inflightHi != math.MaxUint64 && m.probeRound <= probeRounds {
 			recovering := m.inflightHi < m.hiAtLoss
 			m.inflightHi = m.inflightHi * probeStepPct / 100
 			if recovering && m.probeByTime && m.inflightHi >= m.hiAtLoss {
@@ -776,6 +829,12 @@ func (m *measurements) advancePhase(nowNano uint64) {
 		if !m.congested && !recovered && m.probeRound < probeRounds && m.inflightHi != math.MaxUint64 &&
 			m.inflightHi*headroomPct/100 < m.bdpWindow() {
 			break // another step, while the bound is what holds the flow back
+		}
+		// The rate, not the bound, holds the flow back: the probe goes on
+		// while the delivery rate grows without a queue
+		if !m.congested && m.rateBound() && !m.queueShows() && m.probeRound < probeGrowRounds &&
+			(m.probeNoGrow == 0 || m.probeGrew && m.probeNoGrow < probeNoGrowRounds) {
+			break
 		}
 		m.probePhase = ccDrain
 		packets := m.cwnd / conservativeMTU
@@ -798,6 +857,7 @@ func (m *measurements) advancePhase(nowNano uint64) {
 			m.probePhase = ccProbe
 			m.probeByTime = m.roundsToProbe > 0
 			m.probeRound = 0
+			m.probeBwPrev, m.probeNoGrow, m.probeGrew = m.bwMax, 0, false
 			m.probeCongested = false
 			m.bwCycle[1], m.bwCycle[0] = m.bwCycle[0], 0
 			if m.lossTest {
@@ -857,6 +917,12 @@ func backoff(rtoNano uint64, attempt uint) uint64 {
 		rtoNano = min(rtoNano*2, maxRTO)
 	}
 	return rtoNano
+}
+
+// pathWindow is pathWindowPackets, or what pathWindowSeconds carry at the
+// path's rate if that is more: rare loss is rare in time, not in packets
+func (m *measurements) pathWindow(mss uint64) uint64 {
+	return max(pathWindowPackets, pathWindowSeconds*m.bwMax/max(mss, 1))
 }
 
 // calcPacing spreads the window over a round trip: the time one packet of
