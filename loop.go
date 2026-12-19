@@ -103,9 +103,28 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 
 	minPacing := minDeadline
 
-	startStreamID := l.currentStreamID
-
+	// Every connection once, starting after the one that sent last and
+	// wrapping around; in each, every stream once, starting after the one of
+	// that connection that sent last. The cursors stay when nothing is sent,
+	// so the next free slot goes to the next in turn, not to the first.
+	conns := l.connBuf[:0]
 	for _, c := range l.connMap.iterator(l.currentConnID) {
+		conns = append(conns, c)
+	}
+	if l.currentConnID != nil {
+		for _, c := range l.connMap.iterator(nil) {
+			if len(conns) > 0 && c == conns[0] {
+				break
+			}
+			conns = append(conns, c)
+			if c.connId == *l.currentConnID {
+				break
+			}
+		}
+	}
+	l.connBuf = conns
+
+	for _, c := range conns {
 		// Checked for every connection, also one whose streams have all
 		// finished: nothing else would ever remove it
 		if c.lastReadTimeNano != 0 && nowNano > c.lastReadTimeNano+readDeadline {
@@ -116,7 +135,24 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 			return minPacing
 		}
 
-		for _, stream := range c.streams.iterator(startStreamID) {
+		streams := l.walkBuf[:0]
+		for _, s := range c.streams.iterator(c.streamCursor) {
+			streams = append(streams, s)
+		}
+		if c.streamCursor != nil {
+			for _, s := range c.streams.iterator(nil) {
+				if len(streams) > 0 && s == streams[0] {
+					break
+				}
+				streams = append(streams, s)
+				if s.streamID == *c.streamCursor {
+					break
+				}
+			}
+		}
+		l.walkBuf = streams
+
+		for _, stream := range streams {
 			dataSent, pacingNano, err := c.flushStream(stream, nowNano)
 			if err != nil {
 				slog.Info("closing connection", slog.Any("err", err))
@@ -124,8 +160,6 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 				return minPacing
 			}
 
-			// Removing the cursor entry ends this walk; the rest of the
-			// streams get their turn on the next Flush
 			if stream.rcvClosed.Load() && stream.sndClosed.Load() && !c.rcv.hasPendingAckForStream(stream.streamID) {
 				c.cleanupStream(stream.streamID)
 				continue
@@ -133,7 +167,7 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 
 			if dataSent > 0 {
 				l.currentConnID = &c.connId
-				l.currentStreamID = &stream.streamID
+				c.streamCursor = &stream.streamID
 				return 0
 			}
 
@@ -141,11 +175,8 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 				minPacing = pacingNano
 			}
 		}
-		startStreamID = nil
 	}
 
-	l.currentConnID = nil
-	l.currentStreamID = nil
 	return minPacing
 }
 

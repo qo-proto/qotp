@@ -501,6 +501,24 @@ func (sb *sender) acknowledgeRange(ack *ack, lossEpochNano, reorderWindowNano, r
 				}
 			}
 		}
+		// The other streams' originals sent before it were overtaken too:
+		// with several streams sending in turn, a stream sees only its share
+		// of the ACKs, and its own count alone would leave a burst's losses
+		// to the RTO
+		for id, other := range sb.streams {
+			if id == ack.streamId {
+				continue
+			}
+			for k, p, more := other.inFlight[0].first(); more && p.sentTimeNano < pkt.sentTimeNano; k, p, more = other.inFlight[0].next(k) {
+				if p.needsReTx && p.ackGap < fastRetxThreshold &&
+					(p.ackGap < fastRetxThreshold-1 || pkt.sentTimeNano >= p.sentTimeNano+reorderWindowNano) {
+					p.ackGap++
+					if p.ackGap == fastRetxThreshold && p.sentTimeNano > lossEpochNano && !p.mtuProbe {
+						lostCount++
+					}
+				}
+			}
+		}
 		stream.inFlight[0].remove(key)
 		sb.size -= len(pkt.data)
 		sb.lastAckNano = nowNano

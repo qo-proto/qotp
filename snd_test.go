@@ -256,6 +256,49 @@ func TestSendBuffer_AcknowledgeRange_NonexistentStream(t *testing.T) {
 	assert.Nil(t, pkt, "an unknown stream matches nothing in flight")
 }
 
+// sendCross sends one 4-byte packet on stream 1 at time 1, then three on
+// stream 2 at times 2, 3, 4
+func sendCross(t *testing.T) *sender {
+	t.Helper()
+	sb := newSendBuffer(1000)
+	sb.queueData(1, []byte("aaaa"))
+	sb.queueData(2, []byte("bbbbccccdddd"))
+	_, off, _ := sb.readyToSend(1, nil, dataOverhead+4, true)
+	sb.markSent(1, off, 4, 60, 1, ackState{})
+	for i := range 3 {
+		_, off, _ = sb.readyToSend(2, nil, dataOverhead+4, true)
+		sb.markSent(2, off, 4, 60, uint64(2+i), ackState{})
+	}
+	return sb
+}
+
+func TestSendBuffer_AcknowledgeRange_GapAcrossStreams(t *testing.T) {
+	sb := sendCross(t)
+
+	lost := 0
+	for i := range 3 {
+		_, n, _ := sb.acknowledgeRange(&ack{streamId: 2, offset: uint64(4 * i), len: 4}, 0, 0, 0, 10)
+		lost += n
+	}
+
+	_, p, ok := sb.streams[1].inFlight[0].first()
+	assert.True(t, ok)
+	assert.Equal(t, uint8(fastRetxThreshold), p.ackGap, "three later packets of another stream ACKed")
+	assert.Equal(t, 1, lost)
+}
+
+func TestSendBuffer_AcknowledgeRange_GapAcrossStreams_OnlyOlder(t *testing.T) {
+	sb := sendCross(t)
+	// Stream 1's packet was sent before stream 2's: an ACK for it says
+	// nothing about stream 2's packets
+	_, n, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0, 10)
+
+	assert.Equal(t, 0, n)
+	for k, p, ok := sb.streams[2].inFlight[0].first(); ok; k, p, ok = sb.streams[2].inFlight[0].next(k) {
+		assert.Equal(t, uint8(0), p.ackGap)
+	}
+}
+
 func TestSendBuffer_AcknowledgeRange_OutOfOrder_Middle(t *testing.T) {
 	sb := newSendBuffer(1000)
 	sb.queueData(1, []byte("012345678901"))

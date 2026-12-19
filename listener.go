@@ -39,6 +39,8 @@ type Listener struct {
 	prvKeySig  *mldsa.PrivateKey // not used here: a protocol on top signs with it
 	identity   []byte            // pubKeyId | hash of the signing key, as it goes on the wire
 	connMap    *sharedLinkedMap[uint64, *Conn]
+	connBuf    []*Conn   // Flush: the connections in walk order
+	walkBuf    []*Stream // Flush: the streams of one connection in walk order
 	maxPayload int
 
 	// The unfinished handshakes of peers that dialed us, by connId, the one

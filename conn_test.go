@@ -2147,7 +2147,10 @@ func TestConn_PacingDebtIsBounded(t *testing.T) {
 		assert.NoError(t, err)
 	}
 
-	debt := c.nextWriteTime - nowNano
+	debt := uint64(0)
+	if c.nextWriteTime > nowNano {
+		debt = c.nextWriteTime - nowNano
+	}
 	limit := maxBurstLen * c.calcPacing(uint64(c.mtu))
 	assert.LessOrEqual(t, debt, limit,
 		"2000 bypassing ACKs pushed nextWriteTime %dms into the future", debt/uint64(msNano))

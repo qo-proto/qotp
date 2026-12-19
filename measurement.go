@@ -234,6 +234,13 @@ type measurements struct {
 	// shows a retransmission was not needed (see reorderWindowNano)
 	reorderQuarters uint64
 
+	// The window before the reduction in progress, and the retransmissions
+	// since that are not yet known to be needed: when ACKs show that none
+	// was, the loss was reordering and the reduction is undone
+	undo      ccUndo
+	undoArmed bool
+	undoRetx  int
+
 	// Max-bandwidth filter over the best sample of each recent round
 	bwRounds   [filterLen]uint64
 	bwRoundIdx int
@@ -310,6 +317,15 @@ type measurements struct {
 	probeNoGrow      uint64 // rounds since
 	probeGrew        bool
 	prevRoundBwBest  uint64
+}
+
+// ccUndo is what a reduction changes (see onLoss)
+type ccUndo struct {
+	state                      ccState
+	cwnd, inflightHi, hiAtLoss uint64
+	roundsToProbe, probeAtNano uint64
+	lossTest, lossTestCut      bool
+	bwCycle                    [2]uint64
 }
 
 func newMeasurements() measurements {
@@ -635,7 +651,9 @@ func (m *measurements) isCongestion(lost, mss uint64) bool {
 	if !queue {
 		limit = max(limit, persistGain*m.persistRate*100)
 	}
-	if float64(m.recent.lost)*100 > float64(m.recent.sent)*limit {
+	// Not during a loss test: the reduction is made, and the window of recent
+	// packets still holds the losses that called for it
+	if !m.lossTest && float64(m.recent.lost)*100 > float64(m.recent.sent)*limit {
 		return true
 	}
 	if !queue || !m.lossFollowsQueue() {
@@ -715,6 +733,11 @@ func (m *measurements) persistCreditMax() float64 {
 // path takes, and so is the bound if it allows more. The caller reports only
 // losses of packets sent after lossEpochNano, which this moves to now.
 func (m *measurements) onLoss(mss, nowNano uint64) {
+	// A reduction while one is still unresolved keeps the window before both
+	if !m.undoArmed || m.undoRetx == 0 {
+		m.undo = ccUndo{m.state, m.cwnd, m.inflightHi, m.hiAtLoss, m.roundsToProbe, m.probeAtNano, m.lossTest, m.lossTestCut, m.bwCycle}
+		m.undoArmed, m.undoRetx = true, 0
+	}
 	if m.state == ccAvoidance && !m.lossTest {
 		m.startLossTest(mss)
 	}
@@ -894,11 +917,49 @@ func (m *measurements) reorderWindowNano() uint64 {
 	return m.rttMinNano * m.reorderQuarters / reorderWindowDiv
 }
 
-// onSpuriousRetransmit widens the reorder window: an ACK that comes sooner
-// after a retransmission than half the minimum round trip is for the
-// original, so the packet had been overtaken, not lost (RACK, RFC 8985 6.2)
-func (m *measurements) onSpuriousRetransmit() {
+// onReorderShown widens the reorder window (see checkRetransmit)
+func (m *measurements) onReorderShown() {
 	m.reorderQuarters = min(m.reorderQuarters*2, reorderWindowDiv)
+}
+
+// onSpuriousRetransmit: a packet had been overtaken, not lost (see
+// checkRetransmit)
+func (m *measurements) onSpuriousRetransmit() {
+	if !m.undoArmed || m.undoRetx == 0 {
+		return
+	}
+	m.undoRetx--
+	if m.undoRetx > 0 {
+		return
+	}
+	// Every retransmission since the reduction was for a packet that had
+	// only been overtaken: there was no congestion loss
+	u := m.undo
+	m.undoArmed = false
+	m.state, m.inflightHi, m.hiAtLoss = u.state, u.inflightHi, u.hiAtLoss
+	m.roundsToProbe, m.probeAtNano = u.roundsToProbe, u.probeAtNano
+	m.lossTest, m.lossTestCut, m.bwCycle = u.lossTest, u.lossTestCut, u.bwCycle
+	if m.state == ccStartup {
+		m.cwnd = max(m.cwnd, u.cwnd)
+		return
+	}
+	m.setWindow()
+}
+
+// onRetransmit counts a retransmission against the reduction in progress;
+// one after a timeout, or one that was needed, leaves it as it is
+func (m *measurements) onRetransmit(timeout bool) {
+	if timeout {
+		m.undoArmed = false
+	} else if m.undoArmed {
+		m.undoRetx++
+	}
+}
+
+// onRetransmitNeeded: the ACK for a retransmission came a round trip after
+// it, so the packet was lost and the reduction stays
+func (m *measurements) onRetransmitNeeded() {
+	m.undoArmed = false
 }
 
 func (m *measurements) rtoNano() uint64 {

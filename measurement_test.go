@@ -981,10 +981,10 @@ func TestReorderWindow_WidensOnSpuriousRetransmit(t *testing.T) {
 	m := newMeasurements()
 	m.rttMinNano = 100 * msNano
 	assert.Equal(t, uint64(25*msNano), m.reorderWindowNano())
-	m.onSpuriousRetransmit()
+	m.onReorderShown()
 	assert.Equal(t, uint64(50*msNano), m.reorderWindowNano())
-	m.onSpuriousRetransmit()
-	m.onSpuriousRetransmit()
+	m.onReorderShown()
+	m.onReorderShown()
 	assert.Equal(t, uint64(100*msNano), m.reorderWindowNano())
 }
 
@@ -1458,4 +1458,58 @@ func TestProbeRTT_NotInStartup(t *testing.T) {
 	}
 	assert.Equal(t, ccStartup, m.state)
 	assert.Zero(t, m.probeRTTEndNano)
+}
+
+// A loss that ended slow start, whose retransmissions all prove unneeded,
+// was reordering: slow start resumes with the window it had
+func TestCwnd_UndoSpuriousStartupExit(t *testing.T) {
+	m := newMeasurements()
+	m.cwnd, m.inFlight = 40*testMss, 38*testMss
+
+	m.onLoss(testMss, secondNano)
+	m.onRetransmit(false)
+	m.onRetransmit(false)
+	assert.Equal(t, ccAvoidance, m.state)
+
+	m.onSpuriousRetransmit()
+	assert.Equal(t, ccAvoidance, m.state, "one retransmission still open")
+	m.onSpuriousRetransmit()
+	assert.Equal(t, ccStartup, m.state)
+	assert.Equal(t, uint64(math.MaxUint64), m.inflightHi)
+	assert.Equal(t, 40*testMss, m.cwnd)
+	assert.False(t, m.undoArmed)
+}
+
+// One needed retransmission, or a timeout, leaves the reduction as it is
+func TestCwnd_UndoNotAfterNeededRetransmit(t *testing.T) {
+	for _, needed := range []func(m *measurements){
+		func(m *measurements) { m.onRetransmitNeeded() },
+		func(m *measurements) { m.onRetransmit(true) },
+	} {
+		m := newMeasurements()
+		m.cwnd, m.inFlight = 40*testMss, 38*testMss
+		m.onLoss(testMss, secondNano)
+		m.onRetransmit(false)
+		hi := m.inflightHi
+		needed(&m)
+		m.onSpuriousRetransmit()
+		assert.Equal(t, ccAvoidance, m.state)
+		assert.Equal(t, hi, m.inflightHi)
+	}
+}
+
+// Two reductions before the first is resolved: undo goes back before both
+func TestCwnd_UndoTwoReductions(t *testing.T) {
+	m := newMeasurements()
+	m.state, m.cwnd, m.inFlight, m.inflightHi = ccAvoidance, 100*testMss, 90*testMss, 100*testMss
+	m.onLoss(testMss, secondNano)
+	m.onRetransmit(false)
+	m.onLoss(testMss, 2*secondNano)
+	m.onRetransmit(false)
+	assert.Less(t, m.inflightHi, 80*testMss)
+
+	m.onSpuriousRetransmit()
+	m.onSpuriousRetransmit()
+	assert.Equal(t, 100*testMss, m.inflightHi)
+	assert.False(t, m.lossTest, "the loss test of the undone reduction is dropped")
 }

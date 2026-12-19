@@ -163,6 +163,7 @@ type Conn struct {
 	// When the last receive-window probe went out; reset when the window
 	// opens so a fresh block probes at once
 	rwndProbeNano uint64
+	streamCursor  *uint32 // Flush: the stream that sent last
 	// A packet was dropped for lack of space: the peer's view of our window
 	// is stale, so announce it on the next flush instead of leaving the peer
 	// to find out from a missing ACK after an RTO
@@ -647,6 +648,28 @@ func (c *Conn) encode(p *payloadHeader, userData []byte, msgType cryptoMsgType) 
 // Payload handling
 // =============================================================================
 
+// checkRetransmit: an ACK, or a run, that comes sooner after a
+// retransmission than the minimum round trip is for the original, so the
+// packet had been overtaken, not lost (RACK, RFC 8985 6.2); a later one is
+// taken to be for the retransmission, which was then needed. Only the
+// packet's own ACK within half of it widens the reorder window: on a path
+// that drops, a late ACK of the original, or a run, is not reordering worth
+// waiting for
+func (c *Conn) checkRetransmit(pkt *sendPacket, own bool, nowNano uint64) {
+	if pkt.sentCount == 0 || c.rttMinNano == math.MaxUint64 {
+		return
+	}
+	dt := nowNano - pkt.sentTimeNano
+	if own && dt < c.rttMinNano/2 {
+		c.onReorderShown()
+	}
+	if dt < c.rttMinNano {
+		c.onSpuriousRetransmit()
+	} else {
+		c.onRetransmitNeeded()
+	}
+}
+
 // processIncomingPayload applies a decoded payload. userData is nil for an
 // ACK-only packet, empty for a ping, and the data otherwise.
 func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint64, nowNano uint64) *Stream {
@@ -676,6 +699,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 			c.acked.bytes += uint64(pkt.wireLen)
 			c.onAck(uint64(len(pkt.data)))
 			c.observeMTU(pkt)
+			c.checkRetransmit(pkt, false, nowNano)
 		}
 		if len(retired) > 0 {
 			if ackStream := c.getOrCreateStream(p.ack.streamId); ackStream != nil && !ackStream.sndClosed.Load() && c.snd.checkStreamFullyAcked(p.ack.streamId) {
@@ -698,9 +722,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 			} else {
 				c.onAck(uint64(p.ack.len))
 			}
-			if ackedPkt.sentCount > 0 && c.rttMinNano != math.MaxUint64 && nowNano-ackedPkt.sentTimeNano < c.rttMinNano/2 {
-				c.onSpuriousRetransmit()
-			}
+			c.checkRetransmit(ackedPkt, true, nowNano)
 			// Karn: an ACK for retransmitted data is ambiguous, never measure it
 			if ackedPkt.sentCount == 0 && nowNano > ackedPkt.sentTimeNano {
 				c.updateMeasurements(nowNano-ackedPkt.sentTimeNano, ackedPkt, nowNano)
@@ -853,6 +875,7 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		if cause.lossSentNano > c.lossEpochNano && c.isCongestion(1, uint64(c.mtu)) {
 			c.onLoss(uint64(c.mtu), nowNano)
 		}
+		c.onRetransmit(cause.timeout)
 		return c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, false)
 	}
 
@@ -1026,7 +1049,13 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint6
 	if nowNano > owed && len(userData) > 0 {
 		floor = nowNano - owed
 	}
-	c.nextWriteTime = min(max(c.nextWriteTime, floor)+pacingNano, nowNano+burst)
+	// A packet without stream data does not move the schedule: ACKs go at
+	// the peer's data rate, and a side that mostly receives has a send rate
+	// estimate from its own few packets, so charging them would hold its
+	// data back for as long as the peer keeps sending
+	if len(userData) > 0 {
+		c.nextWriteTime = min(max(c.nextWriteTime, floor)+pacingNano, nowNano+burst)
+	}
 
 	dataLen := len(userData)
 	if trackInFlight && dataLen > 0 {
