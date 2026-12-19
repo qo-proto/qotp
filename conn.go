@@ -163,7 +163,11 @@ type Conn struct {
 	// When the last receive-window probe went out; reset when the window
 	// opens so a fresh block probes at once
 	rwndProbeNano uint64
-	streamCursor  *uint32 // Flush: the stream that sent last
+	// Retransmitted into the peer's free space while its window is closed,
+	// over the current round trip (see readyToRetransmit)
+	closedRetxBytes     int
+	closedRetxStartNano uint64
+	streamCursor        *uint32 // Flush: the stream that sent last
 	// A packet was dropped for lack of space: the peer's view of our window
 	// is stale, so announce it on the next flush instead of leaving the peer
 	// to find out from a missing ACK after an RTO
@@ -856,8 +860,17 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	if c.srtt > 0 {
 		lossDelayNano = c.srtt + c.reorderWindowNano()
 	}
+	// The peer's reported free space holds the holes it waits for; what was
+	// retransmitted into it within a round trip is not in that report yet
+	closedBudget := -1
+	if isBlockedByRwnd {
+		if nowNano-c.closedRetxStartNano > c.srtt {
+			c.closedRetxBytes, c.closedRetxStartNano = 0, nowNano
+		}
+		closedBudget = max(int(c.rcvWndSize)-c.closedRetxBytes, 0)
+	}
 	splitData, offset, isClose, cause, err := c.snd.readyToRetransmit(
-		s.streamID, ack, mtu, probeMtu, c.rtoNano(), c.rtoBackoff, lossDelayNano, nowNano, isBlockedByRwnd)
+		s.streamID, ack, mtu, probeMtu, c.rtoNano(), c.rtoBackoff, lossDelayNano, nowNano, closedBudget)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -876,6 +889,9 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 			c.onLoss(uint64(c.mtu), nowNano)
 		}
 		c.onRetransmit(cause.timeout)
+		if isBlockedByRwnd {
+			c.closedRetxBytes += len(splitData)
+		}
 		return c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, false)
 	}
 

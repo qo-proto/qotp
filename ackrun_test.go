@@ -1,6 +1,7 @@
 package qotp
 
 import (
+	"math/rand"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -77,4 +78,61 @@ func TestAckRun_SenderRetires(t *testing.T) {
 	assert.Equal(t, []uint64{0, 4, 8, 12, 16, 36}, left)
 	_, _, retired = sb.acknowledgeRange(&ack{streamId: 1, offset: 36, len: 4, run: 36}, 0, 0, 0, 100)
 	assert.Len(t, retired, 5)
+}
+
+// walkReceivedBelow is receivedBelow without the cached run: every segment
+// walked down to the gap
+func walkReceivedBelow(s *reassemblyBuffer, offset uint64) uint64 {
+	low := offset
+	if offset > s.nextInOrder {
+		if _, ok := s.segments.get(offset); !ok {
+			return 0
+		}
+		for k, v, ok := s.segments.prev(offset); ok && low > s.nextInOrder; k, v, ok = s.segments.prev(k) {
+			if k+uint64(len(v)) < low {
+				return offset - low
+			}
+			low = min(low, k)
+		}
+		if low > s.nextInOrder {
+			return offset - low
+		}
+	}
+	return offset
+}
+
+// The cached run gives what the full walk gives, for arrivals in any order,
+// with holes filled later and data delivered in between
+func TestAckRun_ReceiverCachedRun(t *testing.T) {
+	for seed := int64(0); seed < 2000; seed++ {
+		r := rand.New(rand.NewSource(seed))
+		rb := newReceiveBuffer(1 << 30)
+		const seg = 100
+		n := 50 + r.Intn(400)
+		order := r.Perm(n)
+		if r.Intn(2) == 0 { // mostly in order, some swapped
+			for i := range order {
+				order[i] = i
+			}
+			for range n / 10 {
+				a, b := r.Intn(n), r.Intn(n)
+				order[a], order[b] = order[b], order[a]
+			}
+		}
+		for _, i := range order {
+			off := uint64(i * seg)
+			rb.insert(1, off, 0, make([]byte, seg))
+			if r.Intn(4) == 0 {
+				rb.removeOldestInOrder(1)
+			}
+			s := rb.streams[1]
+			if s.segments.items[off] == nil {
+				continue // delivered: both answer from nextInOrder
+			}
+			want := walkReceivedBelow(s, off)
+			if got := s.receivedBelow(off); got != want {
+				t.Fatalf("seed %d offset %d: %d, the walk gives %d", seed, off, got, want)
+			}
+		}
+	}
 }

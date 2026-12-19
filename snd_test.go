@@ -367,14 +367,14 @@ func TestSendBuffer_AcknowledgeRange_ReorderingIsNotLoss(t *testing.T) {
 	sb.queueData(1, make([]byte, 40))
 	offsets := sendEvery(sb, 10, msNano)
 	assert.Equal(t, 0, ackAll(sb, offsets[1:4]))
-	d, _, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 0, 0, secondNano+4*msNano, false)
+	d, _, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 0, 0, secondNano+4*msNano, -1)
 	assert.Nil(t, d, "not retransmitted early")
 
 	// Acknowledgements keep coming: the one sent 5ms after packet 0
 	// completes the evidence
 	assert.Equal(t, 0, ackAll(sb, offsets[4:5]))
 	assert.Equal(t, 1, ackAll(sb, offsets[5:6]), "packet 5 was sent 5ms after packet 0")
-	d, offset, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 0, 0, secondNano+6*msNano, false)
+	d, offset, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 0, 0, secondNano+6*msNano, -1)
 	assert.NotNil(t, d)
 	assert.Equal(t, offsets[0], offset)
 
@@ -399,7 +399,7 @@ func TestSendBuffer_ReadyToRetransmit_NotExpired(t *testing.T) {
 	sb.queueData(1, []byte("test1"))
 	sb.readyToSend(1, nil, 1000, true)
 
-	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 100, 0, 0, 50, false)
+	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 100, 0, 0, 50, -1)
 
 	assert.Nil(t, err)
 	assert.Nil(t, d)
@@ -410,7 +410,7 @@ func TestSendBuffer_ReadyToRetransmit_Expired(t *testing.T) {
 	sb.queueData(1, []byte("test1"))
 	sb.readyToSend(1, nil, 1000, true)
 
-	d, offset, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, false)
+	d, offset, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, -1)
 
 	assert.Nil(t, err)
 	assert.Equal(t, []byte("test1"), d)
@@ -420,7 +420,7 @@ func TestSendBuffer_ReadyToRetransmit_Expired(t *testing.T) {
 func TestSendBuffer_ReadyToRetransmit_NonexistentStream(t *testing.T) {
 	sb := newSendBuffer(1000)
 
-	d, _, _, _, err := sb.readyToRetransmit(999, nil, 1000, 1000, 50, 0, 0, 200, false)
+	d, _, _, _, err := sb.readyToRetransmit(999, nil, 1000, 1000, 50, 0, 0, 200, -1)
 
 	assert.Nil(t, err)
 	assert.Nil(t, d)
@@ -432,7 +432,7 @@ func TestSendBuffer_ReadyToRetransmit_EmptyInFlight(t *testing.T) {
 	sb.readyToSend(1, nil, 1000, true)
 	sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0, 0)
 
-	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, false)
+	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, -1)
 
 	assert.Nil(t, err)
 	assert.Nil(t, d)
@@ -448,7 +448,7 @@ func TestSendBuffer_ReadyToRetransmit_Split_Left(t *testing.T) {
 	sb.readyToSend(1, nil, 1000, true)
 
 	// MTU allowing exactly 6 bytes of data
-	d, offset, isClose, _, err := sb.readyToRetransmit(1, nil, dataOverhead+6, dataOverhead+6, 50, 0, 0, 200, false)
+	d, offset, isClose, _, err := sb.readyToRetransmit(1, nil, dataOverhead+6, dataOverhead+6, 50, 0, 0, 200, -1)
 
 	assert.Nil(t, err)
 	assert.Equal(t, 6, len(d))
@@ -460,9 +460,9 @@ func TestSendBuffer_ReadyToRetransmit_Split_Right(t *testing.T) {
 	sb := newSendBuffer(1000)
 	sb.queueData(1, []byte("0123456789"))
 	sb.readyToSend(1, nil, 1000, true)
-	sb.readyToRetransmit(1, nil, dataOverhead+6, dataOverhead+6, 50, 0, 0, 200, false)
+	sb.readyToRetransmit(1, nil, dataOverhead+6, dataOverhead+6, 50, 0, 0, 200, -1)
 
-	d, offset, _, _, err := sb.readyToRetransmit(1, nil, dataOverhead+4, dataOverhead+4, 50, 0, 0, 300, false)
+	d, offset, _, _, err := sb.readyToRetransmit(1, nil, dataOverhead+4, dataOverhead+4, 50, 0, 0, 300, -1)
 
 	assert.Nil(t, err)
 	assert.Equal(t, 4, len(d))
@@ -479,7 +479,7 @@ func TestSendBuffer_ReadyToRetransmit_PingNotRetransmitted(t *testing.T) {
 	sb.readyToSend(1, nil, 1000, true)
 
 	// Expired ping: not retransmitted, and left for drainExpiredBestEffort
-	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, false)
+	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, -1)
 
 	assert.Nil(t, err)
 	assert.Nil(t, d)
@@ -645,7 +645,7 @@ func TestSendBuffer_Close_Retransmit_KeepsCloseFlag(t *testing.T) {
 	sb.close(1)
 	sb.readyToSend(1, nil, 1000, true)
 
-	d, offset, isClose, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, false)
+	d, offset, isClose, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, -1)
 
 	assert.Nil(t, err)
 	assert.Equal(t, []byte("test"), d)
@@ -659,7 +659,7 @@ func TestSendBuffer_Close_RetransmitSplit_LeftNoClose(t *testing.T) {
 	sb.close(1)
 	sb.readyToSend(1, nil, 1000, true)
 
-	d, offset, isClose, _, err := sb.readyToRetransmit(1, nil, dataOverhead+6, dataOverhead+6, 50, 0, 0, 200, false)
+	d, offset, isClose, _, err := sb.readyToRetransmit(1, nil, dataOverhead+6, dataOverhead+6, 50, 0, 0, 200, -1)
 
 	assert.Nil(t, err)
 	assert.Equal(t, 6, len(d))
@@ -672,9 +672,9 @@ func TestSendBuffer_Close_RetransmitSplit_RightHasClose(t *testing.T) {
 	sb.queueData(1, []byte("0123456789"))
 	sb.close(1)
 	sb.readyToSend(1, nil, 1000, true)
-	sb.readyToRetransmit(1, nil, dataOverhead+6, dataOverhead+6, 50, 0, 0, 200, false)
+	sb.readyToRetransmit(1, nil, dataOverhead+6, dataOverhead+6, 50, 0, 0, 200, -1)
 
-	d, offset, isClose, _, err := sb.readyToRetransmit(1, nil, dataOverhead+4, dataOverhead+4, 50, 0, 0, 300, false)
+	d, offset, isClose, _, err := sb.readyToRetransmit(1, nil, dataOverhead+4, dataOverhead+4, 50, 0, 0, 300, -1)
 
 	assert.Nil(t, err)
 	assert.Equal(t, 4, len(d))
@@ -690,7 +690,7 @@ func TestSendBuffer_AcknowledgeRange_ReturnsSentCount(t *testing.T) {
 	sb := newSendBuffer(1000)
 	sb.queueData(1, []byte("test"))
 	sb.readyToSend(1, nil, 1000, true)
-	sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, false) // one retransmit
+	sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, -1) // one retransmit
 
 	ackedPkt, _, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0, 0)
 
@@ -705,18 +705,18 @@ func TestSendBuffer_ReadyToRetransmit_FinalRetryGetsWindow(t *testing.T) {
 
 	// Exhaust all retransmit attempts (sentCount reaches maxRetry)
 	for i := 1; i <= int(maxRetry); i++ {
-		d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, uint64(i*1000), false)
+		d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, uint64(i*1000), -1)
 		assert.NoError(t, err)
 		assert.NotNil(t, d, "retransmit %d", i)
 	}
 
 	// Immediately after the final retransmit: response window still open
-	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, uint64(int(maxRetry)*1000+10), false)
+	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, uint64(int(maxRetry)*1000+10), -1)
 	assert.NoError(t, err)
 	assert.Nil(t, d, "final retransmit must get its response window before the error")
 
 	// Window expired without an ACK: give up
-	_, _, _, _, err = sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, uint64(int(maxRetry)*1000+10_000), false)
+	_, _, _, _, err = sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, uint64(int(maxRetry)*1000+10_000), -1)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "max retry")
 }
@@ -742,7 +742,7 @@ func TestSendBuffer_ReadyToRetransmit_OutOfAttempts_OnlyIfNeverAcked(t *testing.
 	// resendUnlucky lets the unlucky packet expire and sends it again
 	resendUnlucky := func() error {
 		now += 10 * secondNano
-		d, offset, _, _, err := sb.readyToRetransmit(1, nil, mtu, mtu, rto, 0, 0, now, false)
+		d, offset, _, _, err := sb.readyToRetransmit(1, nil, mtu, mtu, rto, 0, 0, now, -1)
 		if err == nil {
 			assert.Equal(t, []byte("data"), d)
 			sb.markSent(1, offset, uint16(len(d)), 60, now, ackState{})
@@ -840,7 +840,7 @@ func TestSendBuffer_Unreliable_PingNotRetransmitted(t *testing.T) {
 	sb.readyToSend(1, nil, 1000, false)
 
 	// Expired ping is never retransmitted; removal is drainExpiredBestEffort's job
-	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, false)
+	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, -1)
 
 	assert.Nil(t, err)
 	assert.Nil(t, d)
@@ -854,7 +854,7 @@ func TestSendBuffer_Unreliable_DataNotRetransmitted(t *testing.T) {
 	sb.readyToSend(1, nil, 1000, false)
 
 	// Expired unreliable data is never retransmitted; drain removes it
-	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, false)
+	d, _, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, 50, 0, 0, 200, -1)
 
 	assert.Nil(t, err)
 	assert.Nil(t, d)
@@ -1141,14 +1141,14 @@ func TestSendBuffer_RetransmitProbesAtSmallerMtu(t *testing.T) {
 	now := uint64(1000)
 	for want := uint(0); want < maxRetry-mtuProbeLastAttempts; want++ {
 		now += 1_000_000
-		d, _, _, _, err := sb.readyToRetransmit(1, nil, big, probe, 1, 0, 0, now, false)
+		d, _, _, _, err := sb.readyToRetransmit(1, nil, big, probe, 1, 0, 0, now, -1)
 		assert.NoError(t, err)
 		assert.Equal(t, 400, len(d), "retransmit at sentCount=%d still uses the working size", want)
 	}
 
 	// Now at the probe stage: the same data goes out shrunk.
 	now += 1_000_000
-	d, _, _, _, err := sb.readyToRetransmit(1, nil, big, probe, 1, 0, 0, now, false)
+	d, _, _, _, err := sb.readyToRetransmit(1, nil, big, probe, 1, 0, 0, now, -1)
 	assert.NoError(t, err)
 	assert.Equal(t, 40, len(d), "the last attempts must probe at the smaller size")
 }
@@ -1170,7 +1170,7 @@ func TestSendBuffer_GiveUpSchedule(t *testing.T) {
 	var events []uint64
 	var gaveUp bool
 	for nowNano := step; nowNano < 60*rto; nowNano += step {
-		d, _, _, _, err := sb.readyToRetransmit(1, nil, 1200, 1200, rto, 0, 0, nowNano, false)
+		d, _, _, _, err := sb.readyToRetransmit(1, nil, 1200, 1200, rto, 0, 0, nowNano, -1)
 		if err != nil {
 			assert.Contains(t, err.Error(), "max retry attempts exceeded")
 			events = append(events, nowNano)
@@ -1235,7 +1235,7 @@ func TestSendBuffer_LossEpochCountsOneEpisode(t *testing.T) {
 		"the tail of an answered episode must not count again")
 
 	// Gating the report must not gate the repair.
-	splitData, offset, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, msNano, 0, 0, 6*msNano, false)
+	splitData, offset, _, _, err := sb.readyToRetransmit(1, nil, 1000, 1000, msNano, 0, 0, 6*msNano, -1)
 	assert.Nil(t, err)
 	assert.NotNil(t, splitData, "the packet is still lost and must retransmit")
 	assert.Equal(t, uint64(0), offset, "the oldest hole goes first")
@@ -1259,7 +1259,7 @@ func TestSendBuffer_ProbeLossIsNoCongestion(t *testing.T) {
 
 	assert.Equal(t, 1, ackLastThree(sb, 0), "only the second packet counts")
 
-	_, offset, _, cause, err := sb.readyToRetransmit(1, nil, 1000, 1000, msNano, 0, 0, 6*msNano, false)
+	_, offset, _, cause, err := sb.readyToRetransmit(1, nil, 1000, 1000, msNano, 0, 0, 6*msNano, -1)
 	assert.NoError(t, err)
 	assert.Equal(t, uint64(0), offset)
 	assert.Equal(t, retxCause{probeLost: true, probeOvertaken: true}, cause)
@@ -1272,16 +1272,16 @@ func TestSendBuffer_ProbeTimeoutIsNotOvertaken(t *testing.T) {
 	sb.markSent(1, 0, 4, 40, msNano, ackState{})
 	assert.True(t, sb.markProbe(1, 0, 4, 39))
 
-	_, _, _, cause, err := sb.readyToRetransmit(1, nil, 1000, 1000, msNano, 0, 0, 3*msNano, false)
+	_, _, _, cause, err := sb.readyToRetransmit(1, nil, 1000, 1000, msNano, 0, 0, 3*msNano, -1)
 	assert.NoError(t, err)
 	assert.Equal(t, retxCause{probeLost: true}, cause, "no timeout either: one packet is not the path")
 }
 
-// While the peer's window is closed, only the lowest in-flight offset may be
-// retransmitted: the peer accepts in-order data even when full, but would
-// drop anything above it, and every such drop would otherwise burn an
-// attempt. Held packets keep their attempt count and go out once the window
-// opens.
+// While the peer's window is closed with no free space left (budget 0), only
+// the lowest in-flight offset may be retransmitted: the peer accepts in-order
+// data even when full, but would drop anything above it, and every such drop
+// would otherwise burn an attempt. Held packets keep their attempt count and
+// go out once the window opens.
 func TestSendBuffer_Retransmit_WindowClosedHoldsAllButLowest(t *testing.T) {
 	sb := newSendBuffer(10000)
 	sb.queueData(1, make([]byte, 30))
@@ -1295,18 +1295,18 @@ func TestSendBuffer_Retransmit_WindowClosedHoldsAllButLowest(t *testing.T) {
 	now := uint64(10 * secondNano)
 
 	// Window closed: 10 goes out (it is the gap filler), 20 is held.
-	d, off, _, _, err := sb.readyToRetransmit(1, nil, mtu10, mtu10, 1000, 0, 0, now, true)
+	d, off, _, _, err := sb.readyToRetransmit(1, nil, mtu10, mtu10, 1000, 0, 0, now, 0)
 	assert.NoError(t, err)
 	assert.Len(t, d, 10)
 	assert.Equal(t, uint64(10), off)
-	d, _, _, _, err = sb.readyToRetransmit(1, nil, mtu10, mtu10, 1000, 0, 0, now, true)
+	d, _, _, _, err = sb.readyToRetransmit(1, nil, mtu10, mtu10, 1000, 0, 0, now, 0)
 	assert.NoError(t, err)
 	assert.Nil(t, d, "20 is above the lowest in-flight offset and must wait")
 	pkt, _ := sb.streams[1].inFlightGet(createPacketKey(20, 10))
 	assert.Equal(t, uint(0), pkt.sentCount, "a held packet does not spend an attempt")
 
 	// Window open: 20 goes out.
-	d, off, _, _, err = sb.readyToRetransmit(1, nil, mtu10, mtu10, 1000, 0, 0, now, false)
+	d, off, _, _, err = sb.readyToRetransmit(1, nil, mtu10, mtu10, 1000, 0, 0, now, -1)
 	assert.NoError(t, err)
 	assert.Len(t, d, 10)
 	assert.Equal(t, uint64(20), off)
@@ -1333,7 +1333,7 @@ func TestSendBuffer_ReadyToRetransmit_ReportsTimeouts(t *testing.T) {
 	for _, off := range offsets[1:] {
 		sb.acknowledgeRange(&ack{streamId: 1, offset: off, len: 4}, 0, 0, 0, 0)
 	}
-	d, _, _, cause, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 0, 0, secondNano+5*msNano, false)
+	d, _, _, cause, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 0, 0, secondNano+5*msNano, -1)
 	assert.NotNil(t, d)
 	assert.Equal(t, retxCause{}, cause, "reported by acknowledgeRange")
 
@@ -1341,13 +1341,13 @@ func TestSendBuffer_ReadyToRetransmit_ReportsTimeouts(t *testing.T) {
 	sb = newSendBuffer(1000)
 	sb.queueData(1, make([]byte, 4))
 	send(sb, 1)
-	d, _, _, cause, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 0, 0, secondNano+101*msNano, false)
+	d, _, _, cause, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 0, 0, secondNano+101*msNano, -1)
 	assert.NotNil(t, d)
 	assert.True(t, cause.timeout)
 	assert.Equal(t, uint64(secondNano), cause.lossSentNano, "when it had gone out, not when it went out again")
 
 	// The retransmit times out too: counted, but the loss was answered
-	d, _, _, cause, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 0, 0, secondNano+400*msNano, false)
+	d, _, _, cause, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 0, 0, secondNano+400*msNano, -1)
 	assert.NotNil(t, d)
 	assert.True(t, cause.timeout)
 	assert.Equal(t, uint64(0), cause.lossSentNano, "no new evidence of congestion")
@@ -1361,9 +1361,9 @@ func TestSendBuffer_ReadyToRetransmit_InheritsBackoff(t *testing.T) {
 	d, offset, _ := sb.readyToSend(1, nil, dataOverhead+4, true)
 	sb.markSent(1, offset, uint16(len(d)), 60, secondNano, ackState{})
 
-	d, _, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 2, 0, secondNano+399*msNano, false)
+	d, _, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 2, 0, secondNano+399*msNano, -1)
 	assert.Nil(t, d)
-	d, _, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 2, 0, secondNano+401*msNano, false)
+	d, _, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 100*msNano, 2, 0, secondNano+401*msNano, -1)
 	assert.NotNil(t, d)
 }
 
@@ -1391,7 +1391,7 @@ func TestSendBuffer_ReadyToRetransmit_TimerRunsFromLastAck(t *testing.T) {
 	retransmit := func(sb *sender, nowNano uint64) (uint64, bool) {
 		var d []byte
 		var offset uint64
-		d, offset, _, cause, _ = sb.readyToRetransmit(1, nil, 1000, 1000, rto, 0, 0, nowNano, false)
+		d, offset, _, cause, _ = sb.readyToRetransmit(1, nil, 1000, 1000, rto, 0, 0, nowNano, -1)
 		return offset, d != nil
 	}
 
@@ -1457,7 +1457,7 @@ func TestSendBuffer_ReadyToRetransmit_OvertakenOnAnotherStream(t *testing.T) {
 	for i := range uint64(40) {
 		now := secondNano + (10+i*10)*msNano
 		if i == 5 {
-			d, _, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, rto, 0, 0, now, false)
+			d, _, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, rto, 0, 0, now, -1)
 			assert.Nil(t, d, "60ms after it went out, and nothing sent after it acknowledged yet")
 		}
 		d, offset, _ := sb.readyToSend(2, nil, dataOverhead+4, true)
@@ -1467,7 +1467,7 @@ func TestSendBuffer_ReadyToRetransmit_OvertakenOnAnotherStream(t *testing.T) {
 		}
 	}
 
-	d, offset, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, rto, 0, 0, secondNano+410*msNano, false)
+	d, offset, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, rto, 0, 0, secondNano+410*msNano, -1)
 	assert.NotNil(t, d, "overtaken by the packets of stream 2, however fresh the last ACK")
 	assert.Equal(t, uint64(0), offset)
 }
@@ -1488,17 +1488,17 @@ func TestSendBuffer_TimeThreshold(t *testing.T) {
 	// Packet 2 is ACKed; 0 and 1 are overtaken, by one packet only
 	sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[2], len: 4}, 0, 5*msNano, 0, secondNano+22*msNano)
 
-	d, _, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+29*msNano, false)
+	d, _, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+29*msNano, -1)
 	assert.Nil(t, d)
 	assert.Equal(t, uint64(secondNano+30*msNano), sb.dueNano, "due when the threshold runs out")
 
-	d, offset, _, cause, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+30*msNano, false)
+	d, offset, _, cause, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+30*msNano, -1)
 	assert.NotNil(t, d)
 	assert.Equal(t, offsets[0], offset)
 	assert.Equal(t, retxCause{lossSentNano: secondNano}, cause, "a loss, not a timeout")
 
 	// Without the threshold the RTO decides
-	d, _, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, 0, secondNano+31*msNano, false)
+	d, _, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, 0, secondNano+31*msNano, -1)
 	assert.Nil(t, d)
 	assert.Equal(t, uint64(secondNano+msNano+200*msNano+1), sb.dueNano)
 }
@@ -1517,13 +1517,13 @@ func TestSendBuffer_TimeThreshold_OnlyAtTheEnd(t *testing.T) {
 	const lossDelay = 30 * msNano
 	sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[2], len: 4}, 0, 5*msNano, 0, secondNano+22*msNano)
 
-	d, _, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+30*msNano, false)
+	d, _, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+30*msNano, -1)
 	assert.Nil(t, d, "4 bytes wait to be sent")
 	assert.Equal(t, uint64(secondNano+200*msNano+1), sb.dueNano, "the RTO decides")
 
 	d, offset, _ := sb.readyToSend(1, nil, dataOverhead+4, true)
 	sb.markSent(1, offset, uint16(len(d)), 60, secondNano+30*msNano, ackState{})
-	d, offset, _, cause, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+30*msNano, false)
+	d, offset, _, cause, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+30*msNano, -1)
 	assert.NotNil(t, d)
 	assert.Equal(t, offsets[0], offset)
 	assert.Equal(t, retxCause{lossSentNano: secondNano}, cause)
@@ -1552,7 +1552,7 @@ func TestSendBuffer_TimeThreshold_RetransmitOvertakes(t *testing.T) {
 		}
 		sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[2], len: 4}, 0, 5*msNano, rttMin, secondNano+20*msNano)
 		for i := range 2 {
-			d, _, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, now, false)
+			d, _, _, _, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, now, -1)
 			assert.NotNil(t, d)
 			sb.markSent(1, offsets[i], 4, 60, now+uint64(i)*msNano, ackState{})
 		}
@@ -1563,7 +1563,7 @@ func TestSendBuffer_TimeThreshold_RetransmitOvertakes(t *testing.T) {
 	// before it, is lost once the threshold runs out, and not as a timeout
 	sb, offsets := setup(true)
 	sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[1], len: 4}, 0, 5*msNano, rttMin, secondNano+56*msNano)
-	d, offset, _, cause, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+60*msNano, false)
+	d, offset, _, cause, _ := sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+60*msNano, -1)
 	assert.NotNil(t, d)
 	assert.Equal(t, offsets[0], offset)
 	assert.Equal(t, retxCause{}, cause, "no timeout, and a retransmit lost again is no new evidence")
@@ -1571,13 +1571,40 @@ func TestSendBuffer_TimeThreshold_RetransmitOvertakes(t *testing.T) {
 	// ACKed 10ms after: it may be the first send's, and 0 waits
 	sb, offsets = setup(true)
 	sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[1], len: 4}, 0, 5*msNano, rttMin, secondNano+41*msNano)
-	d, _, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+60*msNano, false)
+	d, _, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+60*msNano, -1)
 	assert.Nil(t, d)
 
 	// Sent again for a timeout: the first send may be in a queue, and its
 	// ACK may come any time
 	sb, offsets = setup(false)
 	sb.acknowledgeRange(&ack{streamId: 1, offset: offsets[1], len: 4}, 0, 5*msNano, rttMin, secondNano+326*msNano)
-	d, _, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+340*msNano, false)
+	d, _, _, _, _ = sb.readyToRetransmit(1, nil, 1000, 1000, 200*msNano, 0, lossDelay, secondNano+340*msNano, -1)
 	assert.Nil(t, d)
+}
+
+// While the peer's window is closed, a hole above the lowest one goes out if
+// it fits in the free space the peer reported (less what was retransmitted
+// into it since): only the lowest would repair one hole per round trip.
+func TestSendBuffer_Retransmit_WindowClosedBudget(t *testing.T) {
+	sb := newSendBuffer(10000)
+	sb.queueData(1, make([]byte, 40))
+	mtu10 := calcDataOverhead(nil, 0) + 10
+	for i := range 4 {
+		_, off, _ := sb.readyToSend(1, nil, mtu10, true)
+		sb.markSent(1, off, 10, 60, uint64(i+1)*1000, ackState{})
+	}
+	sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 10}, 0, 0, 0, 0)
+	now := uint64(10 * secondNano)
+
+	d, off, _, _, err := sb.readyToRetransmit(1, nil, mtu10, mtu10, 1000, 0, 0, now, 10)
+	assert.NoError(t, err)
+	assert.Len(t, d, 10)
+	assert.Equal(t, uint64(10), off, "the lowest first")
+	d, off, _, _, err = sb.readyToRetransmit(1, nil, mtu10, mtu10, 1000, 0, 0, now, 10)
+	assert.NoError(t, err)
+	assert.Len(t, d, 10)
+	assert.Equal(t, uint64(20), off, "20 fits in the budget")
+	d, _, _, _, err = sb.readyToRetransmit(1, nil, mtu10, mtu10, 1000, 0, 0, now, 9)
+	assert.NoError(t, err)
+	assert.Nil(t, d, "30 does not fit in 9 bytes")
 }

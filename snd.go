@@ -275,16 +275,19 @@ func (sb *sender) sendQueuedData(stream *transmitBuffer, ack *ack, mtu int, reli
 // that many doublings, however often it has been sent itself. lossDelayNano
 // is the time threshold, 0 before an RTT sample.
 //
-// While the peer's window is closed only the lowest in-flight offset is
-// eligible: the peer accepts in-order data even when full, and it is either
-// that or a duplicate whose ACK was lost. Anything above it might be out of
-// order there and dropped, so it is held with its expiry and attempt count
-// intact until the window opens. A full peer can therefore never exhaust
-// the retries; only the gap filler goes out, and without it the peer could
-// never drain.
+// While the peer's window is closed (closedBudget >= 0; -1 when open) the
+// lowest in-flight offset is always eligible: the peer accepts in-order data
+// even when full, and it is either that or a duplicate whose ACK was lost.
+// Anything above it is out of order there and fits only in the peer's free
+// space: it is eligible while it fits in closedBudget, what the peer last
+// reported free less what was retransmitted into it since (see Conn); the
+// rest is held with its expiry and attempt count intact until the window
+// opens. A full peer can therefore never exhaust the retries, and the gap
+// filler always goes out. Lowest-only alone repairs one hole per round trip,
+// which after a burst of thousands of losses stalls the connection.
 func (sb *sender) readyToRetransmit(
 	streamID uint32, ack *ack, mtu, probeMtu int,
-	baseRTO uint64, rtoBackoff uint, lossDelayNano, nowNano uint64, windowClosed bool) (
+	baseRTO uint64, rtoBackoff uint, lossDelayNano, nowNano uint64, closedBudget int) (
 	data []byte, offset uint64, isClose bool, cause retxCause, err error) {
 
 	sb.mu.Lock()
@@ -312,7 +315,7 @@ func (sb *sender) readyToRetransmit(
 		for ok && !p.needsReTx {
 			k, p, ok = m.next(k)
 		}
-		if !ok || (windowClosed && k.offset() != lowest) {
+		if !ok || (closedBudget >= 0 && k.offset() != lowest && len(p.data) > closedBudget) {
 			continue
 		}
 		rtoWithBackoff := backoff(baseRTO, max(uint(g), rtoBackoff))

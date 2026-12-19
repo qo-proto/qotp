@@ -81,6 +81,12 @@ type reassemblyBuffer struct {
 	// ACKs sent so far cover without a gap
 	lastArriveNano, arriveGapNano uint64
 	maxEnd, ackedEnd              uint64
+
+	// The last run receivedBelow found: [runLow, runEnd) was received
+	// without a gap. Received bytes stay received, so a later walk that
+	// reaches it can stop there instead of walking every segment down to
+	// the hole, which after one loss made each ACK cost the whole run
+	runLow, runEnd uint64
 }
 
 // While the peer asks (flagHold, see ackPath), an in-order packet's ACK-only
@@ -399,12 +405,23 @@ func (s *reassemblyBuffer) receivedBelow(offset uint64) uint64 {
 		if _, ok := s.segments.get(offset); !ok {
 			return 0 // not buffered (dropped past the close): no anchor
 		}
-		for k, v, ok := s.segments.prev(offset); ok && low > s.nextInOrder; k, v, ok = s.segments.prev(k) {
-			if k+uint64(len(v)) < low {
-				return offset - low // a gap
+		for k := offset; low > s.nextInOrder; {
+			if low > s.runLow && low <= s.runEnd {
+				// Reached the last run: jump to its start and go on below it
+				low = s.runLow
+				if _, ok := s.segments.get(low); !ok {
+					break // delivered since
+				}
+				k = low
+				continue
 			}
-			low = min(low, k)
+			pk, v, ok := s.segments.prev(k)
+			if !ok || pk+uint64(len(v)) < low {
+				break // a gap
+			}
+			low, k = min(low, pk), pk
 		}
+		s.runLow, s.runEnd = low, offset
 		if low > s.nextInOrder {
 			return offset - low
 		}
