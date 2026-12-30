@@ -1,0 +1,22 @@
+Read experiment.md in the root of this repository and continue the experiment
+described there. This machine is yours alone, so nothing else disturbs the
+measurements.
+
+1. Run experiments/fairness/setup.sh. If something is missing or too small,
+   tell me the command to fix it and wait.
+2. Run "./run.sh open" in experiments/fairness, in the background, then
+   "python3 summary.py". This answers whether variant 8 really takes more than
+   today's code on the links f and xb.
+3. Run "./run.sh full" the same way, also if step 2 looks bad: the other links
+   show what else changes.
+4. Check that summary.py reports 0 packets lost by the emulator. If not, repeat
+   with fewer links at once and say so.
+5. Write the results into experiment.md, in a new section "Results on the
+   second machine", with the number of cores and of links at once.
+6. Decide by the rules in experiment.md: take it, change it or drop it. If f or
+   xb get worse, find out why before you change anything, and test a change
+   against today's code in the same way, side by side.
+
+Do not change measurement.go, do not commit and do not push before I say so.
+At the end tell me briefly, with one small table: does variant 8 hold, what got
+better, what got worse, and what you recommend.
