@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -151,6 +152,7 @@ type Conn struct {
 	phase     connPhase
 
 	streams      *sharedLinkedMap[uint32, *Stream]
+	peerStreams  int // how many of them the peer opened
 	snd          *sender
 	rcv          *receiver
 	dataInFlight int
@@ -257,12 +259,15 @@ func (c *Conn) closeAllStreams() {
 	}
 }
 
-func (c *Conn) cleanupStream(streamID uint32) {
+func (c *Conn) cleanupStream(s *Stream) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.streams.remove(streamID)
-	c.snd.removeStream(streamID)
-	c.rcv.removeStream(streamID)
+	c.streams.remove(s.streamID)
+	c.snd.removeStream(s.streamID)
+	c.rcv.removeStream(s.streamID)
+	if s.fromPeer {
+		c.peerStreams--
+	}
 }
 
 // observeMTU moves the MTU only on evidence: an ACK for a first transmission
@@ -351,6 +356,22 @@ func (c *Conn) getOrCreateStream(streamID uint32) *Stream {
 	s.gapTimeoutNano.Store(defaultGapTimeoutNano)
 	c.streams.getOrPut(streamID, s)
 	return s
+}
+
+// peerStream returns the stream that a packet of the peer names, nil for a
+// finished one, and opens it if it is new. That is refused while the peer has
+// maxPeerStreams open.
+func (c *Conn) peerStream(streamID uint32) (s *Stream, refused bool) {
+	_, open := c.streams.get(streamID)
+	if !open && c.peerStreams >= maxPeerStreams && !c.rcv.isFinished(streamID) {
+		return nil, true
+	}
+	s = c.getOrCreateStream(streamID)
+	if !open && s != nil {
+		s.fromPeer = true
+		c.peerStreams++
+	}
+	return s, false
 }
 
 // =============================================================================
@@ -767,7 +788,12 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 		return nil
 	}
 
-	s := c.getOrCreateStream(p.streamId)
+	s, refused := c.peerStream(p.streamId)
+	if refused {
+		// No ACK: the peer sends it again, and by then one may have finished
+		slog.Debug("too many open streams", slog.Uint64("refused", uint64(p.streamId)))
+		return nil
+	}
 	if s == nil {
 		// Finished stream, peer still sending: ACK so it stops
 		c.rcv.queueAck(p.streamId, p.streamOffset, uint16(len(userData)), p.isClose)
@@ -1004,22 +1030,22 @@ func (c *Conn) countRetransmission(cause retxCause, nowNano uint64) {
 // finished. The last ACK may have been lost: the peer then sends its close
 // again, and without an answer it would wait for its read deadline and report
 // a failure. Nothing else is left to send. It returns how long until the next
-// send is due, and false once this has lasted readDeadline: a peer that is
+// send is due, and an error once this has lasted readDeadline: a peer that is
 // still sending by then does not keep the connection.
-func (c *Conn) flushFinished(nowNano uint64) (uint64, bool, error) {
+func (c *Conn) flushFinished(nowNano uint64) (uint64, error) {
 	if c.finishedNano == 0 {
 		c.finishedNano = nowNano
 	}
 	if nowNano > c.finishedNano+readDeadline {
-		return 0, false, nil
+		return 0, errors.New("no stream in use")
 	}
 	ack := c.rcv.getSndAck()
 	if ack == nil {
-		return minDeadline, true, nil
+		return minDeadline, nil
 	}
 	// An ACK alone names its stream itself: the packet belongs to none
 	_, pacingNano, err := c.encodeAndWrite(&Stream{conn: c}, ack, nil, 0, nowNano, false)
-	return pacingNano, true, err
+	return pacingNano, err
 }
 
 // flushHandshake sends Snd's handshake flight when it is due: at once the
@@ -1115,8 +1141,12 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, pkt *sendPacket, offset uint6
 	refused := errors.As(err, &tooBig) && len(encData) > conservativeMTU
 	if refused {
 		c.limitMTU(tooBig.maxPU)
-	} else if err != nil {
+	} else if tooBig != nil || errors.Is(err, net.ErrClosed) {
 		return 0, 0, err
+	} else if err != nil {
+		// No route, say, as the link is down for a moment: a lost packet,
+		// and only silence for readDeadline ends the connection
+		slog.Debug("packet not sent", slog.Any("error", err))
 	}
 
 	// Stamped with the time before the write: a stamp after it can date the

@@ -33,6 +33,10 @@ var maxHalfOpen = 4096 // a var, as tests shorten it
 // AddPeerIdentity), about 1.2KB each
 const maxPeers = 1024
 
+// maxPeerStreams is how many streams a peer may have open on a connection: each
+// takes memory and a turn in every Flush
+const maxPeerStreams = 4096
+
 type Listener struct {
 	localConn networkConn
 	prvKeyId  hpke.PrivateKey   // X-Wing

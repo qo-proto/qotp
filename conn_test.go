@@ -67,9 +67,12 @@ func testIdentity(prvKeyId hpke.PrivateKey, prvKeySig *mldsa.PrivateKey) []byte 
 	return identity
 }
 
-// testSocket keeps what a listener writes
+// testSocket keeps what a listener writes, or fails each write with err, and
+// counts how often it was woken
 type testSocket struct {
-	sent [][]byte
+	sent  [][]byte
+	err   error
+	wakes int
 }
 
 func (w *testSocket) ReadFromUDPAddrPort([]byte, uint64, uint64) (int, netip.AddrPort, netip.Addr, uint64, error) {
@@ -77,10 +80,13 @@ func (w *testSocket) ReadFromUDPAddrPort([]byte, uint64, uint64) (int, netip.Add
 }
 
 func (w *testSocket) WriteToUDPAddrPort(b []byte, _ netip.AddrPort, _ netip.Addr, _ uint64) error {
+	if w.err != nil {
+		return w.err
+	}
 	w.sent = append(w.sent, bytes.Clone(b))
 	return nil
 }
-func (w *testSocket) TimeoutReadNow() error   { return nil }
+func (w *testSocket) TimeoutReadNow() error   { w.wakes++; return nil }
 func (w *testSocket) Close() error            { return nil }
 func (w *testSocket) LocalAddrString() string { return "test" }
 
@@ -1336,16 +1342,45 @@ func TestConnCloseAllStreams(t *testing.T) {
 
 func TestConnCleanupStream(t *testing.T) {
 	c := createTestConn(true, true)
-	c.Stream(1)
+	s := c.Stream(1)
 	c.Stream(2)
 
-	c.cleanupStream(1)
+	c.cleanupStream(s)
 
 	_, exists := c.streams.get(1)
 	assert.False(t, exists, "stream 1 should be removed")
 
 	_, exists = c.streams.get(2)
 	assert.True(t, exists, "stream 2 should still exist")
+}
+
+// A peer may have maxPeerStreams open. A packet for one more is not
+// acknowledged, so that the peer sends it again.
+func TestConn_PeerStreams_Limited(t *testing.T) {
+	c := createTestConn(true, true)
+	open := func(id uint32) *Stream {
+		return c.processIncomingPayload(&payloadHeader{streamId: id}, []byte{}, 1, secondNano)
+	}
+	for id := range uint32(maxPeerStreams) {
+		assert.NotNil(t, open(id))
+	}
+	for c.rcv.getSndAck() != nil {
+	}
+
+	const extra = maxPeerStreams
+	assert.Nil(t, open(extra))
+	assert.False(t, c.rcv.hasPendingAcks(), "refused, not acknowledged")
+	assert.Equal(t, maxPeerStreams, c.streams.size())
+	assert.NotNil(t, open(0), "an open stream goes on")
+	assert.NotNil(t, c.Stream(extra+1), "our own streams do not count")
+
+	first, _ := c.streams.get(0)
+	c.cleanupStream(first)
+	for c.rcv.getSndAck() != nil {
+	}
+	assert.NotNil(t, open(extra), "a finished stream makes room")
+	assert.Nil(t, open(0), "finished")
+	assert.Equal(t, 2, len(c.rcv.ackList), "a finished stream is still acknowledged")
 }
 
 // =============================================================================

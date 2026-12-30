@@ -337,6 +337,14 @@ func (rb *receiver) free() uint64 {
 	return uint64(max(rb.capacity-rb.len, 0))
 }
 
+// peerBlocked reports that the window the peer was last told is too small for
+// a packet
+func (rb *receiver) peerBlocked() bool {
+	rb.mu.Lock()
+	defer rb.mu.Unlock()
+	return rb.advertised < maxUDPPayload
+}
+
 // freeAdvertise returns the window for an outgoing packet and records it
 func (rb *receiver) freeAdvertise() uint64 {
 	rb.mu.Lock()

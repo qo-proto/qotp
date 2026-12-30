@@ -1056,7 +1056,13 @@ mixed with it.
 - RTO exhausted (4 retransmit attempts) and nothing ever acknowledged by the peer
 - Handshake unanswered after 4 init re-sends (5 flights, 9s)
 - 30-second inactivity (nothing received)
+- 30 seconds without a stream in use
 - The path does not take packets of 1232 bytes
+- The socket is closed
+
+Any other error from the socket, such as "network is unreachable" while a link
+is down for a moment, counts as a lost packet: the data is sent again, and only
+the 30 seconds of silence end the connection. A handshake fails at once.
 
 It stores an error that wraps the exported `ErrConnectionClosed` and the
 cause. On each of the connection's streams `Read` returns the data still

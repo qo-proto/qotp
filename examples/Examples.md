@@ -328,6 +328,8 @@ Connections start at a conservative 1232 bytes and negotiate up to `min(local, r
 
 A listener holds at most 4096 handshakes that peers have started and not finished, about 300 bytes each; above that the oldest is dropped.
 
+A peer can have at most 4096 streams open on a connection. A packet for one more is not acknowledged, so the peer sends it again until another stream has finished. A stream is finished when both sides have closed it: a server has to call `Close()` on its side too. The streams you open yourself are not limited.
+
 ## Example 11: Low-Level Control (Listen + Flush)
 
 For advanced use cases, you can call Listen and Flush separately.

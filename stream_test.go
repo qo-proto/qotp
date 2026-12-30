@@ -758,6 +758,43 @@ func TestStream_ConnID(t *testing.T) {
 	assert.Equal(t, connA.connId, stream.ConnID())
 }
 
+// Close and Ping on a stream that has finished leave nothing behind
+func TestStream_CloseAndPingAfterTheEnd(t *testing.T) {
+	c := createTestConn(true, true)
+	s := c.Stream(1)
+	s.sndClosed.Store(true)
+	c.cleanupStream(s)
+
+	s.Close()
+	s.Ping()
+	assert.Empty(t, c.snd.streams)
+}
+
+// Reading from a full buffer wakes the loop, as the peer waits for the room.
+// Any other read does not: the next ACK tells the peer.
+func TestStream_Read_WakesTheLoopForABlockedPeer(t *testing.T) {
+	c := createTestConn(true, true)
+	c.rcv = newReceiveBuffer(2 * maxUDPPayload)
+	socket := c.listener.localConn.(*testSocket)
+	s := c.Stream(1)
+
+	c.rcv.freeAdvertise()
+	c.rcv.insert(1, 0, make([]byte, maxUDPPayload), false)
+	_, err := s.Read()
+	assert.NoError(t, err)
+	assert.Equal(t, 0, socket.wakes, "the peer knows of room for a packet")
+
+	c.rcv.insert(1, maxUDPPayload, make([]byte, maxUDPPayload), false)
+	c.rcv.insert(1, 2*maxUDPPayload, make([]byte, 10), false)
+	c.rcv.freeAdvertise()
+	_, err = s.Read()
+	assert.NoError(t, err)
+	assert.Equal(t, 1, socket.wakes)
+	_, err = s.Read()
+	assert.NoError(t, err)
+	assert.Equal(t, 1, socket.wakes, "nothing was read, nothing to tell")
+}
+
 // =============================================================================
 // PING TESTS
 // =============================================================================

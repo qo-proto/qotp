@@ -94,7 +94,8 @@ func (l *Listener) receive(encData []byte, rAddr netip.AddrPort, lAddr netip.Add
 		// our window, which any packet carries.
 		c.processIncomingPayload(p, nil, sn, nowNano)
 		c.rwndAnnounceDue = true
-		return c.getOrCreateStream(p.streamId), nil
+		s, _ := c.peerStream(p.streamId)
+		return s, nil
 	}
 	return c.processIncomingPayload(p, payload, sn, nowNano), nil
 }
@@ -119,17 +120,17 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 				slog.Uint64("now", nowNano),
 				slog.Uint64("last", c.lastReadTimeNano))
 			l.dropConn(c, fmt.Errorf("nothing received for %v", time.Duration(readDeadline)))
-			return minPacing
+			continue
 		}
 
 		l.walkBuf = c.streams.ring(c.streamCursor, l.walkBuf[:0])
 		if len(l.walkBuf) > 0 {
 			c.finishedNano = 0
 		} else if c.lastReadTimeNano != 0 { // not one just dialed, whose streams are to come
-			pacingNano, keep, err := c.flushFinished(nowNano)
-			if err != nil || !keep {
-				l.connMap.remove(c.connId) // no stream is left to be told why
-				return minPacing
+			pacingNano, err := c.flushFinished(nowNano)
+			if err != nil {
+				l.dropConn(c, err)
+				continue
 			}
 			minPacing = min(minPacing, pacingNano)
 		}
@@ -138,11 +139,11 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 			if err != nil {
 				slog.Info("closing connection", slog.Any("err", err))
 				l.dropConn(c, err)
-				return minPacing
+				break
 			}
 
 			if stream.rcvClosed.Load() && stream.sndClosed.Load() && !c.rcv.hasPendingAckForStream(stream.streamID) {
-				c.cleanupStream(stream.streamID)
+				c.cleanupStream(stream)
 				continue
 			}
 

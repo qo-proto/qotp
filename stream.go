@@ -12,6 +12,7 @@ const defaultGapTimeoutNano = uint64(100 * msNano) // see SetGapTimeoutNano
 type Stream struct {
 	streamID uint32
 	conn     *Conn
+	fromPeer bool // the peer opened it (see Conn.peerStream); only for the event loop
 
 	// Set by the user, read by the event loop
 	unreliable     atomic.Bool
@@ -36,6 +37,9 @@ func (s *Stream) Read() ([]byte, error) {
 	}
 
 	data := s.conn.rcv.removeOldestInOrder(s.streamID)
+	if data != nil && s.conn.rcv.peerBlocked() {
+		s.conn.wakeLoop() // to announce the room there is now
+	}
 
 	if s.conn.rcv.isReadyToClose(s.streamID) {
 		s.rcvClosed.Store(true)
@@ -75,8 +79,10 @@ func (s *Stream) Write(userData []byte) (int, error) {
 
 // Close closes the send direction; receiving continues until the peer's FIN
 func (s *Stream) Close() {
-	s.conn.snd.close(s.streamID)
-	s.conn.wakeLoop()
+	if !s.sndClosed.Load() {
+		s.conn.snd.close(s.streamID)
+		s.conn.wakeLoop()
+	}
 }
 
 // =============================================================================
@@ -140,6 +146,8 @@ func (s *Stream) PeerPubKeyHash() ([hashSize]byte, bool) {
 // connection that hears nothing for 30s ends, and a ping every 20s or so,
 // which the peer acknowledges, keeps an idle one.
 func (s *Stream) Ping() {
-	s.conn.snd.queuePing(s.streamID)
-	s.conn.wakeLoop()
+	if !s.sndClosed.Load() {
+		s.conn.snd.queuePing(s.streamID)
+		s.conn.wakeLoop()
+	}
 }
