@@ -118,10 +118,6 @@ func (t *transmitBuffer) inFlightAdd(key packetKey, pkt *sendPacket) {
 	t.byOffset.putOrdered(key, pkt)
 }
 
-func (t *transmitBuffer) inFlightGet(key packetKey) (*sendPacket, bool) {
-	return t.byOffset.get(key)
-}
-
 func (t *transmitBuffer) inFlightRemove(key packetKey) (*sendPacket, bool) {
 	pkt, ok := t.byOffset.remove(key)
 	if ok {
@@ -138,14 +134,12 @@ func (t *transmitBuffer) reserveZeroPayloadKey() (packetKey, bool) {
 		return 0, false
 	}
 	key := createPacketKey(t.bytesSentOffset, 0)
-	if _, exists := t.inFlightGet(key); exists {
+	if _, exists := t.byOffset.get(key); exists {
 		return 0, false
 	}
 	t.inFlightAdd(key, &sendPacket{})
 	return key, true
 }
-
-func (t *transmitBuffer) inFlightAny() bool { return t.byOffset.size() > 0 }
 
 // =============================================================================
 // Queueing
@@ -221,7 +215,7 @@ func (sb *sender) readyToSend(streamID uint32, ack *ack, mtu int, reliable bool)
 		!stream.closeSent {
 
 		closeKey := createPacketKey(stream.bytesSentOffset, 0)
-		if _, ok := stream.inFlightGet(closeKey); ok {
+		if _, ok := stream.byOffset.get(closeKey); ok {
 			return nil, 0, false
 		}
 
@@ -489,18 +483,24 @@ func (sb *sender) acknowledgeRange(ack *ack, lossEpochNano, reorderWindowNano, r
 	if stream == nil {
 		return nil, 0, nil
 	}
-	// The run first: a packet it shows received is not counted lost below
-	retired = sb.retireRun(stream, ack, nowNano)
-
 	key := createPacketKey(ack.offset, ack.len)
+	pkt, ok := stream.byOffset.get(key)
+	if !ok {
+		// Acknowledged already: the ACK is a late or a repeated one, and its
+		// run hardly ever holds more than the ACK before
+		return nil, 0, nil
+	}
+	// The run first: a packet it shows received is not counted lost below
+	retired = sb.retireRun(stream, key, ack.run, nowNano)
+
 	// An empty close has the offset and length of a ping, a probe or a window
 	// announcement sent before it. The late ACK of one of those must not pass
 	// for the close's, which may be lost: only a FIN_ACK acknowledges a close
-	if pkt, ok := stream.inFlightGet(key); ok && pkt.isClose != ack.isClose {
+	if pkt.isClose != ack.isClose {
 		return nil, 0, retired
 	}
 
-	if pkt, ok := stream.inFlight[0].get(key); ok {
+	if pkt.sentCount == 0 {
 		// An original that pkt, sent after it, has overtaken
 		overtake := func(p *sendPacket) {
 			if p.needsReTx && p.ackGap < fastRetxThreshold &&
@@ -533,60 +533,40 @@ func (sb *sender) acknowledgeRange(ack *ack, lossEpochNano, reorderWindowNano, r
 				overtake(p)
 			}
 		}
-		stream.inFlightRemove(key)
-		sb.size -= len(pkt.data)
-		sb.lastAckNano = nowNano
-		sb.ackedSentNano = max(sb.ackedSentNano, pkt.sentTimeNano)
-		return pkt, lostCount, retired
 	}
-
-	pkt, ok := stream.inFlightRemove(key)
-	if !ok {
-		return nil, 0, retired
-	}
-
-	sb.size -= len(pkt.data)
-	sb.lastAckNano = nowNano
-	// For a retransmit it may answer either send. Coming a minimum round
+	// For a retransmit the ACK may answer either send. Coming a minimum round
 	// trip after the retransmit or later, it is taken to answer that, which
 	// overtakes what was sent before it (RACK, RFC 8985 6.2)
-	if pkt.knownLost && rttMinNano > 0 && nowNano >= pkt.sentTimeNano+rttMinNano {
+	if pkt.sentCount == 0 || pkt.knownLost && rttMinNano > 0 && nowNano >= pkt.sentTimeNano+rttMinNano {
 		sb.ackedSentNano = max(sb.ackedSentNano, pkt.sentTimeNano)
 	}
-	return pkt, 0, retired
+	stream.inFlightRemove(key)
+	sb.size -= len(pkt.data)
+	sb.lastAckNano = nowNano
+	return pkt, lostCount, retired
 }
 
-// retireRun removes the in-flight packets with payload that the ACK's run
+// retireRun removes the in-flight packets with payload that an ACK's run
 // shows received in full: their own ACKs were lost or are late. In offset
 // order they lie right below the ACKed packet, so the walk goes backwards
-// from it and ends with the run: what is missing below costs nothing. When
-// the packet is acknowledged already, the ACK is a late or a repeated one and
-// its run is taken as known: it hardly ever holds more than the ACK before.
-func (sb *sender) retireRun(stream *transmitBuffer, ack *ack, nowNano uint64) []*sendPacket {
-	acked := stream.byOffset.items[createPacketKey(ack.offset, ack.len)]
-	if ack.run == 0 || acked == nil {
-		return nil
-	}
-	low := ack.offset - min(ack.run, ack.offset)
-	var out []*sendPacket
-	for n := acked.prev; n != stream.byOffset.head && n.key.offset() >= low; {
-		key, pkt := n.key, n.value
-		n = n.prev
-		length := uint64(uint16(key))
-		if length == 0 || key.offset()+length > ack.offset {
+// from it and ends with the run: what is missing below costs nothing.
+func (sb *sender) retireRun(stream *transmitBuffer, acked packetKey, run, nowNano uint64) (retired []*sendPacket) {
+	list := stream.byOffset
+	low := acked.offset() - min(run, acked.offset())
+	for n := list.items[acked].prev; n != list.head && n.key.offset() >= low; n = n.prev { // an entry keeps its links when it is removed
+		pkt := n.value
+		if len(pkt.data) == 0 || n.key.offset()+uint64(len(pkt.data)) > acked.offset() {
 			continue
 		}
-		stream.inFlightRemove(key)
+		stream.inFlightRemove(n.key)
 		sb.size -= len(pkt.data)
+		sb.lastAckNano = nowNano
 		if pkt.sentCount == 0 {
 			sb.ackedSentNano = max(sb.ackedSentNano, pkt.sentTimeNano)
 		}
-		out = append(out, pkt)
+		retired = append(retired, pkt)
 	}
-	if len(out) > 0 {
-		sb.lastAckNano = nowNano
-	}
-	return out
+	return retired
 }
 
 // markProbe marks the packet just sent as an MTU probe if it is larger than
@@ -595,7 +575,7 @@ func (sb *sender) markProbe(streamID uint32, offset uint64, length uint16, prove
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 	if stream := sb.streams[streamID]; stream != nil {
-		if pkt, ok := stream.inFlightGet(createPacketKey(offset, length)); ok && pkt.needsReTx && int(pkt.wireLen) > proven {
+		if pkt, ok := stream.byOffset.get(createPacketKey(offset, length)); ok && pkt.needsReTx && int(pkt.wireLen) > proven {
 			pkt.mtuProbe = true
 			return true
 		}
@@ -611,7 +591,7 @@ func (sb *sender) markRefused(streamID uint32, offset uint64, length uint16) {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 	if stream := sb.streams[streamID]; stream != nil {
-		if pkt, ok := stream.inFlightGet(createPacketKey(offset, length)); ok {
+		if pkt, ok := stream.byOffset.get(createPacketKey(offset, length)); ok {
 			pkt.sentTimeNano, pkt.mtuProbe = 0, true
 		}
 	}
@@ -628,7 +608,7 @@ func (sb *sender) markSent(streamID uint32, offset uint64, length, wireLen uint1
 	}
 
 	key := createPacketKey(offset, length)
-	if pkt, ok := stream.inFlightGet(key); ok {
+	if pkt, ok := stream.byOffset.get(key); ok {
 		if pkt.sentCount == 0 {
 			sb.sentNano = nowNano
 		}
@@ -675,7 +655,7 @@ func (sb *sender) checkStreamFullyAcked(streamID uint32) bool {
 		return false
 	}
 
-	return !stream.inFlightAny() && stream.bytesSentOffset >= *stream.closeAtOffset
+	return stream.byOffset.size() == 0 && stream.bytesSentOffset >= *stream.closeAtOffset
 }
 
 // getOffsetAcked is the contiguous acked offset: where in-flight begins

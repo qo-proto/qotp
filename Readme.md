@@ -590,9 +590,9 @@ best-effort stream). The sender drops every packet in that span from its
 retransmit list as delivered, without an RTT or rate sample, so a lost ACK no
 longer costs a retransmit or a loss. The run of an ACK for a packet that is
 acknowledged already is not looked at: it hardly ever holds anything new. It is
-encoded like the receive window, in
-16 bits: exact below 4096, above that rounded down by less than 1/2048, up to
-about 4.4 TB. Rounded down, it never claims a byte that did not arrive.
+encoded like the receive window, in 16 bits: exact below 4096, above that
+rounded down by less than 1/2048, up to about 4.4 TB. Rounded down, it never
+claims a byte that did not arrive.
 
 #### Receive Window Encoding
 

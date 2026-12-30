@@ -26,8 +26,17 @@ const (
 	filterLen            = 10 // rolling window of the min-RTT and max-bandwidth filters
 )
 
-// Tunables are vars so tests can override them.
+// Vars, as tests shorten them
 var (
+	maxRetry     = uint(4) // five sends in all: 10s at maxRTO
+	readDeadline = uint64(30 * secondNano)
+	// A dialed peer keeps an unfinished handshake for as long as the dialing
+	// peer may still finish it: all its sends at maxRTO
+	halfOpenDeadline = uint64(maxRetry+1) * maxRTO
+)
+
+// Tunables, see Tuning.md
+const (
 	defaultRTO = uint64(200 * msNano)
 	// Until the first reply the path is unknown, and a handshake flight
 	// re-sent too early costs three full packets and three replies
@@ -35,9 +44,8 @@ var (
 	// Floor of the RTO's margin above srtt, not of the RTO (Linux
 	// tcp_rto_min): rttvar settles near zero within a round trip, while a
 	// filling queue can add a whole one
-	minRTO   = uint64(100 * msNano)
-	maxRTO   = uint64(2000 * msNano)
-	maxRetry = uint(4) // five sends in all: 10s at maxRTO
+	minRTO = uint64(100 * msNano)
+	maxRTO = uint64(2000 * msNano)
 
 	// Declare an original packet lost once this many later packets are
 	// ACKed (RFC 9002 kPacketThreshold), the last of them sent at least
@@ -164,11 +172,7 @@ var (
 	maxBurstLen  = uint64(5)
 	maxBurstNano = uint64(2 * msNano)
 
-	minDeadline  = uint64(100 * msNano)
-	readDeadline = uint64(30 * secondNano)
-	// A dialed peer keeps an unfinished handshake for as long as the dialing
-	// peer may still finish it: all its sends at maxRTO
-	halfOpenDeadline = uint64(maxRetry+1) * maxRTO
+	minDeadline = uint64(100 * msNano)
 
 	rttMinTTLNano = uint64(10 * secondNano)
 	// A minimum not seen again for probeRTTAfterNano may be the flow's own
@@ -212,6 +216,26 @@ const (
 	ccDrain                 // one round below, to empty the queue the probe built
 )
 
+// ccWindow is what a reduction changes, and what is set back when it turns
+// out not to have been needed (see onLoss, onSpuriousRetransmit)
+type ccWindow struct {
+	state ccState
+	cwnd  uint64 // congestion window in payload bytes, the unit of dataInFlight
+	// Bound on the bytes in flight, learned from congestion loss; MaxUint64
+	// until the first one
+	inflightHi uint64
+	// The bound at the last loss with a queue, 0 after one without (see
+	// recoverPct)
+	hiAtLoss uint64
+	// When the next probe is due: in so many rounds or at a time, whichever
+	// comes first
+	roundsToProbe, probeAtNano uint64
+	// Whether a loss test runs, and whether the reduction it calls for is
+	// still to be made (see lossTestBetaPct)
+	lossTest, lossTestCut bool
+	bwCycle               [2]uint64 // best sample of this probe cycle and the one before
+}
+
 type measurements struct {
 	// RTT estimation (RFC 6298). The atomics are copies for RTTNano and
 	// RTTVarNano, which run on the user's goroutines.
@@ -237,34 +261,29 @@ type measurements struct {
 	// The window before the reduction in progress, and the retransmissions
 	// since that are not yet known to be needed: when ACKs show that none
 	// was, the loss was reordering and the reduction is undone
-	undo      ccUndo
+	undo      ccWindow
 	undoArmed bool
 	undoRetx  int
 
 	// Max-bandwidth filter over the best sample of each recent round
 	bwRounds   [filterLen]uint64
 	bwRoundIdx int
-	bwMax      uint64    // max of bwRounds and the round in progress, cached
-	bwCycle    [2]uint64 // best sample of this probe cycle and the one before
+	bwMax      uint64 // max of bwRounds and the round in progress, cached
 
-	state          ccState
+	ccWindow
 	noGrowthRounds uint64 // consecutive rounds without startupGrowthPct of growth
 	roundLimited   bool   // the window was in use this round, so its rate says something
 
-	// Congestion window in payload bytes, the unit of dataInFlight. A packet
-	// sent at or before lossEpochNano was in flight at the last reduction,
-	// so its loss is not new evidence (see acknowledgeRange).
-	cwnd          uint64
+	// A packet sent at or before lossEpochNano was in flight at the last
+	// reduction, so its loss is not new evidence (see acknowledgeRange)
 	lossEpochNano uint64
 
 	recent lossCount // over about lossWindowPackets (see lossRatePct)
-	// The loss test (see lossTestBetaPct): loss over the path window;
-	// when the latest loss event began; whether a test runs, whether the
-	// reduction it calls for is still to be made, from when and for how
-	// many packets it counts, and what it counted; what it found
+	// The loss test (see lossTestBetaPct): loss over the path window; when
+	// the latest loss event began; from when and for how many packets the
+	// test counts, and what it counted; what it found
 	path                       lossCount
 	eventNano                  uint64
-	lossTest, lossTestCut      bool
 	lossTestNano, testLen      uint64
 	test                       lossCount
 	persistRate, persistCredit float64
@@ -289,21 +308,11 @@ type measurements struct {
 	probe, cruise  lossCount
 	probeCongested bool // the probe was answered with a reduction already
 
-	// Bound on the bytes in flight, learned from congestion loss;
-	// MaxUint64 until the first one
-	inflightHi uint64
-	inFlight   uint64 // in flight before the latest ACK
-	// The bound at the last loss with a queue, 0 after one without (see
-	// recoverPct)
-	hiAtLoss uint64
-	// The phase of the round in progress, and when the next probe is due:
-	// in so many rounds or at a time, whichever comes first
-	probePhase    ccPhase
-	roundsToProbe uint64
-	probeAtNano   uint64
-	probeByTime   bool   // the probe in progress was due by time, not by rounds
-	probeRound    uint64 // rounds of the probe in progress so far
-	congested     bool   // a congestion loss in the round in progress
+	inFlight    uint64  // in flight before the latest ACK
+	probePhase  ccPhase // of the round in progress
+	probeByTime bool    // the probe in progress was due by time, not by rounds
+	probeRound  uint64  // rounds of the probe in progress so far
+	congested   bool    // a congestion loss in the round in progress
 
 	// Each send copies this into the packet, so its ACK can compute a
 	// bandwidth sample over the interval since (BBR delivery-rate estimation)
@@ -319,26 +328,15 @@ type measurements struct {
 	prevRoundBwBest  uint64
 }
 
-// ccUndo is what a reduction changes (see onLoss)
-type ccUndo struct {
-	state                      ccState
-	cwnd, inflightHi, hiAtLoss uint64
-	roundsToProbe, probeAtNano uint64
-	lossTest, lossTestCut      bool
-	bwCycle                    [2]uint64
-}
-
 func newMeasurements() measurements {
 	return measurements{
-		state:      ccStartup,
-		cwnd:       initialWindowPackets * conservativeMTU,
+		ccWindow:   ccWindow{cwnd: initialWindowPackets * conservativeMTU, inflightHi: math.MaxUint64},
 		rttMinNano: math.MaxUint64,
 		// As if a clean half window had been sent, so that the first loss
 		// does not count as a rate of 100%
 		recent:          lossCount{sent: lossWindowPackets / 2},
 		floorCur:        math.MaxUint64,
 		floorPrev:       math.MaxUint64,
-		inflightHi:      math.MaxUint64,
 		reorderQuarters: 1,
 	}
 }
@@ -538,8 +536,7 @@ func (m *measurements) finishRound() {
 // set back to the BDP; losses of packets sent before do not reduce it again.
 func (m *measurements) exitStartup(nowNano uint64) {
 	m.state = ccAvoidance
-	if m.rttMinNano != math.MaxUint64 {
-		bdp := m.bwMax * m.rttMinNano / secondNano
+	if bdp, ok := m.bdp(); ok {
 		m.cwnd = max(min(m.cwnd, bdp), initialWindowPackets*conservativeMTU)
 	}
 	m.lossEpochNano = nowNano
@@ -735,7 +732,7 @@ func (m *measurements) persistCreditMax() float64 {
 func (m *measurements) onLoss(mss, nowNano uint64) {
 	// A reduction while one is still unresolved keeps the window before both
 	if !m.undoArmed || m.undoRetx == 0 {
-		m.undo = ccUndo{m.state, m.cwnd, m.inflightHi, m.hiAtLoss, m.roundsToProbe, m.probeAtNano, m.lossTest, m.lossTestCut, m.bwCycle}
+		m.undo = m.ccWindow
 		m.undoArmed, m.undoRetx = true, 0
 	}
 	if m.state == ccAvoidance && !m.lossTest {
@@ -941,16 +938,12 @@ func (m *measurements) onSpuriousRetransmit() {
 	}
 	// Every retransmission since the reduction was for a packet that had
 	// only been overtaken: there was no congestion loss
-	u := m.undo
 	m.undoArmed = false
-	m.state, m.inflightHi, m.hiAtLoss = u.state, u.inflightHi, u.hiAtLoss
-	m.roundsToProbe, m.probeAtNano = u.roundsToProbe, u.probeAtNano
-	m.lossTest, m.lossTestCut, m.bwCycle = u.lossTest, u.lossTestCut, u.bwCycle
-	if m.state == ccStartup {
-		m.cwnd = max(m.cwnd, u.cwnd)
-		return
+	m.undo.cwnd = max(m.cwnd, m.undo.cwnd)
+	m.ccWindow = m.undo
+	if m.state != ccStartup {
+		m.setWindow()
 	}
-	m.setWindow()
 }
 
 // onRetransmit counts a retransmission against the reduction in progress;

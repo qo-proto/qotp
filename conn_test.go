@@ -1324,7 +1324,7 @@ func TestConnCloseAllStreams(t *testing.T) {
 	c.closeAllStreams()
 
 	// Verify all streams have Close() called (queued for close)
-	for _, s := range c.streams.iterator(nil) {
+	for _, s := range c.streams.values() {
 		assert.True(t, s.IsClosing(), "all streams should be close-requested")
 	}
 }
@@ -1573,7 +1573,7 @@ func TestConn_InitialMTU_StartsAtConservativeMTU(t *testing.T) {
 	rAddr := netip.MustParseAddrPort("127.0.0.1:12345")
 
 	// New conn starts at conservativeMTU; negotiateMTU upgrades it after handshake
-	conn, err := lAlice.newConn(123, rAddr, true, &handshake{})
+	conn, err := lAlice.newConn(123, rAddr, &handshake{})
 	assert.NoError(t, err)
 	assert.Equal(t, conservativeMTU, conn.mtu)
 	_ = lBob // suppress unused
@@ -1884,16 +1884,6 @@ func TestConn_MtuNegotiation_Handshake(t *testing.T) {
 // FLUSHSTREAM HANDSHAKE TESTS
 // =============================================================================
 
-// wireTestConn gives a test connection what flushStream needs to send
-func wireTestConn(c *Conn, connPair *ConnPair) *Stream {
-	c.listener.localConn = connPair.Conn1
-	c.remoteAddr = getTestRemoteAddr()
-	c.mtu = testMaxPU
-	c.measurements = newMeasurements()
-	c.rcvWndSize = rcvBufferCapacity
-	return c.Stream(0)
-}
-
 // newKeyedTestConn is Alice after the first two flights: she has the session
 // key, Bob has yet to hear of it
 func newKeyedTestConn(t *testing.T) (lAlice, lBob *Listener, connAlice *Conn) {
@@ -2173,7 +2163,7 @@ func TestConn_AckProbe_YieldsRttSample(t *testing.T) {
 
 	// The probe is tracked, so the peer's ACK for it can be matched.
 	c.snd.mu.Lock()
-	_, tracked := c.snd.streams[0].inFlightGet(createPacketKey(0, 0))
+	_, tracked := c.snd.streams[0].byOffset.get(createPacketKey(0, 0))
 	c.snd.mu.Unlock()
 	assert.True(t, tracked, "probe must be recorded in flight")
 
@@ -2188,7 +2178,7 @@ func TestConn_AckProbe_YieldsRttSample(t *testing.T) {
 	_, _, err = c.sendControlPacket(s, &ack{streamId: 0, offset: 1, len: 1}, 2000)
 	assert.NoError(t, err)
 	c.snd.mu.Lock()
-	_, again := c.snd.streams[0].inFlightGet(createPacketKey(0, 0))
+	_, again := c.snd.streams[0].byOffset.get(createPacketKey(0, 0))
 	c.snd.mu.Unlock()
 	assert.False(t, again, "probe must not repeat once srtt is known")
 }

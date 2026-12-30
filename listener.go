@@ -207,25 +207,20 @@ func Listen(options ...ListenFunc) (*Listener, error) {
 		o.localConn = NewUDPNetworkConn(conn)
 	}
 
-	var interfaceMTU int
-	if udpConn, ok := o.localConn.(*udpNetworkConn); ok {
-		interfaceMTU = getInterfaceMTU(udpConn.conn)
-	} else {
-		interfaceMTU = 1500
-	}
-
 	maxPU := o.maxPU
 	if maxPU == 0 {
-		maxPU = interfaceMTU - ipOverhead
+		maxPU = 1500 - ipOverhead
+		if udpConn, ok := o.localConn.(*udpNetworkConn); ok {
+			maxPU = getInterfaceMTU(udpConn.conn) - ipOverhead
+		}
 	}
-	maxPU = max(maxPU, conservativeMTU)
 
 	l := &Listener{
 		localConn: o.localConn,
 		prvKeyId:  o.prvKeyId,
 		prvKeySig: o.prvKeySig,
 		identity:  identity,
-		maxPU:     maxPU,
+		maxPU:     max(maxPU, conservativeMTU),
 		connMap:   newSharedLinkedMap[uint64, *Conn](),
 		readBuf:   make([]byte, maxUDPPayload),
 
@@ -242,7 +237,7 @@ func Listen(options ...ListenFunc) (*Listener, error) {
 // =============================================================================
 
 func (l *Listener) Close() error {
-	for _, conn := range l.connMap.iterator(nil) {
+	for _, conn := range l.connMap.values() {
 		conn.closeAllStreams()
 	}
 	return l.localConn.Close() // ends a read that is waiting
@@ -318,7 +313,7 @@ func (l *Listener) PrvKeySig() *mldsa.PrivateKey {
 }
 
 func (l *Listener) HasActiveStreams() bool {
-	for _, conn := range l.connMap.iterator(nil) {
+	for _, conn := range l.connMap.values() {
 		if conn.HasActiveStreams() || conn.rcv.hasPendingAcks() {
 			return true
 		}
@@ -330,14 +325,15 @@ func (l *Listener) HasActiveStreams() bool {
 // Connection management (internal)
 // =============================================================================
 
-func (l *Listener) newConn(connId uint64, remoteAddr netip.AddrPort, initiator bool, hs *handshake) (*Conn, error) {
+// newConn: hs is the handshake of the dialing peer, nil at the dialed one
+func (l *Listener) newConn(connId uint64, remoteAddr netip.AddrPort, hs *handshake) (*Conn, error) {
 	conn := &Conn{
 		connId:       connId,
 		streams:      newSharedLinkedMap[uint32, *Stream](),
 		remoteAddr:   remoteAddr,
 		hs:           hs,
 		listener:     l,
-		initiator:    initiator,
+		initiator:    hs != nil,
 		snd:          newSendBuffer(sndBufferCapacity),
 		rcv:          newReceiveBuffer(rcvBufferCapacity),
 		measurements: newMeasurements(),

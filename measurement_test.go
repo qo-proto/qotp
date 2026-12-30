@@ -696,19 +696,6 @@ func TestProbe_LossWithoutDelay(t *testing.T) {
 	assert.Equal(t, before, after, "5 in a row, 4ms: one burst, one loss event")
 }
 
-// runAvoidance feeds ACKs for full windows, one round trip apart, and returns
-// the time at which the window first reached target
-func runAvoidance(m *measurements, target, rttNano, nowNano, limitNano uint64) uint64 {
-	m.srtt = rttNano
-	for ; nowNano < limitNano && m.cwnd < target; nowNano += rttNano {
-		for acked := uint64(0); acked < m.cwnd; acked += testMss {
-			m.inFlight = m.cwnd
-			m.onAck(testMss)
-		}
-	}
-	return nowNano
-}
-
 // Slow start that ends because the rate stopped growing has let the window
 // run ahead of the path for startupExitRounds round trips
 func TestCwnd_ExitStartupSetsWindowToBDP(t *testing.T) {

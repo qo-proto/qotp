@@ -12,7 +12,7 @@ import (
 // =============================================================================
 
 // inFlightSize returns the number of unacked packets across all generations.
-// Test-only: production code checks inFlightAny() instead.
+// Test-only: production code uses byOffset.
 func (t *transmitBuffer) inFlightSize() int {
 	size := 0
 	for _, m := range t.inFlight {
@@ -1326,7 +1326,7 @@ func TestSendBuffer_Retransmit_WindowClosedHoldsAllButLowest(t *testing.T) {
 	d, _, _, _, err = sb.readyToRetransmit(1, nil, mtu10, mtu10, 1000, 0, 0, now, 0)
 	assert.NoError(t, err)
 	assert.Nil(t, d, "20 is above the lowest in-flight offset and must wait")
-	pkt, _ := sb.streams[1].inFlightGet(createPacketKey(20, 10))
+	pkt, _ := sb.streams[1].byOffset.get(createPacketKey(20, 10))
 	assert.Equal(t, uint(0), pkt.sentCount, "a held packet does not spend an attempt")
 
 	// Window open: 20 goes out.

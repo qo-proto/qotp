@@ -169,7 +169,7 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 func (l *Listener) dropConn(c *Conn, cause error) {
 	err := fmt.Errorf("%w: %w", ErrConnectionClosed, cause)
 	c.closeErr.Store(&err)
-	for _, s := range c.streams.iterator(nil) {
+	for _, s := range c.streams.values() {
 		l.dropped = append(l.dropped, s)
 		if c.rcv.hasInOrder(s.streamID) {
 			l.dropped = append(l.dropped, s)

@@ -230,7 +230,7 @@ func TestListener_newConn_DuplicateConnId(t *testing.T) {
 	assert.NotNil(t, conn1)
 
 	// Try to create connection with same connId - should fail
-	_, err = listener.newConn(conn1.connId, getTestRemoteAddrPort(), true, &handshake{})
+	_, err = listener.newConn(conn1.connId, getTestRemoteAddrPort(), &handshake{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "already exists")
 }
@@ -265,14 +265,14 @@ func TestListener_cleanupConn_StaleCursorFallsBack(t *testing.T) {
 	conn1, _ := listener.Dial("127.0.0.1:9000")
 	conn2, _ := listener.Dial("127.0.0.1:9001")
 
-	// Cursor points at the connection being removed; the iterator's fallback
+	// Cursor points at the connection being removed; ring's fallback
 	// (unknown start key -> begin from the front) makes this safe.
 	listener.currentConnID = &conn1.connId
 	listener.connMap.remove(conn1.connId)
 
 	var seen []uint64
-	for id := range listener.connMap.iterator(listener.currentConnID) {
-		seen = append(seen, id)
+	for _, c := range listener.connMap.ring(listener.currentConnID, nil) {
+		seen = append(seen, c.connId)
 	}
 	assert.Equal(t, []uint64{conn2.connId}, seen)
 }

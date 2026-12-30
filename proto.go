@@ -171,11 +171,10 @@ func offSize(extend bool) int {
 	return 3
 }
 
-// putOffset returns how many bytes it wrote
-func putOffset(b []byte, v uint64, extend bool) int {
+func appendOffset(b []byte, v uint64, extend bool) []byte {
 	var le [8]byte
 	binary.LittleEndian.PutUint64(le[:], v)
-	return copy(b, le[:offSize(extend)])
+	return append(b, le[:offSize(extend)]...)
 }
 
 // getOffset returns the offset and how many bytes it read
@@ -203,34 +202,22 @@ func encodeProto(p *payloadHeader, userData []byte) []byte {
 		flags |= flagMaxPU
 	}
 
-	encoded := make([]byte, calcProtoOverhead(flags)+len(userData))
-	encoded[0] = flags
-	encoded[1] = encodeRcvWindow(p.rcvWnd)
-	offset := 2
-
-	if flags&flagMaxPU != 0 {
-		binary.LittleEndian.PutUint16(encoded[offset:], p.maxPU)
-		offset += maxPUSize
+	b := make([]byte, 0, calcProtoOverhead(flags)+len(userData))
+	b = append(b, flags, encodeRcvWindow(p.rcvWnd))
+	if p.maxPU != 0 {
+		b = binary.LittleEndian.AppendUint16(b, p.maxPU)
 	}
-
 	if p.ack != nil {
-		binary.LittleEndian.PutUint32(encoded[offset:], p.ack.streamId)
-		offset += 4
-		offset += putOffset(encoded[offset:], p.ack.offset, flags&flagExtendAck != 0)
-		binary.LittleEndian.PutUint16(encoded[offset:], p.ack.len)
-		offset += 2
-		binary.LittleEndian.PutUint16(encoded[offset:], encodeAckRun(p.ack.run))
-		offset += 2
+		b = binary.LittleEndian.AppendUint32(b, p.ack.streamId)
+		b = appendOffset(b, p.ack.offset, flags&flagExtendAck != 0)
+		b = binary.LittleEndian.AppendUint16(b, p.ack.len)
+		b = binary.LittleEndian.AppendUint16(b, encodeAckRun(p.ack.run))
 	}
-
 	if hasStream {
-		binary.LittleEndian.PutUint32(encoded[offset:], p.streamId)
-		offset += 4
-		offset += putOffset(encoded[offset:], p.streamOffset, flags&flagExtendData != 0)
+		b = binary.LittleEndian.AppendUint32(b, p.streamId)
+		b = appendOffset(b, p.streamOffset, flags&flagExtendData != 0)
 	}
-
-	copy(encoded[offset:], userData)
-	return encoded
+	return append(b, userData...)
 }
 
 func decodeProto(data []byte) (*payloadHeader, []byte, error) {

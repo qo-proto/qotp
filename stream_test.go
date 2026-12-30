@@ -39,7 +39,7 @@ func setupStreamTest(t *testing.T) (connA *Conn, listenerB *Listener, connPair *
 	connA, listenerB, connPair = setupDialTest(t)
 
 	key := bytes.Repeat([]byte{1}, 32)
-	connB, err := listenerB.newConn(connA.connId, netip.AddrPort{}, false, nil)
+	connB, err := listenerB.newConn(connA.connId, netip.AddrPort{}, nil)
 	assert.Nil(t, err)
 	for _, c := range []*Conn{connA, connB} {
 		c.sndKey, c.rcvKey, c.hs, c.phase = key, key, nil, phaseReady

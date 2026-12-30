@@ -2,7 +2,6 @@ package qotp
 
 import (
 	"cmp"
-	"iter"
 	"sync"
 )
 
@@ -155,11 +154,6 @@ func (m *linkedMap[K, V]) next(key K) (K, V, bool) {
 
 // =============================================================================
 // sharedLinkedMap - locked wrapper for maps shared across goroutines
-//
-// Iteration holds the lock only while advancing, never during the caller's
-// loop body, so the body may call back into the map. It is therefore not a
-// snapshot: entries inserted behind the cursor are not visited, and removing
-// the current entry ends the walk early.
 // =============================================================================
 
 type sharedLinkedMap[K cmp.Ordered, V any] struct {
@@ -169,12 +163,6 @@ type sharedLinkedMap[K cmp.Ordered, V any] struct {
 
 func newSharedLinkedMap[K cmp.Ordered, V any]() *sharedLinkedMap[K, V] {
 	return &sharedLinkedMap[K, V]{m: newLinkedMap[K, V]()}
-}
-
-func (s *sharedLinkedMap[K, V]) size() int {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.m.size()
 }
 
 func (s *sharedLinkedMap[K, V]) get(key K) (V, bool) {
@@ -201,64 +189,26 @@ func (s *sharedLinkedMap[K, V]) remove(key K) (V, bool) {
 }
 
 // ring appends every value once to buf: those after startKey, then, wrapping
-// around, those up to and including it; all in order when startKey is nil
+// around, those up to and including it; from the first on when startKey is
+// nil or gone. The caller's loop runs without the lock, so it may change the
+// map.
 func (s *sharedLinkedMap[K, V]) ring(startKey *K, buf []V) []V {
-	var first K
-	n := len(buf)
-	for k, v := range s.iterator(startKey) {
-		if len(buf) == n {
-			first = k
-		}
-		buf = append(buf, v)
-	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	start := s.m.head
 	if startKey != nil {
-		for k, v := range s.iterator(nil) {
-			if len(buf) > n && k == first {
-				break
-			}
-			buf = append(buf, v)
-			if k == *startKey {
-				break
-			}
+		if n := s.m.items[*startKey]; n != nil {
+			start = n
 		}
+	}
+	for n := start.next; n != s.m.tail; n = n.next {
+		buf = append(buf, n.value)
+	}
+	for n := s.m.head.next; n != start.next; n = n.next {
+		buf = append(buf, n.value)
 	}
 	return buf
 }
 
-// iterator starts after startKey, or from the beginning when startKey is
-// nil, missing, or the last element
-func (s *sharedLinkedMap[K, V]) iterator(startKey *K) iter.Seq2[K, V] {
-	return func(yield func(K, V) bool) {
-		firstHop := true
-		var cursor K
-		hasCursor := startKey != nil
-		if hasCursor {
-			cursor = *startKey
-		}
-
-		for {
-			s.mu.RLock()
-			var k K
-			var v V
-			var ok bool
-			if hasCursor {
-				k, v, ok = s.m.next(cursor)
-				if !ok && firstHop {
-					k, v, ok = s.m.first()
-				}
-			} else {
-				k, v, ok = s.m.first()
-			}
-			s.mu.RUnlock()
-
-			firstHop = false
-			if !ok {
-				return
-			}
-			if !yield(k, v) {
-				return
-			}
-			cursor, hasCursor = k, true
-		}
-	}
-}
+// values is a copy of all values, in order
+func (s *sharedLinkedMap[K, V]) values() []V { return s.ring(nil, nil) }

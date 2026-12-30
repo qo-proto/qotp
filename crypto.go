@@ -252,34 +252,42 @@ func encryptPacket(
 // of the sequence number and a direction bit, then hides the sequence number
 // with XChaCha20 keyed by the first bytes of the ciphertext. Ratcheting the
 // key before the sequence number overflows prevents nonce reuse.
-func chainedEncrypt(snCrypt uint64, isInitiator bool, key []byte, header, packetData []byte) ([]byte, error) {
-	nonceDet := make([]byte, chacha20poly1305.NonceSize)
-	binary.LittleEndian.PutUint32(nonceDet[6:], uint32(snCrypt)) // 48 bits
-	binary.LittleEndian.PutUint16(nonceDet[10:], uint16(snCrypt>>32))
-	if isInitiator {
-		nonceDet[0] |= 0x80
-	}
-
+func chainedEncrypt(sn uint64, isInitiator bool, key []byte, header, packetData []byte) ([]byte, error) {
 	aead, err := chacha20poly1305.New(key)
 	if err != nil {
 		return nil, err
 	}
-	sealed := aead.Seal(nil, nonceDet, packetData, header)
-
-	aeadSn, err := chacha20poly1305.NewX(key)
-	if err != nil {
-		return nil, err
-	}
-
 	// [header][encrypted sn][sealed payload + MAC]
-	encData := make([]byte, len(header)+snSize+len(sealed))
+	encData := make([]byte, len(header)+snSize, len(header)+snSize+len(packetData)+macSize)
 	copy(encData, header)
+	encData = aead.Seal(encData, packetNonce(sn, isInitiator), packetData, header)
 
-	encSn := aeadSn.Seal(nil, sealed[:chacha20poly1305.NonceSizeX], nonceDet[6:12], nil)
-	copy(encData[len(header):], encSn[:snSize])
-	copy(encData[len(header)+snSize:], sealed)
+	var snSer [8]byte
+	binary.LittleEndian.PutUint64(snSer[:], sn)
+	encSn := encData[len(header):][:snSize]
+	copy(encSn, snSer[:])
+	return encData, maskSn(key, encData[len(header)+snSize:], encSn)
+}
 
-	return encData, nil
+// packetNonce is the sequence number, 48 bits, and the sender's direction bit
+func packetNonce(sn uint64, isInitiator bool) []byte {
+	nonce := make([]byte, chacha20poly1305.NonceSize+2) // 2 more: PutUint64 writes 8 bytes
+	binary.LittleEndian.PutUint64(nonce[6:], sn)
+	if isInitiator {
+		nonce[0] = 0x80
+	}
+	return nonce[:chacha20poly1305.NonceSize]
+}
+
+// maskSn hides a sequence number, or shows it again, in place
+func maskSn(key, sealed, sn []byte) error {
+	s, err := chacha20.NewUnauthenticatedCipher(key, sealed[:chacha20.NonceSizeX])
+	if err != nil {
+		return err
+	}
+	s.SetCounter(1) // block 0 is the Poly1305 key in the AEAD
+	s.XORKeyStream(sn, sn)
+	return nil
 }
 
 // =============================================================================
@@ -333,50 +341,30 @@ func chainedDecrypt(isInitiator bool, key, header, encData []byte) ([]byte, uint
 		return nil, 0, fmt.Errorf("encrypted payload too small: need %d bytes, got %d", minEnc, len(encData))
 	}
 
-	encSn := encData[:snSize]
-	encData = encData[snSize:]
-	nonceRand := encData[:chacha20poly1305.NonceSizeX]
-
 	// A wrong key yields a wrong sequence number, not an error; Open
 	// rejects it below
-	snConn, err := decryptSnWithoutMAC(key, nonceRand, encSn)
-	if err != nil {
+	var snSer [8]byte // 48 bits, the rest zero
+	copy(snSer[:], encData[:snSize])
+	sealed := encData[snSize:]
+	if err := maskSn(key, sealed, snSer[:snSize]); err != nil {
 		return nil, 0, err
 	}
+	sn := binary.LittleEndian.Uint64(snSer[:])
+
 	aead, err := chacha20poly1305.New(key)
 	if err != nil {
 		return nil, 0, err
 	}
-
-	nonceDet := make([]byte, chacha20poly1305.NonceSize)
-	binary.LittleEndian.PutUint32(nonceDet[6:], uint32(snConn)) // 48 bits
-	binary.LittleEndian.PutUint16(nonceDet[10:], uint16(snConn>>32))
-	if !isInitiator { // the peer's direction bit
-		nonceDet[0] |= 0x80
-	}
-
-	packetData, err := aead.Open(nil, nonceDet, encData, header)
+	packetData, err := aead.Open(nil, packetNonce(sn, !isInitiator), sealed, header) // the peer's direction bit
 	if err != nil {
 		return nil, 0, err
 	}
-	return packetData, snConn, nil
+	return packetData, sn, nil
 }
 
 // =============================================================================
 // Helpers
 // =============================================================================
-
-// decryptSnWithoutMAC: the payload's MAC covers the sequence number too
-func decryptSnWithoutMAC(key, nonce, encoded []byte) (uint64, error) {
-	s, err := chacha20.NewUnauthenticatedCipher(key, nonce)
-	if err != nil {
-		return 0, err
-	}
-	s.SetCounter(1)   // block 0 is the Poly1305 key in the AEAD
-	var snSer [8]byte // 48 bits, the rest zero
-	s.XORKeyStream(snSer[:snSize], encoded)
-	return binary.LittleEndian.Uint64(snSer[:]), nil
-}
 
 // calcDataOverhead is the crypto plus proto overhead of a Data packet
 // carrying stream data

@@ -225,8 +225,8 @@ func (c *Conn) Stream(streamID uint32) *Stream {
 }
 
 func (c *Conn) HasActiveStreams() bool {
-	for _, val := range c.streams.iterator(nil) {
-		if val != nil && (!val.rcvClosed.Load() || !val.sndClosed.Load()) {
+	for _, s := range c.streams.values() {
+		if !s.rcvClosed.Load() || !s.sndClosed.Load() {
 			return true
 		}
 	}
@@ -261,7 +261,7 @@ func (c *Conn) wakeLoop() error {
 }
 
 func (c *Conn) closeAllStreams() {
-	for _, s := range c.streams.iterator(nil) {
+	for _, s := range c.streams.values() {
 		s.Close()
 	}
 }
@@ -353,9 +353,12 @@ func (c *Conn) getOrCreateStream(streamID uint32) *Stream {
 	if c.rcv.isFinished(streamID) {
 		return nil
 	}
+	if s, ok := c.streams.get(streamID); ok {
+		return s
+	}
 	s := &Stream{streamID: streamID, conn: c}
 	s.gapTimeoutNano.Store(defaultGapTimeoutNano)
-	s, _ = c.streams.getOrPut(streamID, s)
+	c.streams.getOrPut(streamID, s)
 	return s
 }
 
@@ -480,7 +483,7 @@ func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort, msgType
 			if err != nil {
 				continue
 			}
-			conn, err := l.newConn(connId, rAddr, false, nil)
+			conn, err := l.newConn(connId, rAddr, nil)
 			if err != nil {
 				return nil, nil, 0, err
 			}
@@ -779,9 +782,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	s := c.getOrCreateStream(p.streamId)
 	if s == nil {
 		// Finished stream, peer still sending: ACK so it stops
-		if c.rcv.isFinished(p.streamId) {
-			c.rcv.queueAck(p.streamId, p.streamOffset, uint16(len(userData)), p.isClose)
-		}
+		c.rcv.queueAck(p.streamId, p.streamOffset, uint16(len(userData)), p.isClose)
 		return nil
 	}
 

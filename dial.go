@@ -61,5 +61,5 @@ func (l *Listener) dial(remoteAddr netip.AddrPort, wantIdRcv []byte) (*Conn, err
 			return nil, err
 		}
 	}
-	return l.newConn(binary.LittleEndian.Uint64(hs.pubKeyEp), remoteAddr, true, hs)
+	return l.newConn(binary.LittleEndian.Uint64(hs.pubKeyEp), remoteAddr, hs)
 }

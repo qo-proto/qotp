@@ -10,6 +10,12 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func (s *sharedLinkedMap[K, V]) size() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.m.size()
+}
+
 // =============================================================================
 // CONSTRUCTOR TESTS
 // =============================================================================
@@ -600,6 +606,24 @@ func TestSharedLinkedMap_Concurrent_GetOrPut(t *testing.T) {
 	assert.Equal(t, 100, lm.size())
 }
 
-// Iterating while another goroutine appends: the cursor-hop iterator must
-// not deadlock or crash; entries appended behind the cursor may be missed,
-// which is acceptable round-robin semantics.
+// ring gives every value once, starting after the key, and in order from the
+// first when there is no key or it is gone
+func TestSharedLinkedMap_Ring(t *testing.T) {
+	lm := newSharedLinkedMap[int, int]()
+	assert.Empty(t, lm.values())
+	for i := 1; i <= 4; i++ {
+		lm.getOrPut(i, i)
+	}
+	ring := func(start int) []int { return lm.ring(&start, nil) }
+	assert.Equal(t, []int{1, 2, 3, 4}, lm.values())
+	assert.Equal(t, []int{2, 3, 4, 1}, ring(1))
+	assert.Equal(t, []int{4, 1, 2, 3}, ring(3))
+	assert.Equal(t, []int{1, 2, 3, 4}, ring(4))
+	assert.Equal(t, []int{1, 2, 3, 4}, ring(9))
+
+	// The loop over it may change the map, as Flush does
+	for _, v := range lm.values() {
+		lm.remove(v)
+	}
+	assert.Empty(t, ring(1))
+}

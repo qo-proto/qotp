@@ -51,7 +51,7 @@ func nthOf(msgType cryptoMsgType, n int) func([]byte) bool {
 
 // bobValidated reports whether a Data packet has proven Alice's address to Bob
 func (n *hsNet) bobValidated() bool {
-	for _, c := range n.b.connMap.iterator(nil) {
+	for _, c := range n.b.connMap.values() {
 		if c.phase == phaseReady {
 			return true
 		}

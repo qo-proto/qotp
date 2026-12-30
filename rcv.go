@@ -54,17 +54,19 @@ type reassemblyBuffer struct {
 	// Unreliable streams skip head-of-line gaps after a timeout
 	unreliable   bool
 	gapStartNano uint64 // when the current gap was first seen, 0 = none
-	latePackets  uint64 // arrived after their range was skipped
-	lateBytes    uint64
 
-	droppedPackets uint64 // dropped for lack of buffer space
-	droppedBytes   uint64
+	streamStats
 
 	// The last run receivedBelow found: [runLow, runEnd) was received
 	// without a gap. Received bytes stay received, so a later walk that
 	// reaches it can stop there instead of walking every segment down to
 	// the hole, which after one loss made each ACK cost the whole run
 	runLow, runEnd uint64
+}
+
+type streamStats struct {
+	latePackets, lateBytes       uint64 // arrived after their range was skipped
+	droppedPackets, droppedBytes uint64 // dropped for lack of buffer space
 }
 
 // countIfLate counts data below nextInOrder on an unreliable stream. The
@@ -93,9 +95,11 @@ func (rb *receiver) insert(streamID uint32, offset uint64, userData []byte, isCl
 
 	stream := rb.getOrCreateStream(streamID)
 
+	ack := &ack{streamId: streamID, offset: offset, len: uint16(dataLen), isClose: isClose}
+
 	// Past the close offset: ACK so the peer stops, but drop
 	if stream.closeAtOffset != nil && offset >= *stream.closeAtOffset {
-		rb.ackList = append(rb.ackList, &ack{streamId: streamID, offset: offset, len: uint16(dataLen), isClose: isClose})
+		rb.ackList = append(rb.ackList, ack)
 		return true
 	}
 
@@ -109,7 +113,7 @@ func (rb *receiver) insert(streamID uint32, offset uint64, userData []byte, isCl
 	}
 
 	// Always ACK: a retransmit means the first ACK was lost
-	rb.ackList = append(rb.ackList, &ack{streamId: streamID, offset: offset, len: uint16(dataLen), isClose: isClose})
+	rb.ackList = append(rb.ackList, ack)
 
 	if offset+uint64(dataLen) <= stream.nextInOrder {
 		stream.countIfLate(uint64(dataLen))
@@ -238,13 +242,13 @@ func (rb *receiver) bytesReceived() uint64 {
 }
 
 // stats is a copy of the stream's counters, zero once it is gone
-func (rb *receiver) stats(streamID uint32) reassemblyBuffer {
+func (rb *receiver) stats(streamID uint32) streamStats {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 	if s := rb.streams[streamID]; s != nil {
-		return reassemblyBuffer{latePackets: s.latePackets, lateBytes: s.lateBytes, droppedPackets: s.droppedPackets, droppedBytes: s.droppedBytes}
+		return s.streamStats
 	}
-	return reassemblyBuffer{}
+	return streamStats{}
 }
 
 // =============================================================================
