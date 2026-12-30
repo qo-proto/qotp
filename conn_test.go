@@ -2528,18 +2528,22 @@ func TestConn_RwndProbe_OncePerRTONeverGivesUp(t *testing.T) {
 	rto := c.rtoNano()
 	nowNano := uint64(10 * secondNano)
 
-	// Probe, then ask how long until the next one is due.
-	probe := func() uint64 {
+	// Probe, then wait as told, at most minDeadline at a time, until the next
+	// one is due.
+	probe := func() (waited uint64) {
 		before := w.writes
 		_, _, err := c.flushStream(s, nowNano)
 		assert.NoError(t, err)
 		assert.Equal(t, before+1, w.writes, "a probe goes out when due")
 
-		_, wait, err := c.flushStream(s, nowNano)
-		assert.NoError(t, err)
-		assert.Equal(t, before+1, w.writes, "and not a second time before it is")
-		nowNano += wait
-		return wait
+		for waited < rto {
+			_, wait, err := c.flushStream(s, nowNano)
+			assert.NoError(t, err)
+			assert.Equal(t, before+1, w.writes, "and not a second time before it is")
+			nowNano += wait
+			waited += wait
+		}
+		return waited
 	}
 
 	for range 8 {

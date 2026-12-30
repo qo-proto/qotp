@@ -73,7 +73,7 @@ func main() {
 - **BBR-style congestion control**: paces at the measured delivery rate, bounds the data in flight by congestion loss, and tells random loss from congestion, so it carries lossy paths and shares a bottleneck with TCP and QUIC
 - **Connection-level flow control**: Congestion control at connection level, not per-stream
 - **Simple teardown**: FIN/ACK with timeout
-- **Compact**: ~3.6k LoC source code (find . -maxdepth 1 -type f ! -name '*_test.go' -print0 | xargs -0 tokei)
+- **Compact**: ~3.7k LoC source code (find . -maxdepth 1 -type f ! -name '*_test.go' -print0 | xargs -0 tokei)
 
 In QOTP, there is 1 supported crypto algorithm (X-Wing/chacha20-poly1305) as in contrast to TLS with
 many options. It is mentioned [here](https://www.cs.auckland.ac.nz/~pgut001/pubs/bollocks.pdf) that there
@@ -1024,7 +1024,14 @@ per-component locks:
 - `conn.mu`: creating a stream vs. cleaning one up
 - `Listener.peersMu`: the known peer identities (`AddPeerIdentity`, `DialWithHash`)
 - Atomics: the stream close flags and settings, the peer ID,
-  the delivered-bytes counter and the connection's close error
+  the delivered-bytes counter, the connection's close error and its `touched`
+  flag
+
+`Flush` looks only at connections that have something to do: one whose wait is
+over, or one that is `touched`, because a packet has come for it or a user
+goroutine has written, read, closed or pinged. So everything that happens by
+itself, such as a retransmission or a best-effort packet that expires, has to be
+in the wait that `flushStream` returns.
 
 The **send path (`Flush` → `flushStream`) runs without `conn.mu`** and mutates
 connection-scalar state (measurements, `dataInFlight`, `phase`, sequence

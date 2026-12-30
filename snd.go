@@ -404,22 +404,25 @@ func (sb *sender) splitAndRetransmit(
 }
 
 // drainExpiredBestEffort drops best-effort packets (unreliable data, pings)
-// older than one RTO and returns their payload bytes
-func (sb *sender) drainExpiredBestEffort(streamID uint32, baseRTO uint64, nowNano uint64) (droppedBytes int) {
+// older than one RTO. It returns their payload bytes, and how long until the
+// next one expires.
+func (sb *sender) drainExpiredBestEffort(streamID uint32, baseRTO uint64, nowNano uint64) (droppedBytes int, waitNano uint64) {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 
 	stream := sb.streams[streamID]
 	if stream == nil {
-		return 0
+		return 0, minDeadline
 	}
 
 	// Best-effort packets only ever live in generation 0
 	for {
 		key, pkt, ok := stream.inFlight[0].first()
-		if !ok || pkt.needsReTx || pkt.sentTimeNano >= nowNano ||
-			nowNano-pkt.sentTimeNano <= baseRTO {
-			return droppedBytes
+		if !ok || pkt.needsReTx {
+			return droppedBytes, minDeadline
+		}
+		if expiryNano := pkt.sentTimeNano + baseRTO; nowNano < expiryNano {
+			return droppedBytes, expiryNano - nowNano
 		}
 		stream.inFlightRemove(key)
 		droppedBytes += len(pkt.data)

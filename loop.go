@@ -70,6 +70,8 @@ func (l *Listener) receive(encData []byte, rAddr netip.AddrPort, lAddr netip.Add
 		return nil, err
 	}
 
+	c.touched.Store(true)
+
 	// Only the peer's newest packet says that it is alive and which of our
 	// addresses it uses. Anyone can forge a handshake reply, which is not
 	// sealed, or send a packet of the peer again. The replies count while we
@@ -113,6 +115,16 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 	// so the next free slot goes to the next in turn, not to the first.
 	l.connBuf = l.connMap.ring(l.currentConnID, l.connBuf[:0])
 	for _, c := range l.connBuf {
+		// Nothing is due yet, and nothing has happened to it since we looked:
+		// thousands of idle connections cost next to nothing
+		if nowNano < c.dueNano && !c.touched.Load() {
+			minPacing = min(minPacing, c.dueNano-nowNano)
+			continue
+		}
+		c.touched.Store(false)
+		c.dueNano = 0
+		wait := minDeadline
+
 		// Checked for every connection, also one whose streams have all
 		// finished: nothing else would ever remove it
 		if c.lastReadTimeNano != 0 && nowNano > c.lastReadTimeNano+readDeadline {
@@ -132,7 +144,7 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 				l.dropConn(c, err)
 				continue
 			}
-			minPacing = min(minPacing, pacingNano)
+			wait = min(wait, pacingNano)
 		}
 		for _, stream := range l.walkBuf {
 			dataSent, pacingNano, err := c.flushStream(stream, nowNano)
@@ -153,10 +165,10 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 				return 0
 			}
 
-			if pacingNano < minPacing {
-				minPacing = pacingNano
-			}
+			wait = min(wait, pacingNano)
 		}
+		c.dueNano = nowNano + wait
+		minPacing = min(minPacing, wait)
 	}
 
 	return minPacing

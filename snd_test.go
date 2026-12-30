@@ -517,7 +517,7 @@ func TestSendBuffer_DrainBestEffort_ExpiredPing(t *testing.T) {
 	sb.queuePing(1)
 	sb.readyToSend(1, nil, 1000, true)
 
-	droppedBytes := sb.drainExpiredBestEffort(1, 50, 200)
+	droppedBytes, _ := sb.drainExpiredBestEffort(1, 50, 200)
 
 	assert.Equal(t, 0, droppedBytes, "ping carries no data")
 	assert.Equal(t, 0, sb.streams[1].inFlightSize())
@@ -528,7 +528,7 @@ func TestSendBuffer_DrainBestEffort_ExpiredUnreliableData(t *testing.T) {
 	sb.queueData(1, []byte("test1"))
 	sb.readyToSend(1, nil, 1000, false) // reliable=false
 
-	droppedBytes := sb.drainExpiredBestEffort(1, 50, 200)
+	droppedBytes, _ := sb.drainExpiredBestEffort(1, 50, 200)
 
 	assert.Equal(t, 5, droppedBytes)
 	assert.Equal(t, 0, sb.streams[1].inFlightSize())
@@ -540,7 +540,7 @@ func TestSendBuffer_DrainBestEffort_NotExpired(t *testing.T) {
 	sb.queueData(1, []byte("test1"))
 	sb.readyToSend(1, nil, 1000, false)
 
-	droppedBytes := sb.drainExpiredBestEffort(1, 100, 50)
+	droppedBytes, _ := sb.drainExpiredBestEffort(1, 100, 50)
 
 	assert.Equal(t, 0, droppedBytes)
 	assert.Equal(t, 1, sb.streams[1].inFlightSize())
@@ -551,7 +551,7 @@ func TestSendBuffer_DrainBestEffort_ReliableUntouched(t *testing.T) {
 	sb.queueData(1, []byte("test1"))
 	sb.readyToSend(1, nil, 1000, true) // reliable
 
-	droppedBytes := sb.drainExpiredBestEffort(1, 50, 200)
+	droppedBytes, _ := sb.drainExpiredBestEffort(1, 50, 200)
 
 	assert.Equal(t, 0, droppedBytes)
 	assert.Equal(t, 1, sb.streams[1].inFlightSize())
@@ -884,7 +884,7 @@ func TestSendBuffer_Unreliable_DataNotRetransmitted(t *testing.T) {
 
 	assert.Nil(t, err)
 	assert.Nil(t, d)
-	droppedBytes := sb.drainExpiredBestEffort(1, 50, 200)
+	droppedBytes, _ := sb.drainExpiredBestEffort(1, 50, 200)
 	assert.Equal(t, 4, droppedBytes)
 	assert.Equal(t, 0, sb.streams[1].inFlightSize())
 }

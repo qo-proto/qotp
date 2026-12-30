@@ -37,8 +37,11 @@ func (s *Stream) Read() ([]byte, error) {
 	}
 
 	data := s.conn.rcv.removeOldestInOrder(s.streamID)
-	if data != nil && s.conn.rcv.peerBlocked() {
-		s.conn.wakeLoop() // to announce the room there is now
+	if data != nil {
+		s.conn.touched.Store(true) // more room, and maybe the next gap
+		if s.conn.rcv.peerBlocked() {
+			s.conn.wakeLoop() // the peer waits for the room
+		}
 	}
 
 	if s.conn.rcv.isReadyToClose(s.streamID) {

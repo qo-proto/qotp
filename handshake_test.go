@@ -1082,6 +1082,7 @@ func TestFinishedConnection_EndsAfterReadDeadline(t *testing.T) {
 	now := start
 	for ; now < start+2*readDeadline && n.b.connMap.size() > 0; now += secondNano {
 		connB.lastReadTimeNano = now // a packet has just arrived
+		connB.touched.Store(true)
 		connB.rcv.queueAck(0, 2, 0, false)
 		n.pair.Conn2.writeQueue = nil
 		n.b.Flush(now)

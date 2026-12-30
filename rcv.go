@@ -179,14 +179,15 @@ func (rb *receiver) markUnreliable(streamID uint32) {
 
 // checkGap skips the head-of-line gap of an unreliable stream once it has
 // been open longer than timeoutNano. The gap ends at the next buffered
-// segment, or at the close offset when the tail of the stream was lost.
-func (rb *receiver) checkGap(streamID uint32, nowNano uint64, timeoutNano uint64) {
+// segment, or at the close offset when the tail of the stream was lost. It
+// returns how long until it is time to skip.
+func (rb *receiver) checkGap(streamID uint32, nowNano uint64, timeoutNano uint64) (waitNano uint64) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 
 	stream := rb.streams[streamID]
 	if stream == nil || !stream.unreliable {
-		return
+		return minDeadline
 	}
 
 	var target uint64
@@ -198,19 +199,19 @@ func (rb *receiver) checkGap(streamID uint32, nowNano uint64, timeoutNano uint64
 		target = *stream.closeAtOffset
 	default:
 		stream.gapStartNano = 0
-		return
+		return minDeadline
 	}
 
 	if stream.gapStartNano == 0 {
 		stream.gapStartNano = nowNano
-		return
 	}
-	if nowNano-stream.gapStartNano <= timeoutNano {
-		return
+	if waited := nowNano - stream.gapStartNano; waited < timeoutNano {
+		return timeoutNano - waited
 	}
 
 	stream.nextInOrder = target
 	stream.gapStartNano = 0
+	return minDeadline
 }
 
 func (rb *receiver) bytesReceived() uint64 {

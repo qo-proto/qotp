@@ -182,6 +182,11 @@ type Conn struct {
 	// receive key, as the peer's sequence number restarts with it.
 	rcvSnHigh uint64
 
+	// Flush leaves the connection out until dueNano, unless a packet has come
+	// for it or a user goroutine has queued something since
+	dueNano uint64
+	touched atomic.Bool
+
 	lastReadTimeNano uint64
 	// Since when the connection has had no streams, 0 while it has one (see
 	// flushFinished)
@@ -250,6 +255,7 @@ func (c *Conn) closeError() error {
 // wakeLoop ends the loop's wait for a packet, so that Flush sends what a user
 // goroutine has just queued. An error is a socket that is closed.
 func (c *Conn) wakeLoop() error {
+	c.touched.Store(true)
 	return c.listener.localConn.TimeoutReadNow()
 }
 
@@ -862,10 +868,15 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	ack := c.rcv.getSndAck()
 
 	// Expired best-effort packets are dropped, not retransmitted
-	c.dataInFlight -= c.snd.drainExpiredBestEffort(s.streamID, c.rtoNano(), nowNano)
+	dropped, expiryNano := c.snd.drainExpiredBestEffort(s.streamID, c.rtoNano(), nowNano)
+	c.dataInFlight -= dropped
+	if dropped > 0 {
+		expiryNano = 0 // the room they leave may be for another stream
+	}
 
 	// Also here, not only on arrival, for a sender that went silent mid-gap
-	c.rcv.checkGap(s.streamID, nowNano, s.gapTimeoutNano.Load())
+	gapNano := c.rcv.checkGap(s.streamID, nowNano, s.gapTimeoutNano.Load())
+	idleNano = min(idleNano, expiryNano, gapNano)
 
 	isBlockedByRwnd := c.dataInFlight+c.mtu > int(c.rcvWndSize)
 	if !isBlockedByRwnd {
@@ -892,9 +903,15 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	if r.pkt != nil {
 		c.countRetransmission(r.retxCause, nowNano)
 		if isBlockedByRwnd {
+			if c.closedRetxBytes == 0 {
+				c.closedRetxStartNano = nowNano
+			}
 			c.closedRetxBytes += len(r.pkt.data)
 		}
 		return c.encodeAndWrite(s, ack, r.pkt, r.offset, nowNano, false)
+	}
+	if r.dueNano > nowNano {
+		idleNano = min(idleNano, r.dueNano-nowNano)
 	}
 
 	// The window is only learned from ACKs, and a peer with nothing to
@@ -906,9 +923,12 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// up: a peer refusing data is behaving correctly, and only silence (the
 	// read deadline) ends the connection.
 	if isBlockedByRwnd {
+		if c.closedRetxBytes > 0 { // after a round trip more may go out (see retxLimits)
+			idleNano = min(idleNano, c.closedRetxStartNano+c.srtt-nowNano)
+		}
 		if ack == nil {
 			if waited := nowNano - c.rwndProbeNano; waited < c.rtoNano() {
-				return 0, c.rtoNano() - waited, nil
+				return 0, min(c.rtoNano()-waited, idleNano), nil
 			}
 			c.rwndProbeNano = nowNano
 		}
@@ -949,9 +969,6 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		return c.sendControlPacket(s, nil, nowNano)
 	}
 
-	if r.dueNano > nowNano {
-		idleNano = min(idleNano, r.dueNano-nowNano)
-	}
 	return 0, idleNano, nil
 }
 
@@ -998,8 +1015,8 @@ func (c *Conn) retxLimits(sizes packetSizes, windowClosed bool, nowNano uint64) 
 	// The peer's reported free space holds the holes it waits for; what was
 	// retransmitted into it within a round trip is not in that report yet
 	if windowClosed {
-		if nowNano-c.closedRetxStartNano > c.srtt {
-			c.closedRetxBytes, c.closedRetxStartNano = 0, nowNano
+		if nowNano-c.closedRetxStartNano >= c.srtt {
+			c.closedRetxBytes = 0
 		}
 		l.closedBudget = max(int(c.rcvWndSize)-c.closedRetxBytes, 0)
 	}
@@ -1193,6 +1210,8 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, pkt *sendPacket, offset uint6
 		if trackInFlight {
 			c.dataInFlight += dataLen
 		}
+	} else if c.rcv.hasPendingAcks() {
+		pacingNano = 0 // ACKs are not paced: the next one is due now
 	}
 	return dataLen, pacingNano, nil
 }

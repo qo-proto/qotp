@@ -19,6 +19,7 @@ func readyConn(t *testing.T, l *Listener, connId, heardNano uint64) *Conn {
 	c.maxPUDue = false
 	c.lastReadTimeNano = heardNano
 	c.updateRTT(20 * msNano)
+	c.rcv.freeAdvertise() // the peer knows the window
 	return c
 }
 
@@ -96,4 +97,109 @@ func TestFlush_RemovedConnectionTakesNoData(t *testing.T) {
 	n, err := c.Stream(7).Write([]byte("data"))
 	assert.Equal(t, 0, n)
 	assert.ErrorIs(t, err, ErrConnectionClosed)
+}
+
+// Flush leaves out a connection with nothing due, until a packet for it
+// arrives, the user does something with it, or the wait it reported is over
+func TestFlush_LeavesOutWhatIsNotDue(t *testing.T) {
+	l, _ := createTestListeners()
+	now := uint64(secondNano)
+	c := readyConn(t, l, 1, now)
+	s := c.Stream(0)
+	assert.Equal(t, minDeadline, l.Flush(now))
+
+	c.snd.queueData(0, []byte("a")) // nobody says so
+	now += minDeadline / 4
+	assert.Equal(t, minDeadline*3/4, l.Flush(now), "what is left of the wait")
+	assert.Empty(t, sent(l))
+	now += minDeadline * 3 / 4
+	l.Flush(now)
+	assert.Len(t, sent(l), 1, "the wait is over")
+
+	for l.Flush(now) == 0 {
+	}
+	_, err := s.Write([]byte("b"))
+	assert.NoError(t, err)
+	now += msNano
+	l.Flush(now)
+	assert.Len(t, sent(l), 1, "the user has written")
+}
+
+// What happens by itself has to be in the wait that Flush reports: nothing
+// else may wake the loop for it
+func TestFlush_WaitCoversEveryTimer(t *testing.T) {
+	now := uint64(secondNano)
+	inFlight := func(t *testing.T, c *Conn, streamID uint32, reliable bool, sentNano uint64) {
+		c.snd.queueData(streamID, make([]byte, 100))
+		pkt, _ := c.snd.readyToSend(streamID, nil, 1000, reliable)
+		c.snd.markSent(pkt, 140, sentNano, ackState{})
+		c.dataInFlight += 100
+	}
+	for _, tt := range []struct {
+		name  string
+		setup func(t *testing.T, c *Conn) (wantNano uint64)
+	}{
+		{"a best-effort packet expires", func(t *testing.T, c *Conn) uint64 {
+			inFlight(t, c, 0, false, now-50*msNano)
+			return c.rtoNano() - 50*msNano
+		}},
+		{"the room of an expired one is for any stream", func(t *testing.T, c *Conn) uint64 {
+			inFlight(t, c, 0, false, now-c.rtoNano())
+			return 0
+		}},
+		{"a gap is skipped", func(t *testing.T, c *Conn) uint64 {
+			c.Stream(0).SetGapTimeoutNano(30 * msNano)
+			c.rcv.markUnreliable(0)
+			c.rcv.insert(0, 10, make([]byte, 10), false)
+			for c.rcv.getSndAck() != nil {
+			}
+			return 30 * msNano
+		}},
+		{"a second ACK is not paced", func(t *testing.T, c *Conn) uint64 {
+			c.rcv.queueAck(0, 0, 1, false)
+			c.rcv.queueAck(0, 1, 1, false)
+			return 0
+		}},
+		{"a packet is lost while the peer's window is closed", func(t *testing.T, c *Conn) uint64 {
+			inFlight(t, c, 0, true, now)
+			c.snd.streams[0].inFlight[0].head.next.value.ackGap = 1 // overtaken: the time threshold holds
+			c.rcvWndSize, c.rwndProbeNano = 0, now
+			return c.srtt + c.reorderWindowNano()
+		}},
+		{"a round trip after a retransmission into the closed window", func(t *testing.T, c *Conn) uint64 {
+			c.dataInFlight, c.rcvWndSize, c.rwndProbeNano = 5000, 2000, now
+			c.closedRetxBytes, c.closedRetxStartNano = 1000, now-5*msNano
+			return c.srtt - 5*msNano
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			l, _ := createTestListeners()
+			c := readyConn(t, l, 1, now)
+			c.Stream(0)
+			want := tt.setup(t, c)
+			assert.Less(t, want, minDeadline, "or the wait shows nothing")
+			assert.Equal(t, want, l.Flush(now))
+		})
+	}
+}
+
+// What may be retransmitted into a closed window is limited per round trip.
+// The round trip starts with its first retransmission, whenever Flush ran.
+func TestFlush_ClosedWindowRoundTripStartsWithARetransmission(t *testing.T) {
+	l, _ := createTestListeners()
+	now := uint64(secondNano)
+	c := readyConn(t, l, 1, now)
+	c.Stream(0)
+	c.snd.queueData(0, make([]byte, 100))
+	pkt, _ := c.snd.readyToSend(0, nil, 1000, true)
+	c.snd.markSent(pkt, 140, now, ackState{})
+	c.dataInFlight, c.rcvWndSize = 5000, 2000
+
+	for ; pkt.sentCount == 0; now += msNano {
+		c.touched.Store(true)
+		assert.Zero(t, c.closedRetxBytes)
+		l.Flush(now)
+	}
+	assert.Equal(t, 100, c.closedRetxBytes)
+	assert.Equal(t, now-msNano, c.closedRetxStartNano)
 }
