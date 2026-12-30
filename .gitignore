@@ -15,3 +15,4 @@ experiments/*.log
 experiments/*.json
 experiments/plots/
 .codehalter/
+.codehalter/settings.toml
