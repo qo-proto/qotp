@@ -235,15 +235,6 @@ func TestLinkedMap_First_Multiple(t *testing.T) {
 // NEXT TESTS
 // =============================================================================
 
-func TestLinkedMap_Next_Empty(t *testing.T) {
-	lm := newLinkedMap[string, int]()
-
-	k, v, ok := lm.next("any")
-	assert.False(t, ok)
-	assert.Equal(t, "", k)
-	assert.Equal(t, 0, v)
-}
-
 func TestLinkedMap_Next_Single(t *testing.T) {
 	lm := newLinkedMap[string, int]()
 	lm.put("only", 42)
@@ -252,14 +243,6 @@ func TestLinkedMap_Next_Single(t *testing.T) {
 	assert.False(t, ok)
 	assert.Equal(t, "", k)
 	assert.Equal(t, 0, v)
-}
-
-func TestLinkedMap_Next_NonExistent(t *testing.T) {
-	lm := newLinkedMap[string, int]()
-	lm.put("a", 1)
-
-	_, _, ok := lm.next("missing")
-	assert.False(t, ok)
 }
 
 func TestLinkedMap_Next_Traverse(t *testing.T) {
@@ -285,33 +268,6 @@ func TestLinkedMap_Next_Traverse(t *testing.T) {
 // =============================================================================
 // PREV TESTS
 // =============================================================================
-
-func TestLinkedMap_Replace_NonExistent(t *testing.T) {
-	lm := newLinkedMap[string, int]()
-
-	ok := lm.replace("missing", "new", 0)
-	assert.False(t, ok)
-}
-
-func TestLinkedMap_Replace_SameKey(t *testing.T) {
-	lm := newLinkedMap[string, int]()
-	lm.put("a", 1)
-
-	ok := lm.replace("a", "a", 100)
-	assert.True(t, ok)
-
-	v, _ := lm.get("a")
-	assert.Equal(t, 100, v)
-}
-
-func TestLinkedMap_Replace_NewKeyExists(t *testing.T) {
-	lm := newLinkedMap[string, int]()
-	lm.put("a", 1)
-	lm.put("c", 3)
-
-	ok := lm.replace("a", "c", 0)
-	assert.False(t, ok)
-}
 
 func TestLinkedMap_Size_Empty(t *testing.T) {
 	lm := newLinkedMap[string, int]()
@@ -463,10 +419,6 @@ func TestLinkedMap_PutOrdered_Next(t *testing.T) {
 	assert.Equal(t, 5, k)
 
 	_, _, ok = sm.next(9)
-	assert.False(t, ok)
-
-	// Non-existent key
-	_, _, ok = sm.next(4)
 	assert.False(t, ok)
 }
 

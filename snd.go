@@ -250,12 +250,7 @@ func (sb *sender) readyToSend(streamID uint32, ack *ack, mtu int, reliable bool)
 func (sb *sender) sendQueuedData(stream *transmitBuffer, ack *ack, mtu int, reliable bool) (
 	data []byte, offset uint64, isClose bool) {
 
-	overhead := calcDataOverhead(ack, stream.bytesSentOffset)
-	if overhead > mtu {
-		return nil, 0, false
-	}
-	maxData := mtu - overhead
-
+	maxData := mtu - calcDataOverhead(ack, stream.bytesSentOffset)
 	length := min(uint64(maxData), uint64(len(stream.queuedData)))
 	data = stream.queuedData[:length]
 	key := createPacketKey(stream.bytesSentOffset, uint16(length))
@@ -351,10 +346,6 @@ func (sb *sender) readyToRetransmit(streamID uint32, ack *ack, limits retxLimits
 	if pkt.sentCount >= maxRetry-mtuProbeLastAttempts {
 		mtu = min(mtu, limits.probeMtu)
 	}
-	overhead := calcDataOverhead(ack, key.offset())
-	if overhead > mtu {
-		return r, errors.New("overhead larger than MTU")
-	}
 
 	pkt.knownLost = timeLost || (gen == 0 && pkt.ackGap >= fastRetxThreshold)
 	if pkt.mtuProbe {
@@ -371,7 +362,7 @@ func (sb *sender) readyToRetransmit(streamID uint32, ack *ack, limits retxLimits
 
 	r.offset = key.offset()
 	next := min(gen+1, int(maxRetry)) // the last generation is where it stays
-	if maxData := mtu - overhead; len(pkt.data) > maxData {
+	if maxData := mtu - calcDataOverhead(ack, key.offset()); len(pkt.data) > maxData {
 		r.data = sb.splitAndRetransmit(stream, gen, next, key, pkt, maxData, nowNano)
 		return r, nil
 	}

@@ -181,22 +181,15 @@ func (l *Listener) dropConn(c *Conn, cause error) {
 // Loop runs until the context is cancelled or an error occurs. The callback
 // runs after every Listen, with a nil stream on timeout, for periodic work.
 func (l *Listener) Loop(ctx context.Context, callback func(ctx context.Context, s *Stream) error) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		default:
-		}
-
+	for ctx.Err() == nil {
 		waitNextNano := l.Flush(Now())
-
 		s, err := l.Listen(waitNextNano, Now())
 		if err != nil {
 			return err
 		}
-
 		if err := callback(ctx, s); err != nil {
 			return err
 		}
 	}
+	return nil
 }

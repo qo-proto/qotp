@@ -177,11 +177,10 @@ func appendOffset(b []byte, v uint64, extend bool) []byte {
 	return append(b, le[:offSize(extend)]...)
 }
 
-// getOffset returns the offset and how many bytes it read
-func getOffset(b []byte, extend bool) (uint64, int) {
+func getOffset(b []byte) uint64 {
 	var le [8]byte
-	n := copy(le[:], b[:offSize(extend)])
-	return binary.LittleEndian.Uint64(le[:]), n
+	copy(le[:], b)
+	return binary.LittleEndian.Uint64(le[:])
 }
 
 func encodeProto(p *payloadHeader, userData []byte) []byte {
@@ -238,41 +237,32 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 		isClose:    flags&flagClose != 0,
 		unreliable: flags&flagUnreliable != 0,
 	}
-	offset := 2
+	data = data[2:]
+	take := func(n int) []byte {
+		field := data[:n]
+		data = data[n:]
+		return field
+	}
 
 	if flags&flagMaxPU != 0 {
-		p.maxPU = binary.LittleEndian.Uint16(data[offset:])
-		offset += maxPUSize
+		p.maxPU = binary.LittleEndian.Uint16(take(maxPUSize))
 	}
-
 	if flags&flagAck != 0 {
-		p.ack = &ack{
-			streamId: binary.LittleEndian.Uint32(data[offset:]),
-			isClose:  flags&flagFinAck != 0,
-		}
-		offset += 4
-		var n int
-		p.ack.offset, n = getOffset(data[offset:], flags&flagExtendAck != 0)
-		offset += n
-		p.ack.len = binary.LittleEndian.Uint16(data[offset:])
-		offset += 2
-		p.ack.run = decodeAckRun(binary.LittleEndian.Uint16(data[offset:]))
-		offset += 2
+		p.ack = &ack{isClose: flags&flagFinAck != 0}
+		p.ack.streamId = binary.LittleEndian.Uint32(take(4))
+		p.ack.offset = getOffset(take(offSize(flags&flagExtendAck != 0)))
+		p.ack.len = binary.LittleEndian.Uint16(take(2))
+		p.ack.run = decodeAckRun(binary.LittleEndian.Uint16(take(2)))
 	}
-
-	var userData []byte
 	if flags&flagStream != 0 {
-		p.streamId = binary.LittleEndian.Uint32(data[offset:])
-		offset += 4
-		var n int
-		p.streamOffset, n = getOffset(data[offset:], flags&flagExtendData != 0)
-		offset += n
-		userData = data[offset:]
-	} else if len(data) > offset {
+		p.streamId = binary.LittleEndian.Uint32(take(4))
+		p.streamOffset = getOffset(take(offSize(flags&flagExtendData != 0)))
+		return p, data, nil
+	}
+	if len(data) > 0 {
 		return nil, nil, errors.New("trailing bytes without stream header")
 	}
-
-	return p, userData, nil
+	return p, nil, nil
 }
 
 // calcProtoOverhead is the size of the payload header that the flags describe

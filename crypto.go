@@ -335,12 +335,9 @@ func decryptPacket(msgType cryptoMsgType, encData []byte, isInitiator bool, key 
 	return chainedDecrypt(isInitiator, key, encData[:hdrLen], encData[hdrLen:])
 }
 
-// chainedDecrypt reverses chainedEncrypt
+// chainedDecrypt reverses chainedEncrypt, for a packet that has passed the
+// minSize check
 func chainedDecrypt(isInitiator bool, key, header, encData []byte) ([]byte, uint64, error) {
-	if minEnc := snSize + chacha20poly1305.NonceSizeX; len(encData) < minEnc {
-		return nil, 0, fmt.Errorf("encrypted payload too small: need %d bytes, got %d", minEnc, len(encData))
-	}
-
 	// A wrong key yields a wrong sequence number, not an error; Open
 	// rejects it below
 	var snSer [8]byte // 48 bits, the rest zero

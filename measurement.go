@@ -243,8 +243,7 @@ type measurements struct {
 	srttShared, rttvarShared atomic.Uint64
 
 	// Min-RTT filter: candidates ascending in age and value, [0] is the minimum
-	rttMinWin                       [filterLen]rttMinEntry
-	rttMinCount                     int
+	rttMinWin                       []rttMinEntry
 	rttMinNano                      uint64 // rttMinWin[0].rttNano, cached
 	rttMinSeenNano, probeRTTEndNano uint64
 
@@ -370,10 +369,6 @@ func (c *lossCount) halve() {
 // counts wire bytes, the unit calcPacing spends; payload bytes are tracked
 // separately for flow control and the application.
 func (m *measurements) updateMeasurements(rttNano uint64, pkt *sendPacket, nowNano uint64) {
-	if rttNano == 0 || nowNano == 0 {
-		slog.Warn("invalid measurement", "rtt", rttNano, "now", nowNano)
-		return
-	}
 	if rttNano > readDeadline {
 		slog.Warn("suspiciously high RTT", "rtt_seconds", rttNano/secondNano)
 		return
@@ -428,26 +423,18 @@ func (m *measurements) updateRTT(rttNano uint64) {
 // sample evicts every older candidate at or above it, so the candidates stay
 // ascending in both age and value and [0] is always the current minimum.
 func (m *measurements) updateMinRTT(rttNano uint64, nowNano uint64) {
-	expired := 0
-	for expired < m.rttMinCount && nowNano-m.rttMinWin[expired].timeNano > rttMinTTLNano {
-		expired++
+	win := m.rttMinWin
+	for len(win) > 0 && nowNano-win[0].timeNano > rttMinTTLNano {
+		win = win[1:]
 	}
-	if expired > 0 {
-		copy(m.rttMinWin[:], m.rttMinWin[expired:m.rttMinCount])
-		m.rttMinCount -= expired
+	for len(win) > 0 && win[len(win)-1].rttNano >= rttNano {
+		win = win[:len(win)-1]
 	}
-
-	for m.rttMinCount > 0 && m.rttMinWin[m.rttMinCount-1].rttNano >= rttNano {
-		m.rttMinCount--
-	}
-
 	// When full the new sample is the largest candidate and the least needed
-	if m.rttMinCount < len(m.rttMinWin) {
-		m.rttMinWin[m.rttMinCount] = rttMinEntry{rttNano: rttNano, timeNano: nowNano}
-		m.rttMinCount++
+	if len(win) < filterLen {
+		win = append(win, rttMinEntry{rttNano: rttNano, timeNano: nowNano})
 	}
-
-	m.rttMinNano = m.rttMinWin[0].rttNano
+	m.rttMinWin, m.rttMinNano = win, win[0].rttNano
 }
 
 func (m *measurements) updateBandwidth(pkt *sendPacket, nowNano uint64) {
@@ -593,10 +580,10 @@ func (m *measurements) rttFloor() uint64 {
 	return min(m.floorCur, m.floorPrev)
 }
 
-// isCongestion is called for every acknowledged packet with the number of
-// packets its ACK showed to be lost, and says whether they call for reducing
-// the window (see queuedPackets)
-func (m *measurements) isCongestion(lost, mss uint64) bool {
+// countLoss counts every acknowledged packet and the packets its ACK showed
+// to be lost, and reports whether these call for a smaller window (see
+// queuedPackets)
+func (m *measurements) countLoss(lost, mss uint64) bool {
 	// Timed from where the event began, not from its last loss, or loss on
 	// every ACK would be one event for ever
 	event := lost > 0 && m.acked.timeNano > m.eventNano+m.srtt/2

@@ -670,9 +670,6 @@ func (c *Conn) decode(encData []byte, msgType cryptoMsgType) ([]byte, uint64, er
 func (c *Conn) encode(p *payloadHeader, userData []byte, msgType cryptoMsgType) ([]byte, error) {
 	var ct []byte
 	if msgType == initCtIdRcv {
-		if c.hs == nil {
-			return nil, errors.New("handshake is over")
-		}
 		ct = c.hs.ctIdRcv
 	}
 	encData, err := encryptPacket(msgType, c.connId, ct, c.sndKey, c.snCrypto, c.initiator, encodeProto(p, userData))
@@ -753,7 +750,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 			// data: a congestion loss reduces it, anything else grows it.
 			// Before updateMeasurements, which may end the round this ACK
 			// belongs to.
-			if c.isCongestion(uint64(lostCount), uint64(c.mtu)) {
+			if c.countLoss(uint64(lostCount), uint64(c.mtu)) {
 				c.onLoss(uint64(c.mtu), nowNano)
 			} else {
 				c.onAck(uint64(p.ack.len))
@@ -1003,7 +1000,7 @@ func (c *Conn) countRetransmission(cause retxCause, nowNano uint64) {
 	// kind there is when nothing later gets through. One found by the
 	// time threshold counts as one found by the count, and is no
 	// timeout: the RTO stays.
-	if cause.lossSentNano > c.lossEpochNano && c.isCongestion(1, uint64(c.mtu)) {
+	if cause.lossSentNano > c.lossEpochNano && c.countLoss(1, uint64(c.mtu)) {
 		c.onLoss(uint64(c.mtu), nowNano)
 	}
 	c.onRetransmit(cause.timeout)

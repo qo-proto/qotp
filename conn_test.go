@@ -1357,13 +1357,6 @@ func TestConnEncode_NilSharedSecretForData(t *testing.T) {
 	assert.Contains(t, err.Error(), "nil")
 }
 
-func TestConnEncode_InitAfterHandshake(t *testing.T) {
-	c := createTestConn(true, true)
-
-	_, err := c.encode(&payloadHeader{streamId: 0}, nil, initCtIdRcv)
-	assert.ErrorContains(t, err, "handshake is over")
-}
-
 func TestConnDecode_Data_TooSmall(t *testing.T) {
 	c := createTestConn(true, true)
 

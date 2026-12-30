@@ -11,34 +11,26 @@ import (
 // identity key the peer presents: nothing ties the key to the peer that was
 // meant. Conn.PeerPubKeyHash tells afterwards who answered.
 func (l *Listener) Dial(addr string) (*Conn, error) {
-	remoteAddr, err := resolve(addr)
-	if err != nil {
-		return nil, err
-	}
-	return l.dial(remoteAddr, nil)
+	return l.resolveAndDial(addr, nil)
 }
 
 // DialWithHash is Dial for a peer whose ID is known, from DNS for instance
 // (see Listener.PubKeyHash): the connection is made only with the peer that
 // has this ID
 func (l *Listener) DialWithHash(addr string, pubKeyHash [hashSize]byte) (*Conn, error) {
-	remoteAddr, err := resolve(addr)
+	return l.resolveAndDial(addr, pubKeyHash[:])
+}
+
+func (l *Listener) resolveAndDial(addr string, wantIdRcv []byte) (*Conn, error) {
+	udpAddr, err := net.ResolveUDPAddr("udp", addr)
 	if err != nil {
 		return nil, err
 	}
-	return l.dial(remoteAddr, pubKeyHash[:])
-}
-
-func resolve(addr string) (netip.AddrPort, error) {
-	udpAddr, err := net.ResolveUDPAddr("udp", addr)
-	if err != nil {
-		return netip.AddrPort{}, err
-	}
 	ap := udpAddr.AddrPort()
 	if !ap.IsValid() {
-		return netip.AddrPort{}, errors.New("invalid address: " + addr)
+		return nil, errors.New("invalid address: " + addr)
 	}
-	return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), nil
+	return l.dial(netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()), wantIdRcv)
 }
 
 // dial creates the connection with a new ephemeral key, whose first 8 bytes

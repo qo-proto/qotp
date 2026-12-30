@@ -133,23 +133,16 @@ func (c *udpNetworkConn) TimeoutReadNow() error {
 }
 
 func (c *udpNetworkConn) WriteToUDPAddrPort(b []byte, remoteAddr netip.AddrPort, localAddr netip.Addr, _ uint64) error {
-	var n int
 	var err error
 	if oob := srcControlMessage(localAddr); oob != nil {
-		n, _, err = c.conn.WriteMsgUDPAddrPort(b, oob, remoteAddr)
+		_, _, err = c.conn.WriteMsgUDPAddrPort(b, oob, remoteAddr)
 	} else {
-		n, err = c.conn.WriteToUDPAddrPort(b, remoteAddr)
+		_, err = c.conn.WriteToUDPAddrPort(b, remoteAddr)
 	}
 	if errors.Is(err, errMsgSize) {
 		return &tooBigError{maxPU: smallerMaxPU(pathMTU(remoteAddr, localAddr), remoteAddr, len(b)), err: err}
 	}
-	if err != nil {
-		return err
-	}
-	if n != len(b) {
-		return errors.New("short write")
-	}
-	return nil
+	return err // a datagram goes out whole or not at all
 }
 
 // tooBigError is a packet that the socket refused: it is larger than the

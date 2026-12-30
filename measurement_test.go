@@ -51,25 +51,11 @@ func TestMeasurements_New(t *testing.T) {
 // INVALID INPUT TESTS
 // =============================================================================
 
-func TestMeasurements_UpdateMeasurements_ZeroRTT(t *testing.T) {
-	conn := newTestConnection()
-
-	conn.testUpdateMeasurements(0, 1_000, 0, 1_000_000_000)
-	assert.Equal(t, uint64(0), conn.bwMax, "bandwidth should not update with zero RTT")
-}
-
 func TestMeasurements_UpdateMeasurements_ZeroBytesAcked(t *testing.T) {
 	conn := newTestConnection()
 
 	conn.testUpdateMeasurements(100_000_000, 0, 0, 1_000_000_000)
 	assert.Equal(t, uint64(0), conn.bwMax, "bandwidth should not update with zero bytes")
-}
-
-func TestMeasurements_UpdateMeasurements_ZeroNowNano(t *testing.T) {
-	conn := newTestConnection()
-
-	conn.testUpdateMeasurements(100_000_000, 1000, 0, 0)
-	assert.Equal(t, uint64(0), conn.bwMax, "bandwidth should not update with zero timestamp")
 }
 
 func TestMeasurements_UpdateMeasurements_ExtremeRTT(t *testing.T) {
@@ -578,17 +564,17 @@ func TestCongestion_NeedsQueuedPackets(t *testing.T) {
 	m.floorCur = 20 * msNano
 
 	m.srtt = 20 * msNano
-	assert.False(t, m.isCongestion(1, testMss), "round trip at its minimum")
+	assert.False(t, m.countLoss(1, testMss), "round trip at its minimum")
 
 	m.srtt = 20*msNano + 400*1000
-	assert.False(t, m.isCongestion(1, testMss), "two packets queued, and 0.4ms is timing noise")
+	assert.False(t, m.countLoss(1, testMss), "two packets queued, and 0.4ms is timing noise")
 
 	m.srtt = 22 * msNano
-	assert.True(t, m.isCongestion(1, testMss), "nine packets queued")
+	assert.True(t, m.countLoss(1, testMss), "nine packets queued")
 
 	m.cwnd = 20 * testMss
-	assert.False(t, m.isCongestion(1, testMss), "two packets queued")
-	assert.False(t, m.isCongestion(0, testMss), "nothing lost")
+	assert.False(t, m.countLoss(1, testMss), "two packets queued")
+	assert.False(t, m.countLoss(0, testMss), "nothing lost")
 }
 
 // Without a visible queue, loss is congestion once it is more than
@@ -605,7 +591,7 @@ func TestCongestion_LossRate(t *testing.T) {
 			if i%every == 0 {
 				lost = 1
 			}
-			congested = m.isCongestion(lost, testMss) || congested
+			congested = m.countLoss(lost, testMss) || congested
 		}
 		return congested
 	}
@@ -628,16 +614,16 @@ func TestCongestion_LossCredit(t *testing.T) {
 		if i%100 == 0 {
 			lost = 1
 		}
-		assert.False(t, m.isCongestion(lost, testMss))
+		assert.False(t, m.countLoss(lost, testMss))
 	}
 
 	// With one, the first loss after 100 packets is covered
 	m.srtt = 25 * msNano
 	for range 100 {
-		assert.False(t, m.isCongestion(0, testMss))
+		assert.False(t, m.countLoss(0, testMss))
 	}
-	assert.False(t, m.isCongestion(1, testMss), "covered by the credit")
-	assert.True(t, m.isCongestion(3, testMss), "more than the credit")
+	assert.False(t, m.countLoss(1, testMss), "covered by the credit")
+	assert.True(t, m.countLoss(3, testMss), "more than the credit")
 	assert.Zero(t, m.lossCredit, "a reduction clears the credit")
 }
 
@@ -646,10 +632,10 @@ func TestCongestion_JitterMargin(t *testing.T) {
 	m := newMeasurements()
 	m.cwnd, m.inFlight = 100*testMss, 100*testMss
 	m.floorCur, m.srtt = 20*msNano, 25*msNano
-	assert.True(t, m.isCongestion(1, testMss))
+	assert.True(t, m.countLoss(1, testMss))
 
 	m.rttDev = msNano
-	assert.False(t, m.isCongestion(1, testMss), "5ms is within 1.5ms + 6 x 1ms")
+	assert.False(t, m.countLoss(1, testMss), "5ms is within 1.5ms + 6 x 1ms")
 }
 
 // A probe that loses clearly more than the rounds between probes has filled
@@ -675,7 +661,7 @@ func TestProbe_LossWithoutDelay(t *testing.T) {
 			if i%every == 0 && i/every < probeLost {
 				lost = 1
 			}
-			assert.False(t, m.isCongestion(lost, testMss))
+			assert.False(t, m.countLoss(lost, testMss))
 		}
 		before = m.inflightHi
 		m.advancePhase(secondNano + 100*msNano)
@@ -1023,20 +1009,20 @@ func TestCongestion_LossRateLimitAndThePathsLoss(t *testing.T) {
 	m.acked.timeNano = secondNano
 
 	m.recent = lossCount{lost: 30, sent: 500}
-	assert.True(t, m.isCongestion(1, testMss), "6%, above 5%")
+	assert.True(t, m.countLoss(1, testMss), "6%, above 5%")
 
 	m.recent = lossCount{lost: 30, sent: 500}
 	m.persistRate, m.persistCredit = 0.04, persistCreditMin
-	assert.False(t, m.isCongestion(1, testMss), "the tests found 4%: up to 8% is the path's")
+	assert.False(t, m.countLoss(1, testMss), "the tests found 4%: up to 8% is the path's")
 
 	m.recent = lossCount{lost: 28, sent: 500}
 	m.persistRate, m.persistCredit = 0.0299, persistCreditMin
-	assert.False(t, m.isCongestion(1, testMss), "5.8% is below 2 x 2.99%")
+	assert.False(t, m.countLoss(1, testMss), "5.8% is below 2 x 2.99%")
 
 	m.recent = lossCount{lost: 30, sent: 500}
 	m.persistRate, m.persistCredit = 0.04, persistCreditMin
 	m.srtt = 30 * msNano
-	assert.True(t, m.isCongestion(1, testMss), "with a queue the limit stays")
+	assert.True(t, m.countLoss(1, testMss), "with a queue the limit stays")
 }
 
 // After slow start, a loss without a queue reduces the window once, and the
@@ -1049,15 +1035,15 @@ func TestCongestion_LossWithoutQueueIsTested(t *testing.T) {
 		m.cwnd, m.inFlight, m.inflightHi = 100*testMss, 100*testMss, 100*testMss
 		m.floorCur, m.srtt = 20*msNano, 20*msNano
 		m.acked.timeNano = secondNano
-		assert.False(t, m.isCongestion(1, testMss), "slow start ends by itself")
+		assert.False(t, m.countLoss(1, testMss), "slow start ends by itself")
 
 		m.state = ccAvoidance
-		assert.True(t, m.isCongestion(1, testMss), "the first loss without a queue")
+		assert.True(t, m.countLoss(1, testMss), "the first loss without a queue")
 		m.onLoss(testMss, m.acked.timeNano)
 		assert.Equal(t, 100*testMss*lossTestBetaPct/100, m.inflightHi)
 		assert.True(t, m.lossTest)
 		assert.Equal(t, uint64(200), m.testLen, "two windows: more than four losses' worth at the rate so far")
-		assert.False(t, m.isCongestion(1, testMss), "reduced already: now it is watched")
+		assert.False(t, m.countLoss(1, testMss), "reduced already: now it is watched")
 		m.acked.timeNano += m.srtt + 1 // what was sent before the reduction is not part of the test
 		return &m
 	}
@@ -1070,7 +1056,7 @@ func TestCongestion_LossWithoutQueueIsTested(t *testing.T) {
 		if i%50 == 25 {
 			lost = 1
 		}
-		assert.False(t, m.isCongestion(lost, testMss))
+		assert.False(t, m.countLoss(lost, testMss))
 	}
 	assert.False(t, m.lossTest)
 	assert.InDelta(t, 0.01, m.persistRate, 0.001, "half of the 2% found, half of the 0 before")
@@ -1083,7 +1069,7 @@ func TestCongestion_LossWithoutQueueIsTested(t *testing.T) {
 		if i%12 == 0 {
 			lost = 1
 		}
-		if m.isCongestion(lost, testMss) {
+		if m.countLoss(lost, testMss) {
 			break
 		}
 		tolerated += int(lost)
@@ -1094,11 +1080,11 @@ func TestCongestion_LossWithoutQueueIsTested(t *testing.T) {
 	// The loss stops
 	m = start()
 	for range uint64(200) {
-		assert.False(t, m.isCongestion(0, testMss))
+		assert.False(t, m.countLoss(0, testMss))
 	}
 	assert.False(t, m.lossTest)
 	assert.Zero(t, m.persistRate)
-	assert.True(t, m.isCongestion(1, testMss), "it was congestion, and so is the next")
+	assert.True(t, m.countLoss(1, testMss), "it was congestion, and so is the next")
 }
 
 // The flow's own probe would bring back what a rate limit dropped: a test
@@ -1133,7 +1119,7 @@ func TestCongestion_LossEvents(t *testing.T) {
 	// A run of 20 lost packets, reported over 5 ACKs 1ms apart
 	for range 5 {
 		m.acked.timeNano += msNano
-		m.isCongestion(4, testMss)
+		m.countLoss(4, testMss)
 	}
 	assert.Equal(t, uint64(20), m.path.lost)
 	assert.Equal(t, uint64(1), m.path.events, "one burst")
@@ -1143,7 +1129,7 @@ func TestCongestion_LossEvents(t *testing.T) {
 	m.acked.timeNano += 100 * msNano
 	for range 200 {
 		m.acked.timeNano += msNano
-		m.isCongestion(1, testMss)
+		m.countLoss(1, testMss)
 	}
 	assert.Equal(t, uint64(1+19), m.path.events, "one per 11ms, not one for all")
 }
@@ -1170,7 +1156,7 @@ func TestCongestion_LossTestSizedByEvents(t *testing.T) {
 			if i%8000 >= 4000 && i%8000 < 4005 && i/8000 < runs {
 				lost = 4
 			}
-			assert.False(t, m.isCongestion(lost, testMss), "a test: the reduction is made")
+			assert.False(t, m.countLoss(lost, testMss), "a test: the reduction is made")
 		}
 		return m.persistRate
 	}
@@ -1188,7 +1174,7 @@ func TestCongestion_QueueAtPeak(t *testing.T) {
 
 	m.srtt = 20*msNano + 1000*1000
 	assert.True(t, m.queueShows(), "1.0ms of a range of 1.2ms")
-	assert.True(t, m.isCongestion(1, testMss))
+	assert.True(t, m.countLoss(1, testMss))
 
 	m.srtt = 20*msNano + 600*1000
 	assert.False(t, m.queueShows(), "the middle of the range: where random loss falls")
@@ -1250,7 +1236,7 @@ func TestCongestion_QueueWhenThePacketWasSent(t *testing.T) {
 	}
 
 	m := start()
-	assert.True(t, m.isCongestion(1, testMss))
+	assert.True(t, m.countLoss(1, testMss))
 	assert.True(t, m.lossTestCut, "no queue then or now: a rate limit, or the path's own loss")
 
 	m = start()
@@ -1259,7 +1245,7 @@ func TestCongestion_QueueWhenThePacketWasSent(t *testing.T) {
 	m.srttRound = 100 * msNano
 	assert.False(t, m.queueShows())
 	assert.True(t, m.queueShowed())
-	assert.True(t, m.isCongestion(1, testMss))
+	assert.True(t, m.countLoss(1, testMss))
 	assert.False(t, m.lossTestCut)
 	m.onLoss(testMss, m.acked.timeNano)
 	assert.Equal(t, 100*testMss*inflightBetaPct/100, m.inflightHi)
@@ -1353,7 +1339,7 @@ func TestCongestion_LossThatDoesNotFollowTheQueue(t *testing.T) {
 		m.queue = lossCount{lost: queueLost, sent: queueSent}
 		m.persistCredit = 5 // the path's loss, as the tests found it
 		assert.True(t, m.queueShows())
-		return m.isCongestion(1, testMss), &m
+		return m.countLoss(1, testMss), &m
 	}
 
 	r, m := run(20, 2000)
@@ -1370,7 +1356,7 @@ func TestCongestion_LossThatDoesNotFollowTheQueue(t *testing.T) {
 	m.onLoss(testMss, m.acked.timeNano)
 	assert.Equal(t, uint64(5000), m.clear.sent)
 	m.clear.sent = correlationWindowPackets - m.queue.sent - 1
-	m.isCongestion(0, testMss)
+	m.countLoss(0, testMss)
 	assert.InDelta(t, correlationWindowPackets/2, m.queue.sent+m.clear.sent, 1)
 }
 

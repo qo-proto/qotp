@@ -100,37 +100,22 @@ func (m *linkedMap[K, V]) remove(key K) (V, bool) {
 	return node.value, true
 }
 
-// replace renames a key in place. Fails if oldKey is missing or newKey taken.
-func (m *linkedMap[K, V]) replace(oldKey K, newKey K, value V) bool {
-	oldNode, oldExists := m.items[oldKey]
-	if !oldExists {
-		return false
-	}
-
-	if oldKey == newKey {
-		oldNode.value = value
-		return true
-	}
-
-	if _, newExists := m.items[newKey]; newExists {
-		return false
-	}
-
-	oldNode.key = newKey
-	oldNode.value = value
+// replace puts a new key and its value in the place of an old one. The old
+// key has to be there, and the new one must not.
+func (m *linkedMap[K, V]) replace(oldKey K, newKey K, value V) {
+	node := m.items[oldKey]
 	delete(m.items, oldKey)
-	m.items[newKey] = oldNode
-
-	return true
+	node.key, node.value = newKey, value
+	m.items[newKey] = node
 }
 
 // =============================================================================
 // Traversal
 // =============================================================================
 
-// entry is n's key and value, false for a sentinel or nil
+// entry is n's key and value, false for a sentinel
 func (m *linkedMap[K, V]) entry(n *lmNode[K, V]) (k K, v V, ok bool) {
-	if n == nil || n == m.head || n == m.tail {
+	if n == m.head || n == m.tail {
 		return k, v, false
 	}
 	return n.key, n.value, true
@@ -138,19 +123,9 @@ func (m *linkedMap[K, V]) entry(n *lmNode[K, V]) (k K, v V, ok bool) {
 
 func (m *linkedMap[K, V]) first() (K, V, bool) { return m.entry(m.head.next) }
 
-func (m *linkedMap[K, V]) prev(key K) (K, V, bool) {
-	if node := m.items[key]; node != nil {
-		return m.entry(node.prev)
-	}
-	return m.entry(nil)
-}
-
-func (m *linkedMap[K, V]) next(key K) (K, V, bool) {
-	if node := m.items[key]; node != nil {
-		return m.entry(node.next)
-	}
-	return m.entry(nil)
-}
+// prev and next are the neighbours of a key that is in the map
+func (m *linkedMap[K, V]) prev(key K) (K, V, bool) { return m.entry(m.items[key].prev) }
+func (m *linkedMap[K, V]) next(key K) (K, V, bool) { return m.entry(m.items[key].next) }
 
 // =============================================================================
 // sharedLinkedMap - locked wrapper for maps shared across goroutines
