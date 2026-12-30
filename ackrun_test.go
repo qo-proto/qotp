@@ -63,8 +63,8 @@ func TestAckRun_SenderRetires(t *testing.T) {
 	sb := newSendBuffer(1 << 20)
 	sb.queueData(1, make([]byte, 40))
 	for i := 0; i < 10; i++ {
-		_, off, _ := sb.readyToSend(1, nil, 4+calcDataOverhead(nil, 0), true)
-		sb.markSent(1, off, 4, 50, uint64(i+1), ackState{})
+		_, off, _ := sendNext(sb, 1, nil, 4+calcDataOverhead(nil, 0), true)
+		markSent(sb, 1, off, 4, 50, uint64(i+1), ackState{})
 	}
 	// Packets at 0..36, 4 bytes each. ACK for 32: the 14 bytes below received
 	pkt, lost, retired := sb.acknowledgeRange(&ack{streamId: 1, offset: 32, len: 4, run: 14}, 0, 0, 0, 100)

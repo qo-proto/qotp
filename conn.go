@@ -863,12 +863,12 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	if err != nil {
 		return 0, 0, err
 	}
-	if r.data != nil {
+	if r.pkt != nil {
 		c.countRetransmission(r.retxCause, nowNano)
 		if isBlockedByRwnd {
-			c.closedRetxBytes += len(r.data)
+			c.closedRetxBytes += len(r.pkt.data)
 		}
-		return c.encodeAndWrite(s, ack, r.data, r.offset, r.isClose, nowNano, false)
+		return c.encodeAndWrite(s, ack, r.pkt, r.offset, nowNano, false)
 	}
 
 	// The window is only learned from ACKs, and a peer with nothing to
@@ -893,10 +893,11 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// room wakes the loop.
 	if c.dataInFlight+c.mtu > int(c.cwnd) && c.dataInFlight > 0 {
 		c.heldByWindow = true // see encodeAndWrite
-	} else if data, offset, isClose := c.snd.readyToSend(s.streamID, ack, sizes.newData, !s.unreliable.Load()); data != nil {
-		n, waitNano, err := c.encodeAndWrite(s, ack, data, offset, isClose, nowNano, true)
-		if err == nil && sizes.newData != sizes.resend && c.snd.markProbe(s.streamID, offset, uint16(len(data)), sizes.proven) {
-			c.mtuProbeOut = true
+	} else if pkt, offset := c.snd.readyToSend(s.streamID, ack, sizes.newData, !s.unreliable.Load()); pkt != nil {
+		n, waitNano, err := c.encodeAndWrite(s, ack, pkt, offset, nowNano, true)
+		// An MTU probe: larger than the path has carried
+		if err == nil && sizes.newData != sizes.resend && pkt.needsReTx && int(pkt.wireLen) > sizes.proven {
+			pkt.mtuProbe, c.mtuProbeOut = true, true
 		}
 		return n, waitNano, err
 	}
@@ -909,8 +910,10 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// with a stream header proves Snd and finishes the handshake there, as
 	// InitCtIdRcv would (see finishHandshake). With no data in flight a
 	// probe does it, retransmitted like data until Rcv answers.
-	if c.phase == phaseConfirmed && c.dataInFlight == 0 && c.snd.trackProbe(s.streamID) {
-		return c.encodeAndWrite(s, nil, []byte{}, c.snd.getSendOffset(s.streamID), false, nowNano, false)
+	if c.phase == phaseConfirmed && c.dataInFlight == 0 {
+		if probe := c.snd.trackProbe(s.streamID); probe != nil {
+			return c.encodeAndWrite(s, nil, probe, c.snd.getSendOffset(s.streamID), nowNano, false)
+		}
 	}
 
 	// The peer's view of our window is stale: it is blocked on a value that
@@ -1015,7 +1018,7 @@ func (c *Conn) flushFinished(nowNano uint64) (uint64, bool, error) {
 		return minDeadline, true, nil
 	}
 	// An ACK alone names its stream itself: the packet belongs to none
-	_, pacingNano, err := c.encodeAndWrite(&Stream{conn: c}, ack, nil, 0, false, nowNano, false)
+	_, pacingNano, err := c.encodeAndWrite(&Stream{conn: c}, ack, nil, 0, nowNano, false)
 	return pacingNano, true, err
 }
 
@@ -1091,7 +1094,14 @@ func (c *Conn) payloadHeader(s *Stream, ack *ack, offset uint64, isClose bool) *
 	return p
 }
 
-func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint64, isClose bool, nowNano uint64, trackInFlight bool) (int, uint64, error) {
+// encodeAndWrite sends one packet: pkt with its data, or without one an ACK or
+// the window alone
+func (c *Conn) encodeAndWrite(s *Stream, ack *ack, pkt *sendPacket, offset uint64, nowNano uint64, trackInFlight bool) (int, uint64, error) {
+	var userData []byte
+	var isClose bool
+	if pkt != nil {
+		userData, isClose = pkt.data, pkt.isClose
+	}
 	p := c.payloadHeader(s, ack, offset, isClose)
 	encData, err := c.encode(p, userData, data)
 	if err != nil {
@@ -1099,7 +1109,7 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint6
 	}
 	err = c.listener.localConn.WriteToUDPAddrPort(encData, c.remoteAddr, c.localAddr, nowNano)
 	// A packet too big for the path is sent again in smaller ones (see
-	// markRefused). One of conservativeMTU cannot be: QOTP needs a path that
+	// below). One of conservativeMTU cannot be: QOTP needs a path that
 	// carries that much.
 	var tooBig *tooBigError
 	refused := errors.As(err, &tooBig) && len(encData) > conservativeMTU
@@ -1114,11 +1124,13 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint6
 	// makes an RTT sample short, and the min filter keeps a short sample
 	// for its whole TTL. Erring early only inflates a sample, which the
 	// filter discards.
-	if userData != nil {
-		c.snd.markSent(s.streamID, offset, uint16(len(userData)), uint16(len(encData)), nowNano, c.acked)
+	if pkt != nil {
+		c.snd.markSent(pkt, len(encData), nowNano, c.acked)
 	}
 	if refused {
-		c.snd.markRefused(s.streamID, offset, uint16(len(userData)))
+		// It never left: due again as soon as it is the oldest original,
+		// split to the MTU as it is now, and no sign of congestion
+		pkt.sentTimeNano, pkt.mtuProbe = 0, true
 	}
 
 	c.rwndAnnounceDue = false // every packet carries the window
@@ -1168,8 +1180,9 @@ func (c *Conn) sendControlPacket(s *Stream, ack *ack, nowNano uint64) (int, uint
 	// the pacing gate. The same while our maxPU is still due: only a
 	// packet with a stream header is acknowledged, and so tells us that the
 	// value arrived. An ACK that goes alone meanwhile carries it too.
-	if (c.srtt == 0 || c.maxPUDue) && c.snd.trackProbe(s.streamID) {
-		return c.encodeAndWrite(s, ack, []byte{}, offset, false, nowNano, false)
+	var probe *sendPacket
+	if c.srtt == 0 || c.maxPUDue {
+		probe = c.snd.trackProbe(s.streamID)
 	}
-	return c.encodeAndWrite(s, ack, nil, offset, false, nowNano, false)
+	return c.encodeAndWrite(s, ack, probe, offset, nowNano, false)
 }

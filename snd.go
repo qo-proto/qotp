@@ -86,9 +86,8 @@ type retxLimits struct {
 // yet, and dueNano is when the next one is, 0 if none is waiting: the loop
 // must wake for it, as nothing else may come
 type retransmission struct {
-	data    []byte
-	offset  uint64
-	isClose bool
+	pkt    *sendPacket
+	offset uint64
 	retxCause
 	dueNano uint64
 }
@@ -147,16 +146,14 @@ func (t *transmitBuffer) inFlightRemove(key packetKey) {
 // reserveZeroPayloadKey claims the slot for a zero-payload packet (ping or
 // ACK probe) at the send offset. All zero-payload packets at one offset share
 // a key, so at most one may be outstanding, and a pending close owns it.
-func (t *transmitBuffer) reserveZeroPayloadKey() (packetKey, bool) {
-	if t.closeAtOffset != nil {
-		return 0, false
-	}
+func (t *transmitBuffer) reserveZeroPayloadKey() *sendPacket {
 	key := createPacketKey(t.bytesSentOffset, 0)
-	if _, exists := t.byOffset.get(key); exists {
-		return 0, false
+	if _, exists := t.byOffset.get(key); exists || t.closeAtOffset != nil {
+		return nil
 	}
-	t.inFlightAdd(key, &sendPacket{})
-	return key, true
+	pkt := &sendPacket{data: []byte{}}
+	t.inFlightAdd(key, pkt)
+	return pkt
 }
 
 // =============================================================================
@@ -180,16 +177,15 @@ func (sb *sender) queueData(streamID uint32, userData []byte) int {
 
 // trackProbe reserves the zero-payload key for an ACK probe; a pending ping
 // takes precedence
-func (sb *sender) trackProbe(streamID uint32) bool {
+func (sb *sender) trackProbe(streamID uint32) *sendPacket {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 
 	stream := sb.getOrCreateStream(streamID)
 	if stream.pingRequested {
-		return false
+		return nil
 	}
-	_, ok := stream.reserveZeroPayloadKey()
-	return ok
+	return stream.reserveZeroPayloadKey()
 }
 
 func (sb *sender) queuePing(streamID uint32) {
@@ -203,71 +199,43 @@ func (sb *sender) queuePing(streamID uint32) {
 // =============================================================================
 
 // readyToSend moves the next packet from queued to in flight; nil if none
-func (sb *sender) readyToSend(streamID uint32, ack *ack, mtu int, reliable bool) (
-	data []byte, offset uint64, isClose bool) {
-
+func (sb *sender) readyToSend(streamID uint32, ack *ack, mtu int, reliable bool) (pkt *sendPacket, offset uint64) {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 
 	stream := sb.streams[streamID]
 	if stream == nil {
-		return nil, 0, false
+		return nil, 0
 	}
+	offset = stream.bytesSentOffset
 
 	// A ping is dropped if the zero-payload key is taken by a FIN or an
 	// ACK probe, whose ACK would otherwise be attributed to the ping
 	if stream.pingRequested {
 		stream.pingRequested = false
-		if key, ok := stream.reserveZeroPayloadKey(); ok {
-			return []byte{}, key.offset(), false
+		if pkt := stream.reserveZeroPayloadKey(); pkt != nil {
+			return pkt, offset
 		}
 	}
 
-	if len(stream.queuedData) > 0 {
-		return sb.sendQueuedData(stream, ack, mtu, reliable)
-	}
-
-	// Standalone FIN
-	if stream.closeAtOffset != nil &&
-		stream.bytesSentOffset >= *stream.closeAtOffset &&
-		!stream.closeSent {
-
-		closeKey := createPacketKey(stream.bytesSentOffset, 0)
-		if _, ok := stream.byOffset.get(closeKey); ok {
-			return nil, 0, false
+	data := stream.queuedData
+	if len(data) == 0 {
+		// Standalone FIN
+		if _, taken := stream.byOffset.get(createPacketKey(offset, 0)); taken || stream.closeAtOffset == nil || stream.closeSent {
+			return nil, 0
 		}
-
-		stream.closeSent = true
-		stream.inFlightAdd(closeKey, &sendPacket{data: []byte{}, isClose: true, needsReTx: true})
-		return []byte{}, closeKey.offset(), true
+		data = []byte{}
 	}
+	data = data[:min(len(data), mtu-calcDataOverhead(ack, offset))]
+	stream.queuedData = stream.queuedData[len(data):]
+	stream.bytesSentOffset += uint64(len(data))
 
-	return nil, 0, false
-}
-
-func (sb *sender) sendQueuedData(stream *transmitBuffer, ack *ack, mtu int, reliable bool) (
-	data []byte, offset uint64, isClose bool) {
-
-	maxData := mtu - calcDataOverhead(ack, stream.bytesSentOffset)
-	length := min(uint64(maxData), uint64(len(stream.queuedData)))
-	data = stream.queuedData[:length]
-	key := createPacketKey(stream.bytesSentOffset, uint16(length))
-
-	if stream.closeAtOffset != nil {
-		packetEnd := stream.bytesSentOffset + length
-		if packetEnd >= *stream.closeAtOffset {
-			isClose = true
-			stream.closeSent = true
-		}
-	}
-
+	isClose := stream.closeAtOffset != nil && stream.bytesSentOffset >= *stream.closeAtOffset
+	stream.closeSent = stream.closeSent || isClose
 	// Close always retransmits
-	needsReTx := isClose || (len(data) > 0 && reliable)
-	stream.inFlightAdd(key, &sendPacket{data: data, isClose: isClose, needsReTx: needsReTx})
-	stream.queuedData = stream.queuedData[length:]
-	stream.bytesSentOffset += length
-
-	return data, key.offset(), isClose
+	pkt = &sendPacket{data: data, isClose: isClose, needsReTx: isClose || reliable}
+	stream.inFlightAdd(createPacketKey(offset, uint16(len(data))), pkt)
+	return pkt, offset
 }
 
 // =============================================================================
@@ -361,7 +329,7 @@ func (sb *sender) readyToRetransmit(streamID uint32, ack *ack, limits retxLimits
 	r.offset = key.offset()
 	next := min(gen+1, int(maxRetry)) // the last generation is where it stays
 	if maxData := mtu - calcDataOverhead(ack, key.offset()); len(pkt.data) > maxData {
-		r.data = sb.splitAndRetransmit(stream, gen, next, key, pkt, maxData, nowNano)
+		r.pkt = sb.splitAndRetransmit(stream, gen, next, key, pkt, maxData, nowNano)
 		return r, nil
 	}
 	stream.inFlight[gen].remove(key)
@@ -369,7 +337,7 @@ func (sb *sender) readyToRetransmit(streamID uint32, ack *ack, limits retxLimits
 	pkt.sentCount++
 	pkt.ackGap = 0
 	stream.inFlight[next].put(key, pkt)
-	r.data, r.isClose = pkt.data, pkt.isClose
+	r.pkt = pkt
 	return r, nil
 }
 
@@ -409,15 +377,12 @@ func (sb *sender) retransmitTime(p *sendPacket, gen int, moreToSend bool, limits
 func (sb *sender) splitAndRetransmit(
 	stream *transmitBuffer, gen, next int, key packetKey, pkt *sendPacket,
 	maxData int, nowNano uint64,
-) []byte {
-
-	leftData := pkt.data[:maxData]
-	rightData := pkt.data[maxData:]
+) *sendPacket {
 
 	// Left part goes out now; the right part keeps its stamp and generation
 	leftKey := createPacketKey(key.offset(), uint16(maxData))
 	left := &sendPacket{
-		data:         leftData,
+		data:         pkt.data[:maxData],
 		sentTimeNano: nowNano,
 		sentCount:    pkt.sentCount + 1,
 		knownLost:    pkt.knownLost,
@@ -427,15 +392,15 @@ func (sb *sender) splitAndRetransmit(
 	}
 	stream.inFlight[next].put(leftKey, left)
 
-	rightKey := createPacketKey(key.offset()+uint64(maxData), uint16(len(rightData)))
-	pkt.data = rightData
+	pkt.data = pkt.data[maxData:]
+	rightKey := createPacketKey(key.offset()+uint64(maxData), uint16(len(pkt.data)))
 	pkt.shrunk = true
 	stream.inFlight[gen].replace(key, rightKey, pkt)
 	// In offset order the two take the place of the one
 	stream.byOffset.replace(key, leftKey, left)
 	stream.byOffset.insertAfter(stream.byOffset.items[leftKey], rightKey, pkt)
 
-	return leftData
+	return left
 }
 
 // drainExpiredBestEffort drops best-effort packets (unreliable data, pings)
@@ -575,60 +540,20 @@ func (sb *sender) retireRun(stream *transmitBuffer, acked packetKey, run, nowNan
 	return retired
 }
 
-// markProbe marks the packet just sent as an MTU probe if it is larger than
-// the path has carried and will be retransmitted
-func (sb *sender) markProbe(streamID uint32, offset uint64, length uint16, proven int) bool {
-	sb.mu.Lock()
-	defer sb.mu.Unlock()
-	if stream := sb.streams[streamID]; stream != nil {
-		if pkt, ok := stream.byOffset.get(createPacketKey(offset, length)); ok && pkt.needsReTx && int(pkt.wireLen) > proven {
-			pkt.mtuProbe = true
-			return true
-		}
-	}
-	return false
-}
-
-// markRefused marks the packet just sent as one that never left, as it is too
-// big for the path: it is due again as soon as it is the oldest original,
-// split to the MTU as it is now, and like a lost probe it is no sign of
-// congestion
-func (sb *sender) markRefused(streamID uint32, offset uint64, length uint16) {
-	sb.mu.Lock()
-	defer sb.mu.Unlock()
-	if stream := sb.streams[streamID]; stream != nil {
-		if pkt, ok := stream.byOffset.get(createPacketKey(offset, length)); ok {
-			pkt.sentTimeNano, pkt.mtuProbe = 0, true
-		}
-	}
-}
-
 // markSent stamps the packet once it is built and written
-func (sb *sender) markSent(streamID uint32, offset uint64, length, wireLen uint16, nowNano uint64, acked ackState) {
-	sb.mu.Lock()
-	defer sb.mu.Unlock()
-
-	stream := sb.streams[streamID]
-	if stream == nil {
-		return
+func (sb *sender) markSent(pkt *sendPacket, wireLen int, nowNano uint64, acked ackState) {
+	if pkt.sentCount == 0 {
+		sb.sentNano = nowNano
 	}
-
-	key := createPacketKey(offset, length)
-	if pkt, ok := stream.byOffset.get(key); ok {
-		if pkt.sentCount == 0 {
-			sb.sentNano = nowNano
-		}
-		pkt.sentTimeNano = nowNano
-		pkt.wireLen = wireLen
-		// No ACK yet: anchor the intervals at this send
-		if acked.timeNano == 0 {
-			acked.timeNano = nowNano
-		}
-		if acked.sentNano == 0 {
-			acked.sentNano = nowNano
-		}
-		pkt.ackedAtSend = acked
+	pkt.sentTimeNano, pkt.wireLen = nowNano, uint16(wireLen)
+	// No ACK yet: anchor the intervals at this send
+	if acked.timeNano == 0 {
+		acked.timeNano = nowNano
 	}
+	if acked.sentNano == 0 {
+		acked.sentNano = nowNano
+	}
+	pkt.ackedAtSend = acked
 }
 
 // =============================================================================

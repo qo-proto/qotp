@@ -1821,13 +1821,13 @@ func TestConn_MaxPU_ChangePropagates(t *testing.T) {
 	c.rcvWndSize = rcvBufferCapacity
 
 	s := c.Stream(0)
-	_, _, err := c.encodeAndWrite(s, nil, []byte("one"), 0, false, 1000, false)
+	_, _, err := c.encodeAndWrite(s, nil, &sendPacket{data: []byte("one")}, 0, 1000, false)
 	assert.NoError(t, err)
 
 	// A changed maxPU is advertised on the very next packet; there is
 	// no latch to reset.
 	c.listener.maxPU = 1300
-	_, _, err = c.encodeAndWrite(s, nil, []byte("two"), 3, false, 2000, false)
+	_, _, err = c.encodeAndWrite(s, nil, &sendPacket{data: []byte("two")}, 3, 2000, false)
 	assert.NoError(t, err)
 	assert.Equal(t, 2, connPair.nrOutgoingPacketsSender())
 }
@@ -1839,8 +1839,8 @@ func TestConn_ProcessIncomingPayload_AckOnlyNoPhantomStream(t *testing.T) {
 	// Send something so the ACK references a real send stream (7)
 	s := c.getOrCreateStream(7)
 	c.snd.queueData(7, []byte("data"))
-	c.snd.readyToSend(7, nil, 1000, true)
-	c.snd.markSent(7, 0, 4, 44, 1_000_000_000, ackState{})
+	pkt, _ := c.snd.readyToSend(7, nil, 1000, true)
+	c.snd.markSent(pkt, 44, 1_000_000_000, ackState{})
 
 	// An ACK-only packet: no stream header, so streamId defaults to 0
 	p := &payloadHeader{ack: &ack{streamId: 7, offset: 0, len: 4}}
@@ -2203,7 +2203,7 @@ func TestConn_AckProbe_StandsDownOnKeyCollision(t *testing.T) {
 			s := c.Stream(0)
 			tc.setup(c)
 
-			assert.False(t, c.snd.trackProbe(0), "probe must not claim an occupied key")
+			assert.Nil(t, c.snd.trackProbe(0), "probe must not claim an occupied key")
 			_, _, err := c.sendControlPacket(s, &ack{streamId: 0, offset: 0, len: 1}, 1000)
 			assert.NoError(t, err)
 		})
@@ -2213,8 +2213,8 @@ func TestConn_AckProbe_StandsDownOnKeyCollision(t *testing.T) {
 // Only one probe may be outstanding, for the same key-collision reason.
 func TestConn_AckProbe_OnlyOneOutstanding(t *testing.T) {
 	c := createTestConn(true, true)
-	assert.True(t, c.snd.trackProbe(0), "first probe is recorded")
-	assert.False(t, c.snd.trackProbe(0), "second probe must not overwrite the first")
+	assert.NotNil(t, c.snd.trackProbe(0), "first probe is recorded")
+	assert.Nil(t, c.snd.trackProbe(0), "second probe must not overwrite the first")
 }
 
 // =============================================================================
@@ -2449,9 +2449,9 @@ func TestConn_EmptyPacket_AckedOnEveryArrival(t *testing.T) {
 func TestConn_DuplicateAck_CountedOnce_StillCarriesWindow(t *testing.T) {
 	c := createTestConn(true, true)
 	c.snd.queueData(1, []byte("hello"))
-	dataOut, offset, _ := c.snd.readyToSend(1, nil, 1200, true)
-	assert.Len(t, dataOut, 5)
-	c.snd.markSent(1, offset, 5, 60, 1, ackState{})
+	pkt, offset := c.snd.readyToSend(1, nil, 1200, true)
+	assert.Len(t, pkt.data, 5)
+	c.snd.markSent(pkt, 60, 1, ackState{})
 	c.dataInFlight = 5
 
 	mk := func(wnd uint64) (*payloadHeader, []byte) {
