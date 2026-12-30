@@ -54,10 +54,7 @@ type sender struct {
 	lastAckNano   uint64
 	ackedSentNano uint64
 	sentNano      uint64
-	// When the next packet in flight is due for retransmission, 0 if none:
-	// the loop must wake for it, as nothing else may come
-	dueNano uint64
-	mu      sync.Mutex
+	mu            sync.Mutex
 }
 
 // retxCause is why readyToRetransmit sent a packet again: its RTO ran out,
@@ -71,6 +68,29 @@ type retxCause struct {
 	lossSentNano uint64
 	// An MTU probe's first loss; overtaken: packets sent after it got through
 	probeLost, probeOvertaken bool
+}
+
+// retxLimits is what the connection allows a retransmission
+type retxLimits struct {
+	mtu, probeMtu int // probeMtu: for a packet close to giving up (see mtuProbeLastAttempts)
+	rtoNano       uint64
+	rtoBackoff    uint   // every packet waits at least that many doublings, however often it has been sent itself
+	lossDelayNano uint64 // the time threshold, 0 before an RTT sample
+	// The peer's window is closed, and it has room for so many bytes that
+	// are out of order (see readyToRetransmit)
+	windowClosed bool
+	closedBudget int
+}
+
+// retransmission is the packet to send again and why; without data none is due
+// yet, and dueNano is when the next one is, 0 if none is waiting: the loop
+// must wake for it, as nothing else may come
+type retransmission struct {
+	data    []byte
+	offset  uint64
+	isClose bool
+	retxCause
+	dueNano uint64
 }
 
 func newSendBuffer(capacity int) *sender {
@@ -262,32 +282,25 @@ func (sb *sender) sendQueuedData(stream *transmitBuffer, ack *ack, mtu int, reli
 // =============================================================================
 
 // readyToRetransmit returns the oldest expired reliable packet, split if the
-// MTU shrank. A packet close to giving up goes out at probeMtu (see
-// mtuProbeLastAttempts). rtoBackoff is the connection's: a packet waits at least
-// that many doublings, however often it has been sent itself. lossDelayNano
-// is the time threshold, 0 before an RTT sample.
+// MTU shrank.
 //
-// While the peer's window is closed (closedBudget >= 0; -1 when open) the
-// lowest in-flight offset is always eligible: the peer accepts in-order data
-// even when full, and it is either that or a duplicate whose ACK was lost.
-// Anything above it is out of order there and fits only in the peer's free
-// space: it is eligible while it fits in closedBudget, what the peer last
-// reported free less what was retransmitted into it since (see Conn); the
-// rest is held with its expiry and attempt count intact until the window
-// opens. A full peer can therefore never exhaust the retries, and the gap
-// filler always goes out. Lowest-only alone repairs one hole per round trip,
-// which after a burst of thousands of losses stalls the connection.
-func (sb *sender) readyToRetransmit(
-	streamID uint32, ack *ack, mtu, probeMtu int,
-	baseRTO uint64, rtoBackoff uint, lossDelayNano, nowNano uint64, closedBudget int) (
-	data []byte, offset uint64, isClose bool, cause retxCause, err error) {
-
+// While the peer's window is closed the lowest in-flight offset is always
+// eligible: the peer accepts in-order data even when full, and it is either
+// that or a duplicate whose ACK was lost. Anything above it is out of order
+// there and fits only in the peer's free space: it is eligible while it fits
+// in closedBudget, what the peer last reported free less what was
+// retransmitted into it since (see Conn); the rest is held with its expiry
+// and attempt count intact until the window opens. A full peer can therefore
+// never exhaust the retries, and the gap filler always goes out. Lowest-only
+// alone repairs one hole per round trip, which after a burst of thousands of
+// losses stalls the connection.
+func (sb *sender) readyToRetransmit(streamID uint32, ack *ack, limits retxLimits, nowNano uint64) (r retransmission, err error) {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 
 	stream := sb.streams[streamID]
 	if stream == nil {
-		return nil, 0, false, cause, nil
+		return r, nil
 	}
 
 	lowest := stream.lowestInFlightOffset()
@@ -298,7 +311,6 @@ func (sb *sender) readyToRetransmit(
 	var key packetKey
 	var pkt *sendPacket
 	timeLost := false
-	sb.dueNano = 0
 	for g, m := range stream.inFlight {
 		k, p, ok := m.first()
 		// Step past best-effort entries (generation 0 only, never
@@ -307,53 +319,23 @@ func (sb *sender) readyToRetransmit(
 		for ok && !p.needsReTx {
 			k, p, ok = m.next(k)
 		}
-		if !ok || (closedBudget >= 0 && k.offset() != lowest && len(p.data) > closedBudget) {
+		if !ok || (limits.windowClosed && k.offset() != lowest && len(p.data) > limits.closedBudget) {
 			continue
 		}
-		rtoWithBackoff := backoff(baseRTO, max(uint(g), rtoBackoff))
-		fastRetx := g == 0 && p.ackGap >= fastRetxThreshold
-		// ACKs come in sending order. Until one comes for a packet sent
-		// after this one, the ACKs before it are late and its timer runs
-		// from the last of them, as TCP's restarts with every ACK (RFC 6298
-		// 5.3): another flow's burst can add more than the RTO's margin, and
-		// timers run from the send time would all expire behind it. Once
-		// overtaken, with nothing sent after it, or as a retransmit, a
-		// packet is timed by itself.
-		start := p.sentTimeNano
-		overtaken := p.ackGap > 0 || p.sentTimeNano < sb.ackedSentNano
-		if g == 0 && !overtaken && p.sentTimeNano < sb.sentNano {
-			start = max(start, sb.lastAckNano)
-		}
-		// The time threshold (RFC 9002 6.1.2, RACK): a packet that a packet
-		// sent after it has overtaken, still unACKed a round trip and the
-		// reorder window after it went out, is lost. The count above needs
-		// packets sent after it, and at the end of a transfer there are none:
-		// it would wait for its RTO, and the next for a doubled one. Only
-		// there: while data waits to be sent, the count works, and the
-		// threshold also ending a burst early made a window cut on burst loss
-		// twice as likely to stick.
-		late := uint64(0)
-		if overtaken && lossDelayNano > 0 && !fastRetx && len(stream.queuedData) == 0 {
-			late = p.sentTimeNano + lossDelayNano
-		}
-		lost := late > 0 && nowNano >= late
-		if !fastRetx && !lost && (start >= nowNano || nowNano-start <= rtoWithBackoff) {
-			due := start + rtoWithBackoff + 1
-			if late > 0 {
-				due = min(due, late)
+		due, late := sb.retransmitTime(p, g, len(stream.queuedData) > 0, limits)
+		if nowNano < due {
+			if r.dueNano == 0 || due < r.dueNano {
+				r.dueNano = due
 			}
-			if sb.dueNano == 0 || due < sb.dueNano {
-				sb.dueNano = due
-			}
-			continue // not expired yet
+			continue
 		}
 		if pkt == nil || p.sentTimeNano < pkt.sentTimeNano {
 			gen, key, pkt = g, k, p
-			timeLost = lost
+			timeLost = late > 0 && nowNano >= late
 		}
 	}
 	if pkt == nil {
-		return nil, 0, false, cause, nil
+		return r, nil
 	}
 
 	// Out of attempts: a peer that has acknowledged nothing yet is not there,
@@ -362,42 +344,77 @@ func (sb *sender) readyToRetransmit(
 	// peer silent for readDeadline ends the connection (see Flush), as QUIC's
 	// idle timeout does.
 	if pkt.sentCount >= maxRetry && sb.lastAckNano == 0 {
-		return nil, 0, false, cause, errors.New("max retry attempts exceeded")
-	}
-	next := min(gen+1, int(maxRetry)) // the last generation is where it stays
-	// A retransmit lost again is the loss already answered, as in TCP (RFC
-	// 5681: ssthresh is held on repeated timeouts): only a first
-	// transmission's loss is new evidence
-	cause.timeout = !timeLost && (gen != 0 || pkt.ackGap < fastRetxThreshold)
-	if gen == 0 && (timeLost || cause.timeout) {
-		cause.lossSentNano = pkt.sentTimeNano
-	}
-	if pkt.mtuProbe {
-		cause = retxCause{probeLost: pkt.sentCount == 0 && !pkt.shrunk, probeOvertaken: !cause.timeout}
+		return r, errors.New("max retry attempts exceeded")
 	}
 
-	if pkt.sentCount >= maxRetry-mtuProbeLastAttempts && probeMtu < mtu {
-		mtu = probeMtu
+	mtu := limits.mtu
+	if pkt.sentCount >= maxRetry-mtuProbeLastAttempts {
+		mtu = min(mtu, limits.probeMtu)
 	}
-
 	overhead := calcDataOverhead(ack, key.offset())
 	if overhead > mtu {
-		return nil, 0, false, cause, errors.New("overhead larger than MTU")
+		return r, errors.New("overhead larger than MTU")
 	}
-	maxData := mtu - overhead
 
 	pkt.knownLost = timeLost || (gen == 0 && pkt.ackGap >= fastRetxThreshold)
-	if len(pkt.data) <= maxData {
-		stream.inFlight[gen].remove(key)
-		pkt.sentTimeNano = nowNano
-		pkt.sentCount++
-		pkt.ackGap = 0
-		stream.inFlight[next].put(key, pkt)
-		return pkt.data, key.offset(), pkt.isClose, cause, nil
+	if pkt.mtuProbe {
+		r.probeLost, r.probeOvertaken = pkt.sentCount == 0 && !pkt.shrunk, pkt.knownLost
+	} else {
+		r.timeout = !pkt.knownLost
+		// A retransmit lost again is the loss already answered, as in TCP (RFC
+		// 5681: ssthresh is held on repeated timeouts): only a first
+		// transmission's loss is new evidence
+		if gen == 0 && (timeLost || r.timeout) {
+			r.lossSentNano = pkt.sentTimeNano
+		}
 	}
 
-	data = sb.splitAndRetransmit(stream, gen, next, key, pkt, maxData, nowNano)
-	return data, key.offset(), false, cause, nil
+	r.offset = key.offset()
+	next := min(gen+1, int(maxRetry)) // the last generation is where it stays
+	if maxData := mtu - overhead; len(pkt.data) > maxData {
+		r.data = sb.splitAndRetransmit(stream, gen, next, key, pkt, maxData, nowNano)
+		return r, nil
+	}
+	stream.inFlight[gen].remove(key)
+	pkt.sentTimeNano = nowNano
+	pkt.sentCount++
+	pkt.ackGap = 0
+	stream.inFlight[next].put(key, pkt)
+	r.data, r.isClose = pkt.data, pkt.isClose
+	return r, nil
+}
+
+// retransmitTime is when a packet of generation gen is due again, 0 for one
+// that the count has found lost: at once. late is when the time threshold
+// finds it lost, 0 if that does not apply; due is never after it.
+func (sb *sender) retransmitTime(p *sendPacket, gen int, moreToSend bool, limits retxLimits) (due, late uint64) {
+	if gen == 0 && p.ackGap >= fastRetxThreshold {
+		return 0, 0
+	}
+	// ACKs come in sending order. Until one comes for a packet sent after
+	// this one, the ACKs before it are late and its timer runs from the last
+	// of them, as TCP's restarts with every ACK (RFC 6298 5.3): another
+	// flow's burst can add more than the RTO's margin, and timers run from
+	// the send time would all expire behind it. Once overtaken, with nothing
+	// sent after it, or as a retransmit, a packet is timed by itself.
+	start := p.sentTimeNano
+	overtaken := p.ackGap > 0 || p.sentTimeNano < sb.ackedSentNano
+	if gen == 0 && !overtaken && p.sentTimeNano < sb.sentNano {
+		start = max(start, sb.lastAckNano)
+	}
+	due = start + backoff(limits.rtoNano, max(uint(gen), limits.rtoBackoff)) + 1
+	// The time threshold (RFC 9002 6.1.2, RACK): a packet that a packet sent
+	// after it has overtaken, still unACKed a round trip and the reorder
+	// window after it went out, is lost. The count needs packets sent after
+	// it, and at the end of a transfer there are none: it would wait for its
+	// RTO, and the next for a doubled one. Only there: while data waits to be
+	// sent, the count works, and the threshold also ending a burst early made
+	// a window cut on burst loss twice as likely to stick.
+	if overtaken && limits.lossDelayNano > 0 && !moreToSend {
+		late = p.sentTimeNano + limits.lossDelayNano
+		due = min(due, late)
+	}
+	return due, late
 }
 
 func (sb *sender) splitAndRetransmit(

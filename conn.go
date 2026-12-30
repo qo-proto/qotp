@@ -824,7 +824,10 @@ func (c *Conn) closeSndIfAcked(s *Stream) {
 // =============================================================================
 
 // flushStream sends at most one packet for the stream and returns the bytes
-// of payload sent and how long until the next send is due.
+// of payload sent and how long until the next send is due. What may go out,
+// in this order: the handshake alone; an ACK alone while pacing holds the
+// rest; a retransmission; a probe or an ACK alone while the peer's window is
+// closed; new data; an ACK alone; what the peer has to be told.
 func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// Until the handshake is over only Snd has a connection, and it sends
 	// only the handshake. Rcv answered each request as it arrived (see
@@ -839,10 +842,7 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	idleNano := minDeadline // how long to wait when there is nothing to send
 	if c.phase < phaseConfirmed {
 		dueNano, err := c.flushHandshake(s, nowNano)
-		if err != nil {
-			return 0, 0, err
-		}
-		return 0, min(idleNano, dueNano), nil
+		return 0, min(idleNano, dueNano), err
 	}
 
 	ack := c.rcv.getSndAck()
@@ -854,22 +854,6 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	c.rcv.checkGap(s.streamID, nowNano, s.gapTimeoutNano.Load())
 
 	isBlockedByRwnd := c.dataInFlight+c.mtu > int(c.rcvWndSize)
-
-	// Until the path has carried the negotiated size, everything goes out at
-	// the size it has carried, but for one packet at a time (see observeMTU).
-	// A best-effort packet is no probe: its loss would never be seen.
-	mtu, sendMtu, probeMtu, proven := c.mtu, c.mtu, conservativeMTU, c.mtu
-	if c.mtuConfirmed < c.mtu {
-		proven = max(conservativeMTU, c.mtuConfirmed)
-		mtu, sendMtu = proven, proven
-		if !c.mtuProbeOut && !s.unreliable.Load() {
-			sendMtu = c.mtu
-		}
-	}
-	// A packet that still carries our maxPU has that much less room
-	if c.maxPUDue {
-		mtu, sendMtu, probeMtu = mtu-maxPUSize, sendMtu-maxPUSize, probeMtu-maxPUSize
-	}
 	if !isBlockedByRwnd {
 		c.rwndProbeNano = 0
 	}
@@ -886,43 +870,17 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// in dataInFlight when first sent, and the gap filler must get through or
 	// the peer can never drain. While the window is closed the sender holds
 	// everything except that one packet (see readyToRetransmit).
-	lossDelayNano := uint64(0)
-	if c.srtt > 0 {
-		lossDelayNano = c.srtt + c.reorderWindowNano()
-	}
-	// The peer's reported free space holds the holes it waits for; what was
-	// retransmitted into it within a round trip is not in that report yet
-	closedBudget := -1
-	if isBlockedByRwnd {
-		if nowNano-c.closedRetxStartNano > c.srtt {
-			c.closedRetxBytes, c.closedRetxStartNano = 0, nowNano
-		}
-		closedBudget = max(int(c.rcvWndSize)-c.closedRetxBytes, 0)
-	}
-	splitData, offset, isClose, cause, err := c.snd.readyToRetransmit(
-		s.streamID, ack, mtu, probeMtu, c.rtoNano(), c.rtoBackoff, lossDelayNano, nowNano, closedBudget)
+	sizes := c.packetSizes(s)
+	r, err := c.snd.readyToRetransmit(s.streamID, ack, c.retxLimits(sizes, isBlockedByRwnd, nowNano), nowNano)
 	if err != nil {
 		return 0, 0, err
 	}
-	if splitData != nil {
-		if cause.probeLost {
-			c.onProbeLost(cause.probeOvertaken)
-		}
-		if cause.timeout {
-			c.onRetransmitTimeout(nowNano)
-		}
-		// A timeout is a loss like one found by gap evidence, and the only
-		// kind there is when nothing later gets through. One found by the
-		// time threshold counts as one found by the count, and is no
-		// timeout: the RTO stays.
-		if cause.lossSentNano > c.lossEpochNano && c.isCongestion(1, uint64(c.mtu)) {
-			c.onLoss(uint64(c.mtu), nowNano)
-		}
-		c.onRetransmit(cause.timeout)
+	if r.data != nil {
+		c.countRetransmission(r.retxCause, nowNano)
 		if isBlockedByRwnd {
-			c.closedRetxBytes += len(splitData)
+			c.closedRetxBytes += len(r.data)
 		}
-		return c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, false)
+		return c.encodeAndWrite(s, ack, r.data, r.offset, r.isClose, nowNano, false)
 	}
 
 	// The window is only learned from ACKs, and a peer with nothing to
@@ -945,18 +903,14 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 
 	// New data waits for room in the congestion window; the ACK that makes
 	// room wakes the loop.
-	isBlockedByCwnd := c.dataInFlight+c.mtu > int(c.cwnd) && c.dataInFlight > 0
-	if isBlockedByCwnd {
+	if c.dataInFlight+c.mtu > int(c.cwnd) && c.dataInFlight > 0 {
 		c.heldByWindow = true // see encodeAndWrite
-	} else {
-		splitData, offset, isClose := c.snd.readyToSend(s.streamID, ack, sendMtu, !s.unreliable.Load())
-		if splitData != nil {
-			n, waitNano, err := c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, true)
-			if err == nil && sendMtu != mtu && c.snd.markProbe(s.streamID, offset, uint16(len(splitData)), proven) {
-				c.mtuProbeOut = true
-			}
-			return n, waitNano, err
+	} else if data, offset, isClose := c.snd.readyToSend(s.streamID, ack, sizes.newData, !s.unreliable.Load()); data != nil {
+		n, waitNano, err := c.encodeAndWrite(s, ack, data, offset, isClose, nowNano, true)
+		if err == nil && sizes.newData != sizes.resend && c.snd.markProbe(s.streamID, offset, uint16(len(data)), sizes.proven) {
+			c.mtuProbeOut = true
 		}
+		return n, waitNano, err
 	}
 
 	if ack != nil {
@@ -978,10 +932,81 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		return c.sendControlPacket(s, nil, nowNano)
 	}
 
-	if due := c.snd.dueNano; due > nowNano {
-		idleNano = min(idleNano, due-nowNano)
+	if r.dueNano > nowNano {
+		idleNano = min(idleNano, r.dueNano-nowNano)
 	}
 	return 0, idleNano, nil
+}
+
+// packetSizes is how large a packet may be, by what it is for: the UDP
+// payload, less our maxPU while it still goes on every packet
+type packetSizes struct {
+	resend  int
+	newData int
+	lastTry int // of a packet close to giving up
+	proven  int // what the path has carried, with everything in the packet
+}
+
+// packetSizes: until the path has carried the negotiated size, everything
+// goes out at the size it has carried, but for one packet of new data at a
+// time (see observeMTU). A best-effort packet is no probe: its loss would
+// never be seen.
+func (c *Conn) packetSizes(s *Stream) packetSizes {
+	z := packetSizes{resend: c.mtu, newData: c.mtu, lastTry: conservativeMTU, proven: c.mtu}
+	if c.mtuConfirmed < c.mtu {
+		z.proven = max(conservativeMTU, c.mtuConfirmed)
+		z.resend = z.proven
+		if c.mtuProbeOut || s.unreliable.Load() {
+			z.newData = z.proven
+		}
+	}
+	if c.maxPUDue {
+		z.resend, z.newData, z.lastTry = z.resend-maxPUSize, z.newData-maxPUSize, z.lastTry-maxPUSize
+	}
+	return z
+}
+
+// retxLimits is what a retransmission may be now
+func (c *Conn) retxLimits(sizes packetSizes, windowClosed bool, nowNano uint64) retxLimits {
+	l := retxLimits{
+		mtu:          sizes.resend,
+		probeMtu:     sizes.lastTry,
+		rtoNano:      c.rtoNano(),
+		rtoBackoff:   c.rtoBackoff,
+		windowClosed: windowClosed,
+	}
+	if c.srtt > 0 {
+		l.lossDelayNano = c.srtt + c.reorderWindowNano()
+	}
+	// The peer's reported free space holds the holes it waits for; what was
+	// retransmitted into it within a round trip is not in that report yet
+	if windowClosed {
+		if nowNano-c.closedRetxStartNano > c.srtt {
+			c.closedRetxBytes, c.closedRetxStartNano = 0, nowNano
+		}
+		l.closedBudget = max(int(c.rcvWndSize)-c.closedRetxBytes, 0)
+	}
+	return l
+}
+
+// countRetransmission takes what a retransmission says about the path: a
+// probe that failed, an RTO that ran out, a loss that calls for a smaller
+// window
+func (c *Conn) countRetransmission(cause retxCause, nowNano uint64) {
+	if cause.probeLost {
+		c.onProbeLost(cause.probeOvertaken)
+	}
+	if cause.timeout {
+		c.onRetransmitTimeout(nowNano)
+	}
+	// A timeout is a loss like one found by gap evidence, and the only
+	// kind there is when nothing later gets through. One found by the
+	// time threshold counts as one found by the count, and is no
+	// timeout: the RTO stays.
+	if cause.lossSentNano > c.lossEpochNano && c.isCongestion(1, uint64(c.mtu)) {
+		c.onLoss(uint64(c.mtu), nowNano)
+	}
+	c.onRetransmit(cause.timeout)
 }
 
 // flushFinished is flushStream for a connection whose streams have all
