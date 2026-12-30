@@ -61,6 +61,73 @@ showed, it ran twice more, and two numbers for one value are that first run
 and the mean of the two after it. Startup and timer runs were repeated from
 the start, three and two times.
 
+The examples below compare with the numbers above. They still hold for the
+code of commit c6bddd0, measured the same way on 30 December 2026 (six runs,
+alone three):
+
+```
+share  a 28 (25-33)  b 32 (24-44)  c 36 (36-36)  g 42 (37-49)  h 34 (27-41)
+       i 24 (22-26)  lb 31 (26-37)  xb 35 (31-39)  fa 28 (26-31)  f 40 (36-51)
+       fq 27 (25-29)  ff 35 (33-38)  oa 30 (22-44)  od 36 (27-54)
+alone  e 90 (88-91)  pc 89 (87-90)  o 90 (90-90)  pd 87 (85-88)  xs 77 (75-80)
+       xl 47 (42-55)  xm 98 (90-114)
+```
+
+Two differ. Alone at 3% and 5% loss (o, pd) the newer code is faster: the old
+code gave 85 and 68 again when run beside it. On f the old code gave 41 as
+well, so there it is the setup that changed, not the code.
+
+## Against one other flow
+
+Share in % of the first of two flows that upload for 60 s, the mean of three
+runs (the range in brackets); 50% is fair. TCP against QUIC is the yardstick:
+what two protocols without QOTP make of the link. quic-go 0.62 uses Reno,
+quinn 0.11 and TCP use CUBIC.
+
+| Link | QOTP : TCP | QOTP : quic-go | TCP : quic-go | QOTP : quinn | TCP : quinn |
+|------|------------|----------------|---------------|--------------|-------------|
+| a | 48 (42-54) | 50 (47-55) | 43 (42-44) | 54 (48-59) | 62 (60-64) |
+| b | 51 (49-55) | 53 (48-63) | 66 (66-66) | 51 (50-52) | 48 (46-49) |
+| c | 50 (48-52) | 40 (39-41) | 34 (33-35) | 49 (46-52) | 49 (47-51) |
+| g | 55 (39-70) | 69 (58-80) | 66 (60-69) | 44 (42-49) | 45 (38-50) |
+| h | 37 (31-43) | 48 (48-48) | 72 (69-77) | 42 (41-42) | 54 (54-54) |
+| i | 43 (38-47) | 40 (38-42) | 48 (46-50) | | |
+| lb | 69 (64-73) | 53 (45-64) | 41 (38-43) | | |
+| xb | 50 (42-55) | 81 (79-83) | 65 (62-67) | 48 (42-58) | 42 (40-43) |
+| fa | 49 (44-51) | 50 (48-52) | 45 (41-48) | | |
+| f | 59 (50-65) | 55 (46-62) | 47 (43-50) | | |
+| fq | 50 (45-53) | 57 (55-61) | 45 (40-50) | | |
+| ff | 59 (58-60) | 38 (37-39) | 63 (59-67) | | |
+| oa | 59 (56-64) | 52 (51-55) | 44 (43-45) | | |
+| od | 54 (47-61) | 72 (67-79) | 57 (56-59) | 73 (70-76) | 52 (47-62) |
+
+Three links stand out against quic-go, and one of them against quinn too:
+
+- **xb is quic-go.** It grows its window only on ACKs that arrive while the
+  window is almost full. Varying delay bunches the ACKs, and a sender that
+  paces has not refilled the window when the next one arrives: 72% of them did
+  not count, and the window grew by 0.24 packets per round trip instead of 1.
+  RFC 9002 (section 7.8) says that waiting for the pacer should not count as
+  an unused window. With this check removed the share was 58. TCP switched to
+  Reno got 54% of the link, so it is not Reno.
+- **g and od are Reno.** Both flows are hit by the same losses and reduce by
+  about the same: QOTP to 88% (g) and 68% (od) of its window, quic-go to 72%
+  and 71%. But Reno adds one packet per round trip: at 50 Mbit/s and 100 ms,
+  30% of the window is 130 packets, or 13 s. QOTP is back in about 5 s (g) and
+  7 s (od), as its probes are timed like CUBIC's (see `probeCubic`), and was
+  back before the next loss in all 26 cases. quic-go was not in 18 of 29, so
+  its window shrinks from loss to loss. TCP does the same to it: 66% on g.
+  With CUBIC the share on g is fair: 47 against quic-go switched to it, 44
+  against quinn.
+- **od also takes long to settle.** A policer has no queue that would warn of
+  the limit, so all flows overshoot in slow start and lose thousands of
+  packets, and who recovers first keeps the lead. CUBIC catches up in one to
+  two minutes: against quinn QOTP had 76% in the first 20 s, 52% on average
+  from 60 to 180 s, and 39% in the last 20 s. Reno does not: 75% over 300 s
+  against quic-go. Ending QOTP's slow start at the first loss changed neither
+  the losses nor the share. Runs of 60 s vary a lot here: three more gave 64
+  (49-81) against quinn and 63 (50-80) against TCP.
+
 ## Slow start
 
 - **`startupGain`** = 200 (%). Slow start paces the window over half a
