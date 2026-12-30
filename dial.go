@@ -9,7 +9,7 @@ import (
 
 // Dial opens a connection to addr ("host:port") and accepts whatever
 // identity key the peer presents: nothing ties the key to the peer that was
-// meant. Conn.PeerPubKeyHash tells afterwards who answered.
+// meant. Stream.PeerPubKeyHash tells afterwards who answered.
 func (l *Listener) Dial(addr string) (*Conn, error) {
 	return l.resolveAndDial(addr, nil)
 }

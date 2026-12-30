@@ -460,8 +460,7 @@ func TestMeasurements_DivisionByZeroProtection(t *testing.T) {
 // NOTE: measurements are updated only by the event-loop goroutine (Flush +
 // Listen run in sequence on it), so they are intentionally NOT concurrency-safe
 // and there is no concurrent-access test. Supported cross-goroutine access
-// (user Write/Read/Ping, LatePackets/LateBytes) goes through the sender/receiver
-// locks instead. See the Thread Safety notes in the README.
+// (user Write/Read/Ping) goes through the sender/receiver locks instead. See the Thread Safety notes in the README.
 
 // =============================================================================
 // INTEGRATION TESTS

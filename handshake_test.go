@@ -30,9 +30,9 @@ func newHsNet(t *testing.T) *hsNet {
 	pair := NewConnPair("alice", "bob")
 	pair.Conn1.bandwidth, pair.Conn2.bandwidth = 0, 0 // time moves only in step
 	pair.Conn1.localTime, pair.Conn2.localTime = secondNano, secondNano
-	a, err := Listen(WithNetworkConn(pair.Conn1), WithPrvKeyId(testPrvKey1))
+	a, err := Listen(withNetworkConn(pair.Conn1), WithPrvKeyId(testPrvKey1))
 	assert.NoError(t, err)
-	b, err := Listen(WithNetworkConn(pair.Conn2), WithPrvKeyId(testPrvKey2))
+	b, err := Listen(withNetworkConn(pair.Conn2), WithPrvKeyId(testPrvKey2))
 	assert.NoError(t, err)
 	return &hsNet{t: t, a: a, b: b, pair: pair, copies: 1}
 }
@@ -187,10 +187,10 @@ func TestHandshake_Flow(t *testing.T) {
 	assert.Equal(t, 1, n.b.connMap.size())
 
 	// Each knows who the other is
-	id, proven := connA.PeerPubKeyHash()
+	id, proven := peerIdOf(connA)
 	assert.True(t, proven)
 	assert.Equal(t, n.b.PubKeyHash(), id)
-	id, proven = connB.PeerPubKeyHash()
+	id, proven = peerIdOf(connB)
 	assert.True(t, proven)
 	assert.Equal(t, n.a.PubKeyHash(), id)
 	id, proven = connB.Stream(0).PeerPubKeyHash()
@@ -210,7 +210,7 @@ func TestHandshake_SignatureTracedToID(t *testing.T) {
 	assert.NoError(t, err)
 	n.run(100, nil, nil)
 	n.step(nil, nil)
-	idB, proven := connA.PeerPubKeyHash()
+	idB, proven := peerIdOf(connA)
 	assert.True(t, proven)
 
 	// Bob, in the protocol on top
@@ -609,7 +609,7 @@ func TestHandshake_KnownKey_OneRoundTrip(t *testing.T) {
 	for _, encData := range n.sentA[3:] {
 		assert.Equal(t, data, msgTypeOf(encData), "InitCtIdRcv is never sent")
 	}
-	peer, ok := connA.PeerPubKeyHash()
+	peer, ok := peerIdOf(connA)
 	assert.True(t, ok)
 	assert.Equal(t, idB, peer)
 }

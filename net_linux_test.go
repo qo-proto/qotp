@@ -17,7 +17,7 @@ func TestNet_ReadWaitsLessThanAMillisecond(t *testing.T) {
 	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	assert.NoError(t, err)
 	defer udp.Close()
-	c := NewUDPNetworkConn(udp)
+	c := newUDPNetworkConn(udp)
 	buf := make([]byte, 100)
 
 	const wait = 200 * 1000

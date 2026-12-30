@@ -715,7 +715,7 @@ func TestReceiveBuffer_GapSkip_CloseBehindGap(t *testing.T) {
 	assert.True(t, rb.isReadyToClose(1), "stream must close despite lost tail")
 }
 
-func TestReceiveBuffer_LateArrival_Counted(t *testing.T) {
+func TestReceiveBuffer_LateArrival_Dropped(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 	rb.markUnreliable(1)
 
@@ -727,36 +727,7 @@ func TestReceiveBuffer_LateArrival_Counted(t *testing.T) {
 	status := rb.insert(1, 0, []byte("0123456789"), false)
 
 	assert.True(t, status)
-	st := rb.stats(1)
-	packets, bytes := st.latePackets, st.lateBytes
-	assert.Equal(t, uint64(1), packets)
-	assert.Equal(t, uint64(10), bytes)
-}
-
-// An unreliable sender never retransmits, so anything below nextInOrder is
-// late by definition; no skip history is needed to tell it from a duplicate.
-func TestReceiveBuffer_LateArrival_AnyBelowLineCounts(t *testing.T) {
-	rb := newReceiveBuffer(1000)
-	rb.markUnreliable(1)
-
-	rb.insert(1, 4, []byte("data"), false)
-	rb.checkGap(1, 1_000_000_000, testDeadline)
-	rb.checkGap(1, 1_000_000_000+testDeadline+1, testDeadline)
-	rb.removeOldestInOrder(1)
-
-	rb.insert(1, 0, []byte("lost"), false)
-
-	st := rb.stats(1)
-	packets, bytes := st.latePackets, st.lateBytes
-	assert.Equal(t, uint64(1), packets)
-	assert.Equal(t, uint64(4), bytes)
-
-	// A reliable stream keeps no such count: below the line is a retransmit.
-	rb.insert(2, 0, []byte("ab"), false)
-	rb.removeOldestInOrder(2)
-	rb.insert(2, 0, []byte("ab"), false)
-	packets = rb.stats(2).latePackets
-	assert.Equal(t, uint64(0), packets)
+	assert.Equal(t, []byte("later"), rb.removeOldestInOrder(1), "too late: not delivered")
 }
 
 // =============================================================================
@@ -777,10 +748,6 @@ func TestReceiveBuffer_Insert_StraddlesSkippedBoundary(t *testing.T) {
 
 	// Delivery must not be blocked by a segment stored below nextInOrder
 	assert.Equal(t, []byte("world"), rb.removeOldestInOrder(1))
-	st := rb.stats(1)
-	packets, lateBytes := st.latePackets, st.lateBytes
-	assert.Equal(t, uint64(1), packets)
-	assert.Equal(t, uint64(2), lateBytes, "only the skipped prefix counts as late")
 }
 
 func TestReceiveBuffer_Insert_StraddlesDelivered_Trimmed(t *testing.T) {

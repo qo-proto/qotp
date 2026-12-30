@@ -953,32 +953,26 @@ func TestSendBuffer_IsClosing(t *testing.T) {
 	assert.Equal(t, uint64(4), *sb.streams[1].closeAtOffset, "closes after the queued data")
 }
 
-func TestSendBuffer_GetOffsetAcked_NoStream(t *testing.T) {
-	sb := newSendBuffer(1000)
-
-	assert.Equal(t, uint64(0), sb.getOffsetAcked(1))
-}
-
-func TestSendBuffer_GetOffsetAcked_NoAcks(t *testing.T) {
+func TestSendBuffer_LowestInFlight_NoAcks(t *testing.T) {
 	sb := newSendBuffer(1000)
 	sb.queueData(1, []byte("01234567"))
 	sb.readyToSend(1, nil, dataOverhead+5, true)
 	sb.readyToSend(1, nil, dataOverhead+5, true)
 
-	assert.Equal(t, uint64(0), sb.getOffsetAcked(1))
+	assert.Equal(t, uint64(0), sb.streams[1].lowestInFlightOffset())
 }
 
-func TestSendBuffer_GetOffsetAcked_PartialAck(t *testing.T) {
+func TestSendBuffer_LowestInFlight_PartialAck(t *testing.T) {
 	sb := newSendBuffer(1000)
 	sb.queueData(1, []byte("01234567"))
 	sb.readyToSend(1, nil, dataOverhead+5, true)
 	sb.readyToSend(1, nil, dataOverhead+5, true)
 	sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 5}, 0, 0, 0, 0)
 
-	assert.Equal(t, uint64(5), sb.getOffsetAcked(1))
+	assert.Equal(t, uint64(5), sb.streams[1].lowestInFlightOffset())
 }
 
-func TestSendBuffer_GetOffsetAcked_FullAck(t *testing.T) {
+func TestSendBuffer_LowestInFlight_FullAck(t *testing.T) {
 	sb := newSendBuffer(1000)
 	sb.queueData(1, []byte("01234567"))
 	sb.readyToSend(1, nil, dataOverhead+5, true)
@@ -986,7 +980,7 @@ func TestSendBuffer_GetOffsetAcked_FullAck(t *testing.T) {
 	sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 5}, 0, 0, 0, 0)
 	sb.acknowledgeRange(&ack{streamId: 1, offset: 5, len: 3}, 0, 0, 0, 0)
 
-	assert.Equal(t, uint64(8), sb.getOffsetAcked(1))
+	assert.Equal(t, uint64(8), sb.streams[1].lowestInFlightOffset())
 }
 
 // =============================================================================
@@ -1645,7 +1639,7 @@ func TestSendBuffer_Retransmit_WindowClosedBudget(t *testing.T) {
 
 // A packet sent again for the fifth time goes behind the others of the last
 // generation, but its data is still the lowest that is missing
-func TestSendBuffer_GetOffsetAcked_LastGeneration(t *testing.T) {
+func TestSendBuffer_LowestInFlight_LastGeneration(t *testing.T) {
 	sb := newSendBuffer(1 << 20)
 	sb.lastAckNano = 1 // the peer has answered before: no giving up
 	sb.queueData(0, make([]byte, 2000))
@@ -1660,12 +1654,12 @@ func TestSendBuffer_GetOffsetAcked_LastGeneration(t *testing.T) {
 		_, offset, _, _, err := resend(sb, 0, retxLimits{mtu: 1040, probeMtu: 1040, rtoNano: 100 * msNano}, now)
 		assert.NoError(t, err)
 		sb.markSent(0, offset, 1000, 1000, now, ackState{})
-		assert.Equal(t, uint64(0), sb.getOffsetAcked(0), "nothing is acknowledged after %d retransmits", i+1)
+		assert.Equal(t, uint64(0), sb.streams[0].lowestInFlightOffset(), "nothing is acknowledged after %d retransmits", i+1)
 	}
 	sb.acknowledgeRange(&ack{offset: 1000, len: 1000}, 0, 0, 0, now)
-	assert.Equal(t, uint64(0), sb.getOffsetAcked(0), "the first packet is still missing")
+	assert.Equal(t, uint64(0), sb.streams[0].lowestInFlightOffset(), "the first packet is still missing")
 	sb.acknowledgeRange(&ack{offset: 0, len: 1000}, 0, 0, 0, now)
-	assert.Equal(t, uint64(2000), sb.getOffsetAcked(0))
+	assert.Equal(t, uint64(2000), sb.streams[0].lowestInFlightOffset())
 }
 
 // checkInFlight: the two lists hold the same packets, each in its order

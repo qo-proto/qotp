@@ -76,11 +76,11 @@ func TestListen_WithSeed(t *testing.T) {
 
 // One seed gives both keys, and so the same ID every time
 func TestListen_WithSeed_BothKeys(t *testing.T) {
-	l1, err := Listen(WithNetworkConn(&testSocket{}), WithSeed(testPrvSeed1))
+	l1, err := Listen(withNetworkConn(&testSocket{}), WithSeed(testPrvSeed1))
 	assert.NoError(t, err)
-	l2, err := Listen(WithNetworkConn(&testSocket{}), WithSeed(testPrvSeed1))
+	l2, err := Listen(withNetworkConn(&testSocket{}), WithSeed(testPrvSeed1))
 	assert.NoError(t, err)
-	other, err := Listen(WithNetworkConn(&testSocket{}), WithSeed(testPrvSeed2))
+	other, err := Listen(withNetworkConn(&testSocket{}), WithSeed(testPrvSeed2))
 	assert.NoError(t, err)
 
 	assert.Equal(t, l1.PubKeyHash(), l2.PubKeyHash())
@@ -95,13 +95,13 @@ func TestListen_WithSeed_BothKeys(t *testing.T) {
 func TestListen_SigningKey(t *testing.T) {
 	prvKeySig, err := mldsa.GenerateKey(mldsa.MLDSA87())
 	assert.NoError(t, err)
-	given, err := Listen(WithNetworkConn(&testSocket{}), WithPrvKeyId(testPrvKey1), WithPrvKeySig(prvKeySig))
+	given, err := Listen(withNetworkConn(&testSocket{}), WithPrvKeyId(testPrvKey1), WithPrvKeySig(prvKeySig))
 	assert.NoError(t, err)
 	assert.Equal(t, prvKeySig, given.PrvKeySig())
 
-	random1, err := Listen(WithNetworkConn(&testSocket{}), WithPrvKeyId(testPrvKey1))
+	random1, err := Listen(withNetworkConn(&testSocket{}), WithPrvKeyId(testPrvKey1))
 	assert.NoError(t, err)
-	random2, err := Listen(WithNetworkConn(&testSocket{}), WithPrvKeyId(testPrvKey1))
+	random2, err := Listen(withNetworkConn(&testSocket{}), WithPrvKeyId(testPrvKey1))
 	assert.NoError(t, err)
 	assert.NotEqual(t, random1.PrvKeySig().Bytes(), random2.PrvKeySig().Bytes())
 	assert.NotEqual(t, random1.PubKeyHash(), random2.PubKeyHash(), "the same identity key, another signing key: another ID")
@@ -114,7 +114,7 @@ func TestListen_SigningKey(t *testing.T) {
 
 	notMLDSA87, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	assert.NoError(t, err)
-	_, err = Listen(WithNetworkConn(&testSocket{}), WithPrvKeySig(notMLDSA87))
+	_, err = Listen(withNetworkConn(&testSocket{}), WithPrvKeySig(notMLDSA87))
 	assert.ErrorContains(t, err, "ML-DSA-87")
 }
 
@@ -129,9 +129,9 @@ func TestListen_WithPrvKeyId(t *testing.T) {
 	// the handshake
 	p256, err := hpke.DHKEM(ecdh.P256()).GenerateKey()
 	assert.NoError(t, err)
-	_, err = Listen(WithNetworkConn(&testSocket{}), WithPrvKeyId(p256))
+	_, err = Listen(withNetworkConn(&testSocket{}), WithPrvKeyId(p256))
 	assert.ErrorContains(t, err, "X-Wing")
-	_, err = Listen(WithNetworkConn(&testSocket{}), WithPrvKeyId(nil))
+	_, err = Listen(withNetworkConn(&testSocket{}), WithPrvKeyId(nil))
 	assert.ErrorContains(t, err, "X-Wing")
 }
 
@@ -164,7 +164,7 @@ func TestListen_WithMaxPU_BelowFloor(t *testing.T) {
 
 func TestListen_WithNetworkConn(t *testing.T) {
 	mockConn := NewConnPair("addr1", "addr2")
-	listener, err := Listen(WithNetworkConn(mockConn.Conn1))
+	listener, err := Listen(withNetworkConn(mockConn.Conn1))
 	assert.NoError(t, err)
 	assert.NotNil(t, listener)
 	assert.Equal(t, mockConn.Conn1, listener.localConn)
@@ -287,7 +287,7 @@ func TestListener_cleanupConn_StaleCursorFallsBack(t *testing.T) {
 func TestListener_Listen_DropsBadPackets(t *testing.T) {
 	connPair := NewConnPair("alice", "bob")
 	connPair.Conn1.bandwidth = 0 // packets arrive at once
-	l, err := Listen(WithNetworkConn(connPair.Conn2), WithPrvKeyId(testPrvKey2))
+	l, err := Listen(withNetworkConn(connPair.Conn2), WithPrvKeyId(testPrvKey2))
 	assert.NoError(t, err)
 
 	packet := func(msgType cryptoMsgType, version uint8, size int) []byte {
@@ -795,7 +795,7 @@ func TestListener_Bidirectional_MultipleStreams(t *testing.T) {
 						ss.sent += n
 					}
 				}
-				if ss.sent >= len(ss.data) && !ss.stream.IsClosing() {
+				if ss.sent >= len(ss.data) && !isClosing(ss.stream) {
 					ss.stream.Close()
 				}
 			}

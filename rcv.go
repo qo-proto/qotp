@@ -55,28 +55,11 @@ type reassemblyBuffer struct {
 	unreliable   bool
 	gapStartNano uint64 // when the current gap was first seen, 0 = none
 
-	streamStats
-
 	// The last run receivedBelow found: [runLow, runEnd) was received
 	// without a gap. Received bytes stay received, so a later walk that
 	// reaches it can stop there instead of walking every segment down to
 	// the hole, which after one loss made each ACK cost the whole run
 	runLow, runEnd uint64
-}
-
-type streamStats struct {
-	latePackets, lateBytes       uint64 // arrived after their range was skipped
-	droppedPackets, droppedBytes uint64 // dropped for lack of buffer space
-}
-
-// countIfLate counts data below nextInOrder on an unreliable stream. The
-// sender never retransmits such data, so it cannot be a duplicate of what
-// was delivered: it is a reordered packet for a range already skipped.
-func (s *reassemblyBuffer) countIfLate(dataLen uint64) {
-	if s.unreliable {
-		s.latePackets++
-		s.lateBytes += dataLen
-	}
 }
 
 // =============================================================================
@@ -107,8 +90,6 @@ func (rb *receiver) insert(streamID uint32, offset uint64, userData []byte, isCl
 	// rejecting it would deadlock on a full buffer
 	advancesDelivery := offset <= stream.nextInOrder && offset+uint64(dataLen) > stream.nextInOrder
 	if !advancesDelivery && rb.len+dataLen > rb.capacity {
-		stream.droppedPackets++
-		stream.droppedBytes += uint64(dataLen)
 		return false
 	}
 
@@ -116,16 +97,13 @@ func (rb *receiver) insert(streamID uint32, offset uint64, userData []byte, isCl
 	rb.ackList = append(rb.ackList, ack)
 
 	if offset+uint64(dataLen) <= stream.nextInOrder {
-		stream.countIfLate(uint64(dataLen))
 		return true
 	}
 
 	// Trim what was already delivered or skipped
 	if offset < stream.nextInOrder {
-		trim := stream.nextInOrder - offset
-		stream.countIfLate(trim)
-		offset += trim
-		userData = userData[trim:]
+		userData = userData[stream.nextInOrder-offset:]
+		offset = stream.nextInOrder
 		dataLen = len(userData)
 	}
 
@@ -239,16 +217,6 @@ func (rb *receiver) bytesReceived() uint64 {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 	return rb.received
-}
-
-// stats is a copy of the stream's counters, zero once it is gone
-func (rb *receiver) stats(streamID uint32) streamStats {
-	rb.mu.Lock()
-	defer rb.mu.Unlock()
-	if s := rb.streams[streamID]; s != nil {
-		return s.streamStats
-	}
-	return streamStats{}
 }
 
 // =============================================================================

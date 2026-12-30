@@ -383,7 +383,7 @@ a few lines. Text, `v=qotp0; id=` and 43 characters of
 base64url, survives every web form and is readable in
 `dig`; base64url and not standard base64, so that an
 ID can go into a URL or a file name as it is. Binary,
-`qotp0` and the 32 bytes, is 16 bytes shorter and
+a zero byte and the 32 bytes, is 22 bytes shorter and
 needs no decoding, but a zone file writes it as
 escapes, and not every provider takes those.
 

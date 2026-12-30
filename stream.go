@@ -56,7 +56,7 @@ func (s *Stream) Write(userData []byte) (int, error) {
 	if err := s.conn.closeError(); err != nil {
 		return 0, err
 	}
-	if s.sndClosed.Load() || s.IsClosing() {
+	if s.sndClosed.Load() || s.conn.snd.isClosing(s.streamID) {
 		return 0, io.EOF
 	}
 
@@ -79,19 +79,6 @@ func (s *Stream) Close() {
 	s.conn.wakeLoop()
 }
 
-// IsClosing reports that Close has been called: Write returns io.EOF, and
-// the stream stays until the FIN is acknowledged and the peer's FIN has
-// been read
-func (s *Stream) IsClosing() bool {
-	return s.conn.snd.isClosing(s.streamID)
-}
-
-// IsClosed reports that both directions are done and the stream is about to
-// be dropped, or that the connection has ended (see ErrConnectionClosed)
-func (s *Stream) IsClosed() bool {
-	return s.rcvClosed.Load() && s.sndClosed.Load() || s.conn.closeError() != nil
-}
-
 // =============================================================================
 // Configuration
 // =============================================================================
@@ -108,43 +95,9 @@ func (s *Stream) SetReliable(reliable bool) {
 
 // SetGapTimeoutNano sets how long an unreliable stream waits for a missing
 // packet before skipping it and delivering the data behind it (default
-// 100ms). In-order data is never delayed. RTTNano and RTTVarNano can guide
-// tuning, e.g. 4*rttvar.
+// 100ms). In-order data is never delayed.
 func (s *Stream) SetGapTimeoutNano(timeoutNano uint64) {
 	s.gapTimeoutNano.Store(timeoutNano)
-}
-
-// RTTNano is the smoothed RTT, 0 until the first sample. Safe from any
-// goroutine.
-func (s *Stream) RTTNano() uint64 {
-	return s.conn.srttShared.Load()
-}
-
-// RTTVarNano is the RTT variation (RFC 6298). Safe from any goroutine.
-func (s *Stream) RTTVarNano() uint64 {
-	return s.conn.rttvarShared.Load()
-}
-
-// LatePackets counts packets that arrived after their range was skipped as
-// lost. Safe from any goroutine.
-func (s *Stream) LatePackets() uint64 {
-	return s.conn.rcv.stats(s.streamID).latePackets
-}
-
-func (s *Stream) LateBytes() uint64 {
-	return s.conn.rcv.stats(s.streamID).lateBytes
-}
-
-// DroppedPackets counts packets dropped because the receive buffer was full,
-// i.e. the application reads slower than the peer sends. On a reliable
-// stream the peer retransmits them; on an unreliable one they are lost.
-// Safe from any goroutine.
-func (s *Stream) DroppedPackets() uint64 {
-	return s.conn.rcv.stats(s.streamID).droppedPackets
-}
-
-func (s *Stream) DroppedBytes() uint64 {
-	return s.conn.rcv.stats(s.streamID).droppedBytes
 }
 
 // =============================================================================
@@ -155,15 +108,9 @@ func (s *Stream) StreamID() uint32 {
 	return s.streamID
 }
 
-// BytesAcked is the contiguous acknowledged offset of this stream. Safe
-// from any goroutine.
-func (s *Stream) BytesAcked() uint64 {
-	return s.conn.snd.getOffsetAcked(s.streamID)
-}
-
-// BytesDelivered is the connection's acked payload in any order, so unlike
-// BytesAcked it does not freeze at head-of-line holes: the better signal for
-// rate sampling. Safe from any goroutine.
+// BytesDelivered is the connection's acknowledged payload, of all its streams
+// and in any order, so it does not stop at a packet that is missing. Safe from
+// any goroutine.
 func (s *Stream) BytesDelivered() uint64 {
 	return s.conn.deliveredBytes.Load()
 }
@@ -179,14 +126,19 @@ func (s *Stream) ConnID() uint64 {
 	return s.conn.connId
 }
 
-// PeerPubKeyHash is the ID of the peer at the other end, see
-// Conn.PeerPubKeyHash. A stream that the peer opened only exists once the
-// peer's identity is proven.
+// PeerPubKeyHash is the ID of the peer at the other end (see
+// Listener.PubKeyHash), and false until the handshake has proven that the
+// peer holds that key. A stream that the peer opened only exists once it has.
 func (s *Stream) PeerPubKeyHash() ([hashSize]byte, bool) {
-	return s.conn.PeerPubKeyHash()
+	if id := s.conn.peerId.Load(); id != nil {
+		return *id, true
+	}
+	return [hashSize]byte{}, false
 }
 
-// Ping queues a best-effort ping, e.g. for an RTT sample
+// Ping queues a best-effort ping. There is no automatic keep-alive: a
+// connection that hears nothing for 30s ends, and a ping every 20s or so,
+// which the peer acknowledges, keeps an idle one.
 func (s *Stream) Ping() {
 	s.conn.snd.queuePing(s.streamID)
 	s.conn.wakeLoop()

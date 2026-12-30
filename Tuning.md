@@ -462,7 +462,7 @@ the start, three and two times.
   Example: on a 600 ms path the RTO after the handshake's sample is
   `0.6 + 4 × 0.3` = 1.8 s, so a lost InitCtIdRcv arrives again 2.4 s after
   the last request. With 2 s, the dialed peer has forgotten the handshake
-  by then. Longer keeps abandoned handshakes longer, at most `WithMaxHalfOpen`
+  by then. Longer keeps abandoned handshakes longer, at most `maxHalfOpen`
   (4096) of them.
 
 ## Constants

@@ -73,7 +73,7 @@ func main() {
 - **BBR-style congestion control**: paces at the measured delivery rate, bounds the data in flight by congestion loss, and tells random loss from congestion, so it carries lossy paths and shares a bottleneck with TCP and QUIC
 - **Connection-level flow control**: Congestion control at connection level, not per-stream
 - **Simple teardown**: FIN/ACK with timeout
-- **Compact**: ~3k LoC source code (find . -maxdepth 1 -type f ! -name '*_test.go' -print0 | xargs -0 tokei)
+- **Compact**: ~3.6k LoC source code (find . -maxdepth 1 -type f ! -name '*_test.go' -print0 | xargs -0 tokei)
 
 In QOTP, there is 1 supported crypto algorithm (X-Wing/chacha20-poly1305) as in contrast to TLS with
 many options. It is mentioned [here](https://www.cs.auckland.ac.nz/~pgut001/pubs/bollocks.pdf) that there
@@ -187,7 +187,7 @@ ID = H("qotp0 id" | H(pubKeyId) | hashSig)        Listener.PubKeyHash()
 ```
 
 `DialWithHash` accepts only the peer with the given ID; `Dial` accepts whoever
-answers. Either way `Conn.PeerPubKeyHash()` reports the peer's ID once the
+answers. Either way `Stream.PeerPubKeyHash()` reports the peer's ID once the
 handshake has proven it, on both sides. A peer that wants to stay unknown uses
 new keys, which a `Listen` without a seed creates.
 
@@ -205,10 +205,12 @@ text or as binary; a client reads both:
 
 ```
 _qotp.example.com. 3600 IN TXT "v=qotp0; id=Tbcm5ybeqNzjCtGms6cLzEqDJLqZXNTAa-W6Z8w_M6Q"
-_qotp.example.com. 3600 IN TXT "qotp0M\183&\231&\222..."   (the 32 bytes, as escapes)
+_qotp.example.com. 3600 IN TXT "\000M\183&\231&\222..."   (0x00 and the 32 bytes, as escapes)
 ```
 
-`DNSRecord(id)` and `DNSRecordBinary(id)` make the record, `LookupDNS` reads it.
+The first byte tells the two apart: 0x00 never starts a text. `DNSRecord(id)`
+makes the text form, `LookupDNS` looks a host's record up, and `ParseDNSRecord`
+reads one that was looked up some other way.
 The ID is all a peer needs: `DialWithHash` takes it, and a signature is checked
 against it. The tool `cmd/qotp-dns` makes a seed, prints its record, and checks
 what DNS serves:
@@ -828,8 +830,8 @@ Stream IDs are application-chosen: any 32-bit value.
 
 **Stream States**:
 - `Open`: Normal read/write operations
-- `Closing` (`IsClosing()`): Close called; the FIN goes out after the queued data and waits for its acknowledgment
-- `Closed` (`IsClosed()`): FIN acknowledged and the peer's FIN read; the loop drops the stream. Also once the connection has ended (see Error Handling)
+- `Closing`: Close called; the FIN goes out after the queued data and waits for its acknowledgment
+- `Closed`: FIN acknowledged and the peer's FIN read; the loop drops the stream. Also once the connection has ended (see Error Handling)
 
 #### Close Protocol
 
@@ -905,15 +907,12 @@ where retransmitting stale data is worse than dropping it.
 - A head-of-line gap (lost packet) is skipped once it has been open longer
   than the gap timeout: delivery advances to the next buffered segment,
   or to the close offset when the tail of the stream was lost
-- Gap timeout: 100ms default, per-stream `SetGapTimeoutNano`
-  — tune with `RTTNano()`/`RTTVarNano()` (e.g. srtt/2 or 4×rttvar). In-order
+- Gap timeout: 100ms default, per-stream `SetGapTimeoutNano`. In-order
   data is never delayed, so this is not a jitter buffer; it only bounds the
   stall after a loss
-- Data arriving for an already-skipped range is dropped and counted;
-  poll `LatePackets()`/`LateBytes()` to observe it
-- Data dropped because the receive buffer is full is counted too; poll
-  `DroppedPackets()`/`DroppedBytes()`. On a reliable stream the peer
-  retransmits it, on an unreliable one it is lost
+- Data arriving for an already-skipped range is dropped, and so is data that
+  arrives while the receive buffer is full. On a reliable stream the peer
+  retransmits the latter, on an unreliable one it is lost
 
 **Consequences for the application**:
 - The delivered byte stream may have lost ranges silently removed, so the
@@ -939,7 +938,7 @@ where retransmitting stale data is worse than dropping it.
   loses packets, and each copy draws its own reply. The dialed peer never
   re-sends on its own (see Reflection).
 - A dialed peer drops a handshake that is not finished 10 seconds after its
-  last request. It holds at most 4096 of them (`WithMaxHalfOpen`); above that
+  last request. It holds at most 4096 of them; above that
   the oldest goes, so no request is refused and a handshake only has to outlast
   the round trip it takes to finish.
 
@@ -1024,15 +1023,13 @@ per-component locks:
 - `sharedLinkedMap.mu`: the connection and stream maps
 - `conn.mu`: creating a stream vs. cleaning one up
 - `Listener.peersMu`: the known peer identities (`AddPeerIdentity`, `DialWithHash`)
-- Atomics: the stream close flags and settings, the RTT copies, the peer ID,
+- Atomics: the stream close flags and settings, the peer ID,
   the delivered-bytes counter and the connection's close error
 
 The **send path (`Flush` → `flushStream`) runs without `conn.mu`** and mutates
 connection-scalar state (measurements, `dataInFlight`, `phase`, sequence
 number) — this is safe only because it shares the loop goroutine with the
-receive path. The measurement getters (`RTTNano`, `RTTVarNano`) read atomic
-copies and the `LatePackets`/`LateBytes` counters are guarded by
-`receiver.mu`, so both are safe from any goroutine.
+receive path.
 
 ### Time
 
@@ -1053,7 +1050,7 @@ mixed with it.
 
 **Buffer Full**:
 - Send: `Write()` returns partial bytes written
-- Receive: packet dropped and counted (`DroppedPackets`/`DroppedBytes`)
+- Receive: packet dropped
 
 **Connection Errors**: `Flush` ends a connection when
 - RTO exhausted (4 retransmit attempts) and nothing ever acknowledged by the peer
@@ -1063,8 +1060,7 @@ mixed with it.
 
 It stores an error that wraps the exported `ErrConnectionClosed` and the
 cause. On each of the connection's streams `Read` returns the data still
-received in order, then that error; `Write` returns it, and `IsClosed`
-reports true. `Listen` returns each of those streams, before it reads the
+received in order, then that error; `Write` returns it. `Listen` returns each of those streams, before it reads the
 socket, so a `Loop` callback sees them: once, or twice for a stream with
 data still to read, so that a callback reading once per call gets the data
 and then the error.
@@ -1127,7 +1123,6 @@ id, err := qotp.LookupDNS(ctx, "example.com")
 conn, _ = listener.DialWithHash("example.com:8888", id)
 
 // Either side: who is the peer? Known once the handshake has proven it.
-// A Conn and a Stream both answer.
 if id, proven := stream.PeerPubKeyHash(); proven {
     fmt.Printf("peer %x\n", id)
 }
@@ -1158,14 +1153,8 @@ func (s *Stream) Write(userData []byte) (int, error)
 // Receive direction remains open until peer's FIN.
 func (s *Stream) Close()
 
-// IsClosing returns true once Close() has been called.
-func (s *Stream) IsClosing() bool
-
-// IsClosed returns true when both directions are fully closed,
-// or the connection has ended.
-func (s *Stream) IsClosed() bool
-
-// Ping queues a best-effort ping packet for RTT measurement.
+// Ping queues a best-effort ping packet: every 20s or so it keeps an idle
+// connection, which otherwise ends after 30s of silence.
 func (s *Stream) Ping()
 
 // SetReliable controls retransmission of lost data (default true).
@@ -1176,20 +1165,17 @@ func (s *Stream) SetReliable(reliable bool)
 // packet before skipping it and delivering the data behind it (default 100ms).
 func (s *Stream) SetGapTimeoutNano(timeoutNano uint64)
 
-// RTTNano / RTTVarNano expose the smoothed RTT and jitter estimates.
-// Safe from any goroutine.
-func (s *Stream) RTTNano() uint64
-func (s *Stream) RTTVarNano() uint64
+// StreamID and ConnID identify the stream, for a map of the application.
+func (s *Stream) StreamID() uint32
+func (s *Stream) ConnID() uint64
 
-// LatePackets / LateBytes count data that arrived after its range
-// was already skipped as lost (unreliable streams).
-func (s *Stream) LatePackets() uint64
-func (s *Stream) LateBytes() uint64
+// PeerPubKeyHash is the peer's ID, false until the handshake has proven it.
+func (s *Stream) PeerPubKeyHash() ([32]byte, bool)
 
-// DroppedPackets / DroppedBytes count data dropped because the receive
-// buffer was full: the application reads slower than the peer sends.
-func (s *Stream) DroppedPackets() uint64
-func (s *Stream) DroppedBytes() uint64
+// BytesDelivered / BytesReceived count the payload of the whole connection:
+// acknowledged by the peer, and received from it.
+func (s *Stream) BytesDelivered() uint64
+func (s *Stream) BytesReceived() uint64
 ```
 
 ### Listener Options
@@ -1201,9 +1187,6 @@ qotp.WithListenAddr("127.0.0.1:8888")
 // Custom maxPU, the largest UDP payload (default: interfaceMTU - 48, typically 1452; at least 1232)
 qotp.WithMaxPU(1400)
 
-// Most unfinished handshakes kept (default 4096); above it the oldest goes
-qotp.WithMaxHalfOpen(1024)
-
 // Pre-configured identity key (X-Wing)
 qotp.WithPrvKeyId(privateKey)
 
@@ -1212,9 +1195,6 @@ qotp.WithPrvKeySig(signingKey)
 
 // Derive both keys from a 64-byte seed
 qotp.WithSeed([64]byte{...})
-
-// Custom network connection (for testing)
-qotp.WithNetworkConn(conn)
 ```
 
 ## Contributing

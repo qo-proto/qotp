@@ -6,8 +6,8 @@
 //	qotp-dns check [-seed FILE] HOST
 //
 // A seed file holds the 64-byte seed that qotp.WithSeed takes, as 128 hex
-// digits. The record is printed in zone-file form; see qotp.DNSRecord for
-// the format.
+// digits. The record is printed in zone-file form; see
+// qotp.ParseDNSRecord for the format.
 package main
 
 import (
@@ -94,7 +94,7 @@ func cmdRecord(args []string) error {
 	fs := flag.NewFlagSet("record", flag.ContinueOnError)
 	seedFile := fs.String("seed", "", "seed `FILE`")
 	ttl := fs.Int("ttl", 3600, "TTL in seconds")
-	binary := fs.Bool("binary", false, "the binary form: \"qotp0\" and the 32 bytes of the ID")
+	binary := fs.Bool("binary", false, "the binary form: a zero byte and the 32 bytes of the ID")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -111,9 +111,10 @@ func cmdRecord(args []string) error {
 	}
 	defer l.Close()
 
-	text := qotp.DNSRecord(l.PubKeyHash())
+	id := l.PubKeyHash()
+	text := qotp.DNSRecord(id)
 	if *binary {
-		text = qotp.DNSRecordBinary(l.PubKeyHash())
+		text = "\x00" + string(id[:]) // see qotp.ParseDNSRecord
 	}
 	host := strings.TrimSuffix(fs.Arg(0), ".")
 	fmt.Printf("_qotp.%s. %d IN TXT %s\n", host, *ttl, quote(text))

@@ -141,7 +141,7 @@ func TestDial_SetsCorrectState(t *testing.T) {
 	assert.Nil(t, conn.hs.partIdRcv, "the peer's identity key is not known yet")
 	assert.Nil(t, conn.hs.wantIdRcv, "any identity key is accepted")
 	assert.False(t, conn.hs.complete())
-	_, proven := conn.PeerPubKeyHash()
+	_, proven := peerIdOf(conn)
 	assert.False(t, proven)
 	assert.NotNil(t, conn.snd, "dial should create send buffer")
 	assert.NotNil(t, conn.rcv, "dial should create receive buffer")

@@ -138,12 +138,10 @@ func (t *transmitBuffer) inFlightAdd(key packetKey, pkt *sendPacket) {
 	t.byOffset.putOrdered(key, pkt)
 }
 
-func (t *transmitBuffer) inFlightRemove(key packetKey) (*sendPacket, bool) {
-	pkt, ok := t.byOffset.remove(key)
-	if ok {
+func (t *transmitBuffer) inFlightRemove(key packetKey) {
+	if pkt, ok := t.byOffset.remove(key); ok {
 		t.inFlight[pkt.generation()].remove(key)
 	}
-	return pkt, ok
 }
 
 // reserveZeroPayloadKey claims the slot for a zero-payload packet (ping or
@@ -664,18 +662,6 @@ func (sb *sender) checkStreamFullyAcked(streamID uint32) bool {
 	}
 
 	return stream.byOffset.size() == 0 && stream.bytesSentOffset >= *stream.closeAtOffset
-}
-
-// getOffsetAcked is the contiguous acked offset: where in-flight begins
-func (sb *sender) getOffsetAcked(streamID uint32) uint64 {
-	sb.mu.Lock()
-	defer sb.mu.Unlock()
-
-	stream := sb.streams[streamID]
-	if stream == nil {
-		return 0
-	}
-	return stream.lowestInFlightOffset()
 }
 
 // lowestInFlightOffset is the send offset when nothing is in flight

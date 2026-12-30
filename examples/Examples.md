@@ -176,8 +176,8 @@ conn, err := clientListener.DialWithHash("127.0.0.1:8888", id)
 
 The ID can come from DNS. The server publishes one TXT record at
 `_qotp.<host>`, which `qotp.DNSRecord(id)` makes (or `go run ./cmd/qotp-dns
-record -seed FILE HOST` prints); `qotp.DNSRecordBinary(id)` is the same in
-binary. The client reads either:
+record -seed FILE HOST` prints, with `-binary` in binary). The client reads
+either:
 
 ```go
 id, err := qotp.LookupDNS(ctx, "example.com")
@@ -307,23 +307,7 @@ for listener.HasActiveStreams() {
 listener.Close()
 ```
 
-## Example 9: RTT Measurement with Ping
-
-Send a ping to measure round-trip time.
-
-```go
-stream := conn.Stream(0)
-
-// Queue a ping packet
-stream.Ping()
-
-// Ping will be sent on next Flush() and RTT measured when ACK arrives.
-// Pings are best-effort: a lost ping is not retransmitted, just send another.
-// RTT is used internally for congestion control and can be read from any
-// goroutine via the getters below:
-srtt := stream.RTTNano()    // smoothed RTT (0 until first sample)
-jitter := stream.RTTVarNano() // RTT variation
-```
+## Example 9: Keep-Alive with Ping
 
 QOTP has no automatic keep-alive, and a connection that hears nothing for 30s
 ends (its streams then return `ErrConnectionClosed`). Call `Ping()`
@@ -342,13 +326,7 @@ listener, err := qotp.Listen(
 
 Connections start at a conservative 1232 bytes and negotiate up to `min(local, remote)` maxPU. A peer sends its `maxPU` on its packets until one of them has been acknowledged. The negotiated size is used once the path has carried it: until an ACK for a packet of that size comes back, data goes out at the largest size proven (at least 1232), and one packet at a time at the negotiated size, as a probe. A lost probe is not taken for congestion. If 4 probes are lost while later packets get through, the connection stays at 1232 bytes; a confirmed size is never lowered.
 
-A listener holds at most 4096 handshakes that peers have started and not finished, about 300 bytes each; above that the oldest is dropped. To change the limit:
-
-```go
-listener, err := qotp.Listen(
-    qotp.WithMaxHalfOpen(65536),
-)
-```
+A listener holds at most 4096 handshakes that peers have started and not finished, about 300 bytes each; above that the oldest is dropped.
 
 ## Example 11: Low-Level Control (Listen + Flush)
 
@@ -358,13 +336,13 @@ For advanced use cases, you can call Listen and Flush separately.
 listener, _ := qotp.Listen(qotp.WithListenAddr("0.0.0.0:8888"))
 
 for {
-    now := uint64(time.Now().UnixNano())
-    
-    // Receive one packet (with 100ms timeout)
-    stream, err := listener.Listen(100_000_000, now)
+    // Send what is due; it returns how long until the next send is
+    waitNano := listener.Flush(qotp.Now())
+
+    // Receive one packet, or wait until then
+    stream, err := listener.Listen(waitNano, qotp.Now())
     if err != nil {
-        log.Println("error:", err)
-        continue
+        return err // the socket failed
     }
     
     if stream != nil {
@@ -373,14 +351,11 @@ for {
             stream.Write([]byte("response"))
         }
     }
-    
-    // Send pending data, get next wake time
-    nextWakeNano := listener.Flush(uint64(time.Now().UnixNano()))
-    
-    // Could sleep until nextWakeNano for efficiency
-    _ = nextWakeNano
 }
 ```
+
+This is what `Loop` does. The time is always `qotp.Now()`, never
+`time.Now().UnixNano()`: QOTP's clock does not jump when the system's is set.
 
 ## Example 12: Connection Info
 
@@ -426,11 +401,6 @@ for written < len(data) {
 if listener.HasActiveStreams() {
     log.Println("Still processing...")
 }
-
-// Check specific connection
-if conn.HasActiveStreams() {
-    log.Println("Connection still active")
-}
 ```
 
 ## Example 15: Unreliable (Best-Effort) Streams
@@ -444,17 +414,13 @@ stream := conn.Stream(1)
 stream.SetReliable(false) // call before the first Write
 
 // Optional: tune how long the receiver waits for a missing packet
-// before skipping it as lost (default 100ms). RTT stats can guide this:
-stream.SetGapTimeoutNano(4 * stream.RTTVarNano())
+// before skipping it as lost (default 100ms)
+stream.SetGapTimeoutNano(50_000_000)
 
 stream.Write(frame) // sent once, never retransmitted
 
 // On the receiving side, Read() delivers what arrived; lost ranges are
-// silently skipped after the deadline. Late arrivals are observable:
-if stream.LatePackets() > 0 {
-    log.Printf("%d packets (%d bytes) arrived too late",
-        stream.LatePackets(), stream.LateBytes())
-}
+// silently skipped after the deadline.
 ```
 
 Close (FIN) is always reliable, even on unreliable streams.
@@ -473,8 +439,6 @@ Close (FIN) is always reliable, even on unreliable streams.
 | `WithSeed(seed)` | Both keys from 64 bytes: a stable ID |
 | `WithPrvKeyId(key)` | Use a specific identity key (X-Wing, `hpke.MLKEM768X25519()`) |
 | `WithPrvKeySig(key)` | Use a specific signing key (ML-DSA-87) |
-| `WithMaxHalfOpen(n)` | Unfinished handshakes held (default 4096) |
-| `WithNetworkConn(conn)` | Custom network (for testing) |
 
 ### Listener Methods
 
@@ -482,8 +446,8 @@ Close (FIN) is always reliable, even on unreliable streams.
 |--------|-------------|
 | `Close()` | Close listener and all connections |
 | `Loop(ctx, callback)` | Run event loop (recommended) |
-| `Listen(timeout, now)` | Receive one packet (low-level); first returns the streams of a connection that ended (twice for one with data left to read) |
-| `Flush(now)` | Send pending data (low-level) |
+| `Listen(timeout, qotp.Now())` | Receive one packet (low-level); first returns the streams of a connection that ended (twice for one with data left to read) |
+| `Flush(qotp.Now())` | Send pending data (low-level) |
 | `HasActiveStreams()` | Check for active streams |
 | `Dial("host:port")` | Connect to whoever answers at the address |
 | `DialWithHash("host:port", id)` | Connect only to the peer with this ID |
@@ -500,8 +464,6 @@ Close (FIN) is always reliable, even on unreliable streams.
 | Method | Description |
 |--------|-------------|
 | `Stream(id)` | Get or create stream (nil once it has finished) |
-| `PeerPubKeyHash()` | The peer's ID, once the handshake has proven it |
-| `HasActiveStreams()` | Check for active streams |
 
 ### Stream Methods
 
@@ -510,22 +472,13 @@ Close (FIN) is always reliable, even on unreliable streams.
 | `Read()` | Read available data; io.EOF after the peer's FIN; once the connection has ended, an error wrapping `ErrConnectionClosed` after the data received in order |
 | `Write(data)` | Queue data for sending (may take less than all); io.EOF once closing; an error wrapping `ErrConnectionClosed` once the connection has ended |
 | `Close()` | Initiate graceful close |
-| `Ping()` | Send best-effort ping for RTT measurement |
+| `Ping()` | Send a best-effort ping, to keep an idle connection |
 | `SetReliable(bool)` | Toggle retransmission (default true; set before first Write). Carried as a flag on every packet of the stream |
 | `SetGapTimeoutNano(nano)` | How long an unreliable stream waits for a missing packet before skipping it (default 100ms) |
-| `RTTNano()` | Smoothed RTT estimate (0 until first sample) |
-| `RTTVarNano()` | RTT variation (jitter) estimate |
-| `LatePackets()` | Packets that arrived after their range was skipped |
-| `LateBytes()` | Bytes that arrived after their range was skipped |
-| `DroppedPackets()` | Packets dropped because the receive buffer was full |
-| `DroppedBytes()` | Bytes dropped because the receive buffer was full |
-| `IsClosing()` | Close() was called; Write returns io.EOF |
-| `IsClosed()` | Both directions closed (the stream is about to be dropped), or the connection ended |
 | `StreamID()` | Get stream ID |
 | `ConnID()` | Get connection ID |
-| `PeerPubKeyHash()` | The peer's ID, as on the connection |
-| `BytesAcked()` | Contiguous acknowledged offset of this stream |
-| `BytesDelivered()` | The connection's acknowledged payload, in any order |
+| `PeerPubKeyHash()` | The peer's ID, once the handshake has proven it |
+| `BytesDelivered()` | The connection's acknowledged payload, of all its streams and in any order |
 | `BytesReceived()` | The connection's payload received, counted on arrival |
 
 ### Package
@@ -534,50 +487,16 @@ Close (FIN) is always reliable, even on unreliable streams.
 |------|-------------|
 | `PubKeyHash(pubKeyIdHash, pubKeySig)` | The ID for a hash of an identity key and a signing key, to check a signature |
 | `DNSRecord(id)` | The TXT record that publishes an ID at `_qotp.<host>`, as text |
-| `DNSRecordBinary(id)` | The same record in binary: `qotp0` and the 32 bytes |
+| `ParseDNSRecord(record)` | The ID in one TXT record, in text or in binary (0x00 and the 32 bytes) |
+| `Now()` | The clock that `Listen` and `Flush` take |
 | `LookupDNS(ctx, host)` | The ID a host publishes in DNS, in either form |
-| `ErrNoDNSRecord` | Returned by `LookupDNS` for a host that publishes no ID |
+| `ErrNoDNSRecord` | Returned by `LookupDNS` for a host that publishes no ID, and by `ParseDNSRecord` for a record of another kind |
 | `ErrConnectionClosed` | Wrapped, with the cause, by Read and Write on the streams of a connection that ended |
 
 ---
 
-## API Surface Notes
-
-The internal machinery — buffers (`sender`, `receiver`), `linkedMap`,
-`measurements`, the encoding helpers, status types, crypto message types, and
-their constructors — is already unexported. The remaining judgement calls are below.
-
-### Maybe Internal
-
-| Type/Function | Reason |
-|--------------|--------|
-| `NetworkConn`, `NewUDPNetworkConn` | Useful for testing with a mock socket |
-| `WithNetworkConn` | Testing hook |
-| `WithPrvKeyId` | Advanced use, `WithSeed` covers most cases |
-| `Listen`, `Flush` on Listener | Low-level, `Loop` is preferred |
-
-### Keep Exported
-
-| Type/Function | Reason |
-|--------------|--------|
-| `Listener` | Main entry point |
-| `Stream` | User-facing stream type |
-| `Listen()` | Constructor |
-| `With*` options (except internal ones) | Configuration |
-| All `Dial*` methods | Connection establishment |
-| `Loop`, `Close`, `HasActiveStreams` | Core API |
-| Stream's `Read`, `Write`, `Close`, state checks | Core stream API |
-| `Ping`, `StreamID`, `ConnID`, `PeerPubKeyHash` | Useful utilities |
-
-### Missing API (Consider Adding)
+## Missing API (Consider Adding)
 
 | Method | Description |
 |--------|-------------|
 | `Listener.LocalAddr()` | Get listen address |
-
-### Recommended Cleanup
-
-Done: the encoding helpers, buffers, status types, `linkedMap`,
-`measurements` and the crypto message are unexported or gone.
-`NetworkConn`, `NewUDPNetworkConn` and `Listen`/`Flush` stayed exported
-(see Maybe Internal).

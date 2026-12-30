@@ -17,9 +17,9 @@ import (
 // flush is the handshake's first flight
 func setupDialTest(t *testing.T) (connA *Conn, listenerB *Listener, connPair *ConnPair) {
 	connPair = NewConnPair("alice", "bob")
-	listenerA, err := Listen(WithNetworkConn(connPair.Conn1), WithPrvKeyId(testPrvKey1))
+	listenerA, err := Listen(withNetworkConn(connPair.Conn1), WithPrvKeyId(testPrvKey1))
 	assert.Nil(t, err)
-	listenerB, err = Listen(WithNetworkConn(connPair.Conn2), WithPrvKeyId(testPrvKey2))
+	listenerB, err = Listen(withNetworkConn(connPair.Conn2), WithPrvKeyId(testPrvKey2))
 	assert.Nil(t, err)
 	connA, err = listenerA.dial(netip.AddrPort{}, nil)
 	assert.Nil(t, err)
@@ -86,7 +86,7 @@ func TestStream_BasicSendReceive(t *testing.T) {
 
 	// Receive
 	streamB := waitForStream(t, listenerB, connPair, true)
-	assert.False(t, streamB.IsClosing())
+	assert.False(t, isClosing(streamB))
 
 	received, err := streamB.Read()
 	assert.Nil(t, err)
@@ -129,9 +129,20 @@ func TestStream_WriteEmptyData(t *testing.T) {
 	assert.Equal(t, 0, n)
 }
 
+// peerIdOf is the peer's ID as the streams of a connection report it
+func peerIdOf(c *Conn) ([hashSize]byte, bool) { return (&Stream{conn: c}).PeerPubKeyHash() }
+
+// isClosing: Close was called
+func isClosing(s *Stream) bool { return s.conn.snd.isClosing(s.streamID) }
+
+// isClosed: both directions are done, or the connection has ended
+func isClosed(s *Stream) bool {
+	return s.rcvClosed.Load() && s.sndClosed.Load() || s.conn.closeError() != nil
+}
+
 // wakeCounter counts how often a stream asked the event loop to run.
 type wakeCounter struct {
-	NetworkConn
+	networkConn
 	wakes int
 }
 
@@ -187,7 +198,7 @@ func TestStream_MultipleStreams_SendReceive(t *testing.T) {
 
 	// Receive stream 0
 	streamB1 := waitForStream(t, listenerB, connPair, true)
-	assert.False(t, streamB1.IsClosing())
+	assert.False(t, isClosing(streamB1))
 	received1, err := streamB1.Read()
 	assert.Nil(t, err)
 	assert.Equal(t, data1, received1)
@@ -207,7 +218,7 @@ func TestStream_MultipleStreams_SendReceive(t *testing.T) {
 
 	// Receive stream 1
 	streamB2 := waitForStream(t, listenerB, connPair, true)
-	assert.False(t, streamB2.IsClosing())
+	assert.False(t, isClosing(streamB2))
 	received2, err := streamB2.Read()
 	assert.Nil(t, err)
 	assert.Equal(t, data2, received2)
@@ -241,7 +252,7 @@ func TestStream_Retransmission_FirstRetry(t *testing.T) {
 	assert.Nil(t, err)
 
 	streamB := waitForStream(t, listenerB, connPair, true)
-	assert.False(t, streamB.IsClosing())
+	assert.False(t, isClosing(streamB))
 }
 
 func TestStream_Retransmission_ExponentialBackoff(t *testing.T) {
@@ -278,7 +289,7 @@ func TestStream_Retransmission_ExponentialBackoff(t *testing.T) {
 
 	streamB := waitForStream(t, listenerB, connPair, true)
 	assert.NotNil(t, streamB)
-	assert.False(t, streamB.IsClosing())
+	assert.False(t, isClosing(streamB))
 }
 
 func TestStream_Retransmission_MaxRetriesRemovesConnection(t *testing.T) {
@@ -316,8 +327,8 @@ func TestStream_Retransmission_MaxRetriesRemovesConnection(t *testing.T) {
 	connA.listener.Flush(((200 + 400 + 800 + 1600 + 1600) * msNano) + 5)
 	assert.Equal(t, 0, connA.listener.connMap.size(), "connection should be removed after max retries")
 
-	// The application learns it: Listen returns the stream once, and Read,
-	// Write and IsClosed tell
+	// The application learns it: Listen returns the stream once, and Read
+	// and Write tell
 	s, err := connA.listener.Listen(0, 0)
 	assert.NoError(t, err)
 	assert.Same(t, streamA, s)
@@ -327,7 +338,7 @@ func TestStream_Retransmission_MaxRetriesRemovesConnection(t *testing.T) {
 	assert.ErrorContains(t, err, "max retry attempts exceeded")
 	_, err = streamA.Write(data)
 	assert.ErrorIs(t, err, ErrConnectionClosed)
-	assert.True(t, streamA.IsClosed())
+	assert.True(t, isClosed(streamA))
 }
 
 // A peer that never answers the handshake: after five flights the dialing
@@ -371,7 +382,7 @@ func TestStream_Close_SenderInitiated_DataWithFIN(t *testing.T) {
 	assert.Nil(t, err)
 
 	connA.closeAllStreams()
-	assert.True(t, streamA.IsClosing())
+	assert.True(t, isClosing(streamA))
 
 	connA.listener.Flush(connPair.Conn1.localTime)
 	connPair.senderToRecipient(0)
@@ -406,7 +417,7 @@ func TestStream_Close_SenderInitiated_HalfClose(t *testing.T) {
 	// Half-close: receive side closed, send side open
 	_, err = streamB.Read()
 	assert.Equal(t, io.EOF, err)
-	assert.False(t, streamB.IsClosing())
+	assert.False(t, isClosing(streamB))
 }
 
 func TestStream_Close_SenderInitiated_FullClose(t *testing.T) {
@@ -416,7 +427,7 @@ func TestStream_Close_SenderInitiated_FullClose(t *testing.T) {
 	_, err := streamA.Write([]byte("data"))
 	assert.Nil(t, err)
 	connA.closeAllStreams()
-	assert.True(t, streamA.IsClosing())
+	assert.True(t, isClosing(streamA))
 
 	connA.listener.Flush(connPair.Conn1.localTime)
 	connPair.senderToRecipient(0)
@@ -426,7 +437,7 @@ func TestStream_Close_SenderInitiated_FullClose(t *testing.T) {
 
 	// Bob closes his send side
 	streamB.Close()
-	assert.True(t, streamB.IsClosing())
+	assert.True(t, isClosing(streamB))
 
 	streamB.conn.listener.Flush(connPair.Conn2.localTime)
 	connPair.recipientToSender(0)
@@ -439,7 +450,7 @@ func TestStream_Close_SenderInitiated_FullClose(t *testing.T) {
 	assert.NotNil(t, streamA)
 
 	// Alice is now fully closed
-	assert.True(t, streamA.IsClosed())
+	assert.True(t, isClosed(streamA))
 }
 
 // =============================================================================
@@ -453,7 +464,7 @@ func TestStream_Close_ReceiverInitiated(t *testing.T) {
 	data := []byte("data")
 	_, err := streamA.Write(data)
 	assert.Nil(t, err)
-	assert.False(t, streamA.IsClosing())
+	assert.False(t, isClosing(streamA))
 
 	connA.listener.Flush(connPair.Conn1.localTime)
 	connPair.senderToRecipient(0)
@@ -462,7 +473,7 @@ func TestStream_Close_ReceiverInitiated(t *testing.T) {
 
 	// Bob initiates close
 	streamB.conn.closeAllStreams()
-	assert.True(t, streamB.IsClosing())
+	assert.True(t, isClosing(streamB))
 
 	received, err := streamB.Read()
 	assert.Nil(t, err)
@@ -481,7 +492,7 @@ func TestStream_Close_ReceiverInitiated(t *testing.T) {
 	// Half-close: Alice's receive side closed, send side open
 	_, err = streamA.Read()
 	assert.Equal(t, io.EOF, err)
-	assert.False(t, streamA.IsClosing())
+	assert.False(t, isClosing(streamA))
 }
 
 // A request, a reply, both sides close: Bob's stream is cleaned up and his
@@ -709,8 +720,8 @@ func TestStream_NotClosingInitially(t *testing.T) {
 
 	streamA := connA.getOrCreateStream(0)
 
-	assert.False(t, streamA.IsClosing())
-	assert.False(t, streamA.IsClosed())
+	assert.False(t, isClosing(streamA))
+	assert.False(t, isClosed(streamA))
 	_, err := streamA.Read()
 	assert.NoError(t, err, "receive side open")
 }
@@ -721,8 +732,8 @@ func TestStream_IsClosing_AfterClose(t *testing.T) {
 	streamA := connA.getOrCreateStream(0)
 	streamA.Close()
 
-	assert.True(t, streamA.IsClosing())
-	assert.False(t, streamA.IsClosed(), "FIN not acknowledged yet")
+	assert.True(t, isClosing(streamA))
+	assert.False(t, isClosed(streamA), "FIN not acknowledged yet")
 }
 
 // =============================================================================

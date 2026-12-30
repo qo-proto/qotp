@@ -417,8 +417,11 @@ host name, in either form:
 
 ```
 _qotp.<host>  "v=qotp0; id=<ID>"  text
-_qotp.<host>  "qotp0" | ID        binary, 37 bytes
+_qotp.<host>  0x00 | ID            binary, 33 bytes
 ```
+
+The first byte of the binary form is the version. It
+tells the two forms apart, as no text starts with it.
 
 In the text form the ID is base64url without padding
 (RFC 4648 §5), 43 characters. The record is a list of

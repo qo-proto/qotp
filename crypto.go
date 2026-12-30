@@ -2,6 +2,7 @@ package qotp
 
 import (
 	"crypto/hpke"
+	"crypto/mldsa"
 	"crypto/mlkem"
 	"crypto/sha3"
 	"encoding/binary"
@@ -86,6 +87,11 @@ const secretLabel = "qotp0 secret"
 // newIdKey is the identity key a seed gives (see WithSeed)
 func newIdKey(seed [64]byte) (hpke.PrivateKey, error) {
 	return xwing.NewPrivateKey(kdf("qotp0 id seed", seed[:]))
+}
+
+// newSigKey is the signing key a seed gives
+func newSigKey(seed [64]byte) (*mldsa.PrivateKey, error) {
+	return mldsa.NewPrivateKey(mldsa.MLDSA87(), kdf("qotp0 sig seed", seed[:]))
 }
 
 // kdf hashes its parts, all of fixed length, under a label

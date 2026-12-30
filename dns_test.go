@@ -20,22 +20,24 @@ func (z testZone) lookupTXT(_ context.Context, name string) ([]string, error) {
 	return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
 }
 
+// binaryRecord is the binary form of the record
+func binaryRecord(id [hashSize]byte) string { return "\x00" + string(id[:]) }
+
 func TestDNS_BothForms(t *testing.T) {
 	l := newTestListener(prvIdAlice, prvSigAlice)
 	id := l.PubKeyHash()
 
 	for _, txts := range [][]string{
 		{DNSRecord(id)},
-		{DNSRecordBinary(id)},
-		{DNSRecord(id), DNSRecordBinary(id)}, // both, naming one ID
-		{"v=spf1 -all", DNSRecordBinary(id)},
+		{binaryRecord(id)},
+		{DNSRecord(id), binaryRecord(id)}, // both, naming one ID
+		{"v=spf1 -all", binaryRecord(id)},
 	} {
 		z := testZone{"_qotp.example.com.": txts}
 		got, err := lookupDNS(context.Background(), "example.com.", z.lookupTXT)
 		require.NoError(t, err, txts)
 		assert.Equal(t, id, got, txts)
 	}
-	assert.Len(t, DNSRecordBinary(id), 37)
 }
 
 func TestDNS_NoRecord(t *testing.T) {
@@ -43,7 +45,7 @@ func TestDNS_NoRecord(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNoDNSRecord)
 
 	// Only records of other kinds or versions at the name
-	z := testZone{"_qotp.example.com.": {"v=spf1 -all", "v=qotp2; id=AAAA", "qotp2" + string(make([]byte, 32))}}
+	z := testZone{"_qotp.example.com.": {"v=spf1 -all", "v=qotp2; id=AAAA", "\x01" + string(make([]byte, 32)), ""}}
 	_, err = lookupDNS(context.Background(), "example.com", z.lookupTXT)
 	assert.ErrorIs(t, err, ErrNoDNSRecord)
 }
@@ -60,19 +62,19 @@ func TestDNS_Parsing(t *testing.T) {
 		"v=qotp0; id=" + b64[:20] + " " + b64[20:], // split by a provider
 	}
 	for _, txt := range ok {
-		got, err := dnsID([]string{txt})
+		got, err := ParseDNSRecord([]byte(txt))
 		require.NoError(t, err, txt)
 		assert.Equal(t, id, got, txt)
 	}
 
 	other := newTestListener(prvIdBob, prvSigBob).PubKeyHash()
 	bad := [][]string{
-		{DNSRecord(id), DNSRecordBinary(other)}, // two IDs: which one?
-		{"v=qotp0"},                             // no ID
-		{"v=qotp0; id=" + b64[:42]},             // too short
-		{"v=qotp0; id=" + b64 + "="},            // padded
-		{"v=qotp0; id=" + b64[:42] + "+"},       // standard base64, not base64url
-		{DNSRecordBinary(id)[:36]},              // binary, a byte short
+		{DNSRecord(id), binaryRecord(other)}, // two IDs: which one?
+		{"v=qotp0"},                          // no ID
+		{"v=qotp0; id=" + b64[:42]},          // too short
+		{"v=qotp0; id=" + b64 + "="},         // padded
+		{"v=qotp0; id=" + b64[:42] + "+"},    // standard base64, not base64url
+		{binaryRecord(id)[:32]},              // binary, a byte short
 	}
 	for _, txts := range bad {
 		_, err := dnsID(txts)

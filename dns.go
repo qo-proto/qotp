@@ -17,7 +17,9 @@ import (
 // as binary:
 //
 //	_qotp.<host>  TXT "v=qotp0; id=<ID, unpadded base64url>"
-//	_qotp.<host>  TXT "qotp0<ID, 32 bytes>"
+//	_qotp.<host>  TXT <0x00><ID, 32 bytes>
+//
+// The first byte tells them apart: 0x00, the version, never starts a text.
 //
 // The ID is all a peer needs: DialWithHash takes it, and a signature is
 // checked against it (see PubKeyHash). It is as trustworthy as the DNS
@@ -27,24 +29,19 @@ import (
 const (
 	dnsLabel  = "_qotp"
 	dnsText   = "v=qotp0"
-	dnsBinary = "qotp0"
+	dnsBinary = 0x00 // the first byte of the binary form
 )
 
 var dnsEncoding = base64.RawURLEncoding.Strict()
 
-// ErrNoDNSRecord is returned by LookupDNS for a host that publishes no ID
+// ErrNoDNSRecord is returned by LookupDNS for a host that publishes no ID,
+// and by ParseDNSRecord for a TXT record of another kind or version
 var ErrNoDNSRecord = errors.New("no qotp0 record")
 
 // DNSRecord is the text of the TXT record that publishes id at
 // _qotp.<host>, in text form
 func DNSRecord(id [hashSize]byte) string {
 	return dnsText + "; id=" + dnsEncoding.EncodeToString(id[:])
-}
-
-// DNSRecordBinary is the same record in binary form: "qotp0" and the 32
-// bytes of id, 37 bytes. A zone file writes the bytes as \DDD escapes.
-func DNSRecordBinary(id [hashSize]byte) string {
-	return dnsBinary + string(id[:])
 }
 
 // LookupDNS looks up the ID host publishes (see DNSRecord), for
@@ -80,11 +77,14 @@ func lookupDNS(
 func dnsID(txts []string) ([hashSize]byte, error) {
 	var ids [][hashSize]byte
 	for _, txt := range txts {
-		id, ok, err := parseDNS(txt)
+		id, err := ParseDNSRecord([]byte(txt))
+		if errors.Is(err, ErrNoDNSRecord) {
+			continue
+		}
 		if err != nil {
 			return id, err
 		}
-		if ok && !slices.Contains(ids, id) {
+		if !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
@@ -97,20 +97,21 @@ func dnsID(txts []string) ([hashSize]byte, error) {
 	return [hashSize]byte{}, errors.New("more than one ID")
 }
 
-// parseDNS reads one TXT record; ok is false for one that is not qotp0. In
-// the text form, spaces around fields are ignored, and so are unknown tags;
-// spaces inside the value are dropped, as some providers put them where
-// they split a record.
-func parseDNS(txt string) (id [hashSize]byte, ok bool, err error) {
-	if b, found := strings.CutPrefix(txt, dnsBinary); found {
-		if len(b) != hashSize {
-			return id, false, fmt.Errorf("a binary qotp0 record is %d bytes", len(dnsBinary)+hashSize)
+// ParseDNSRecord is the ID in one TXT record, in text or binary form. In the
+// text form, spaces around fields are ignored, and so are unknown tags; spaces
+// inside the value are dropped, as some providers put them where they split a
+// record.
+func ParseDNSRecord(record []byte) (id [hashSize]byte, err error) {
+	if len(record) > 0 && record[0] == dnsBinary {
+		if len(record) != 1+hashSize {
+			return id, fmt.Errorf("a binary qotp0 record is %d bytes, not %d", 1+hashSize, len(record))
 		}
-		return [hashSize]byte([]byte(b)), true, nil
+		return [hashSize]byte(record[1:]), nil
 	}
-	fields := strings.Split(txt, ";")
+
+	fields := strings.Split(string(record), ";")
 	if strings.TrimSpace(fields[0]) != dnsText {
-		return id, false, nil
+		return id, ErrNoDNSRecord
 	}
 	var value string
 	for _, f := range fields[1:] {
@@ -120,7 +121,7 @@ func parseDNS(txt string) (id [hashSize]byte, ok bool, err error) {
 	}
 	b, err := dnsEncoding.DecodeString(value)
 	if err != nil || len(b) != hashSize {
-		return id, false, fmt.Errorf("id= is not %d bytes of base64url", hashSize)
+		return id, fmt.Errorf("id= is not %d bytes of base64url", hashSize)
 	}
-	return [hashSize]byte(b), true, nil
+	return [hashSize]byte(b), nil
 }

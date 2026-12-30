@@ -27,14 +27,14 @@ const maxUDPPayload = 65535
 // A handshake that a peer has started and not finished is state held for an
 // address nobody has proven yet. It is about 300 bytes, and there is a limit
 // to how many are held (see keepHalfOpen).
-const defaultMaxHalfOpen = 4096
+var maxHalfOpen = 4096 // a var, as tests shorten it
 
 // maxPeers is how many peers' identities a listener keeps (see
 // AddPeerIdentity), about 1.2KB each
 const maxPeers = 1024
 
 type Listener struct {
-	localConn NetworkConn
+	localConn networkConn
 	prvKeyId  hpke.PrivateKey   // X-Wing
 	prvKeySig *mldsa.PrivateKey // not used here: a protocol on top signs with it
 	identity  []byte            // pubKeyId | hash of the signing key, as it goes on the wire
@@ -45,8 +45,7 @@ type Listener struct {
 
 	// The unfinished handshakes of peers that dialed us, by connId, the one
 	// whose last request is the oldest first. Owned by the event loop.
-	halfOpen    *linkedMap[uint64, *halfOpen]
-	maxHalfOpen int
+	halfOpen *linkedMap[uint64, *halfOpen]
 
 	// Identities of peers, by ID: a dial to a known ID brings the
 	// ciphertext for its key in the first flight (see AddPeerIdentity)
@@ -67,12 +66,11 @@ type Listener struct {
 // =============================================================================
 
 type listenOption struct {
-	prvKeyId    hpke.PrivateKey
-	prvKeySig   *mldsa.PrivateKey
-	localConn   NetworkConn
-	listenAddr  *net.UDPAddr
-	maxPU       int
-	maxHalfOpen int
+	prvKeyId   hpke.PrivateKey
+	prvKeySig  *mldsa.PrivateKey
+	localConn  networkConn // the tests bring their own, nil otherwise
+	listenAddr *net.UDPAddr
+	maxPU      int
 }
 
 type ListenFunc func(*listenOption) error
@@ -89,22 +87,6 @@ func WithMaxPU(maxPU int) ListenFunc {
 		o.maxPU = maxPU
 		return nil
 	}
-}
-
-// WithMaxHalfOpen sets how many handshakes that peers have started and not
-// finished are held, 4096 by default. Above it the oldest is dropped.
-func WithMaxHalfOpen(n int) ListenFunc {
-	return func(o *listenOption) error {
-		if n <= 0 {
-			return errors.New("the number of half-open handshakes must be positive")
-		}
-		o.maxHalfOpen = n
-		return nil
-	}
-}
-
-func WithNetworkConn(c NetworkConn) ListenFunc {
-	return func(o *listenOption) error { o.localConn = c; return nil }
 }
 
 // WithPrvKeyId sets the identity key, an X-Wing key
@@ -147,7 +129,7 @@ func WithSeed(seed [64]byte) ListenFunc {
 		if err != nil {
 			return err
 		}
-		prvKeySig, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), kdf("qotp0 sig seed", seed[:]))
+		prvKeySig, err := newSigKey(seed)
 		if err != nil {
 			return err
 		}
@@ -161,7 +143,7 @@ func WithSeed(seed [64]byte) ListenFunc {
 // =============================================================================
 
 func Listen(options ...ListenFunc) (*Listener, error) {
-	o := &listenOption{maxHalfOpen: defaultMaxHalfOpen}
+	o := &listenOption{}
 	for _, opt := range options {
 		if err := opt(o); err != nil {
 			return nil, err
@@ -204,7 +186,7 @@ func Listen(options ...ListenFunc) (*Listener, error) {
 		if err := conn.SetWriteBuffer(socketBufferSize); err != nil {
 			slog.Info("could not request UDP write buffer", "size", socketBufferSize, "err", err)
 		}
-		o.localConn = NewUDPNetworkConn(conn)
+		o.localConn = newUDPNetworkConn(conn)
 	}
 
 	maxPU := o.maxPU
@@ -224,9 +206,8 @@ func Listen(options ...ListenFunc) (*Listener, error) {
 		connMap:   newSharedLinkedMap[uint64, *Conn](),
 		readBuf:   make([]byte, maxUDPPayload),
 
-		halfOpen:    newLinkedMap[uint64, *halfOpen](),
-		maxHalfOpen: o.maxHalfOpen,
-		peers:       make(map[[hashSize]byte][]byte),
+		halfOpen: newLinkedMap[uint64, *halfOpen](),
+		peers:    make(map[[hashSize]byte][]byte),
 	}
 	slog.Info("Listen", slog.String("listenAddr", o.localConn.LocalAddrString()))
 	return l, nil
@@ -312,9 +293,11 @@ func (l *Listener) PrvKeySig() *mldsa.PrivateKey {
 	return l.prvKeySig
 }
 
+// HasActiveStreams reports whether any connection has a stream that is not
+// closed in both directions, or an ACK to send: false once everything is done
 func (l *Listener) HasActiveStreams() bool {
 	for _, conn := range l.connMap.values() {
-		if conn.HasActiveStreams() || conn.rcv.hasPendingAcks() {
+		if conn.hasActiveStreams() || conn.rcv.hasPendingAcks() {
 			return true
 		}
 	}
@@ -368,7 +351,7 @@ func newIdentity(prvKeyId hpke.PrivateKey, prvKeySig *mldsa.PrivateKey) ([]byte,
 func (l *Listener) keepHalfOpen(connId uint64, h *halfOpen) {
 	l.halfOpen.remove(connId)
 	l.halfOpen.put(connId, h)
-	if l.halfOpen.size() > l.maxHalfOpen {
+	if l.halfOpen.size() > maxHalfOpen {
 		oldest, _, _ := l.halfOpen.first()
 		l.halfOpen.remove(oldest)
 	}

@@ -4,7 +4,6 @@ import (
 	"log/slog"
 	"math"
 	"slices"
-	"sync/atomic"
 )
 
 // =============================================================================
@@ -237,10 +236,7 @@ type ccWindow struct {
 }
 
 type measurements struct {
-	// RTT estimation (RFC 6298). The atomics are copies for RTTNano and
-	// RTTVarNano, which run on the user's goroutines.
-	srtt, rttvar             uint64
-	srttShared, rttvarShared atomic.Uint64
+	srtt, rttvar uint64 // RTT estimation (RFC 6298)
 
 	// Min-RTT filter: candidates ascending in age and value, [0] is the minimum
 	rttMinWin                       []rttMinEntry
@@ -415,8 +411,6 @@ func (m *measurements) updateRTT(rttNano uint64) {
 		m.rttDev = (m.rttDev*31 + delta) / 32
 		m.srtt = (m.srtt*7 + rttNano) / 8
 	}
-	m.srttShared.Store(m.srtt)
-	m.rttvarShared.Store(m.rttvar)
 }
 
 // updateMinRTT keeps a time-windowed minimum as a monotonic staircase: a new

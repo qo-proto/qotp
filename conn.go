@@ -224,22 +224,13 @@ func (c *Conn) Stream(streamID uint32) *Stream {
 	return c.getOrCreateStream(streamID)
 }
 
-func (c *Conn) HasActiveStreams() bool {
+func (c *Conn) hasActiveStreams() bool {
 	for _, s := range c.streams.values() {
 		if !s.rcvClosed.Load() || !s.sndClosed.Load() {
 			return true
 		}
 	}
 	return false
-}
-
-// PeerPubKeyHash is the peer's ID (see Listener.PubKeyHash), and
-// false until the handshake has proven that the peer holds that key
-func (c *Conn) PeerPubKeyHash() ([hashSize]byte, bool) {
-	if id := c.peerId.Load(); id != nil {
-		return *id, true
-	}
-	return [hashSize]byte{}, false
 }
 
 // =============================================================================

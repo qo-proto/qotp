@@ -52,7 +52,7 @@ func testIdKey(seed [64]byte) hpke.PrivateKey {
 }
 
 func testSigKey(seed [64]byte) *mldsa.PrivateKey {
-	prvKeySig, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), kdf("qotp0 sig seed", seed[:]))
+	prvKeySig, err := newSigKey(seed)
 	if err != nil {
 		panic(err)
 	}
@@ -93,9 +93,8 @@ func newTestListener(prvKeyId hpke.PrivateKey, prvKeySig *mldsa.PrivateKey) *Lis
 		identity:  testIdentity(prvKeyId, prvKeySig),
 		maxPU:     testMaxPU,
 
-		halfOpen:    newLinkedMap[uint64, *halfOpen](),
-		maxHalfOpen: defaultMaxHalfOpen,
-		peers:       make(map[[hashSize]byte][]byte),
+		halfOpen: newLinkedMap[uint64, *halfOpen](),
+		peers:    make(map[[hashSize]byte][]byte),
 	}
 }
 
@@ -438,10 +437,10 @@ func TestConnFullHandshake(t *testing.T) {
 	assert.False(t, connBob.initiator)
 
 	// Each side knows who the other is, and has forgotten the handshake
-	id, proven := connAlice.PeerPubKeyHash()
+	id, proven := peerIdOf(connAlice)
 	assert.True(t, proven)
 	assert.Equal(t, idBob, id)
-	id, proven = connBob.PeerPubKeyHash()
+	id, proven = peerIdOf(connBob)
 	assert.True(t, proven)
 	assert.Equal(t, idAlice, id)
 	assert.Nil(t, connAlice.hs)
@@ -495,20 +494,20 @@ func TestConnHandshake_IdentityProvenOnlyAtTheEnd(t *testing.T) {
 	assert.Equal(t, 0, lBob.connMap.size(), "Bob has a key Alice claims, not proof of it: no connection")
 
 	receive(t, lAlice, sent(lBob)...)
-	_, proven := connAlice.PeerPubKeyHash()
+	_, proven := peerIdOf(connAlice)
 	assert.False(t, proven, "Alice has a key Bob sent, not proof of it")
 
 	connAlice.flushStream(connAlice.Stream(0), now)
 	receive(t, lBob, sent(lAlice)...)
 	connBob, _ := lBob.connMap.get(connAlice.connId)
-	_, proven = connBob.PeerPubKeyHash()
+	_, proven = peerIdOf(connBob)
 	assert.True(t, proven)
-	_, proven = connAlice.PeerPubKeyHash()
+	_, proven = peerIdOf(connAlice)
 	assert.False(t, proven)
 
 	connBob.flushStream(connBob.Stream(0), now)
 	receive(t, lAlice, sent(lBob)...)
-	_, proven = connAlice.PeerPubKeyHash()
+	_, proven = peerIdOf(connAlice)
 	assert.True(t, proven)
 }
 
@@ -712,7 +711,7 @@ func TestConnHandshake_AnyReplyOfARepeat(t *testing.T) {
 		connBob, exists := lBob.connMap.get(connAlice.connId)
 		assert.True(t, exists, "replies %v", tc)
 		assert.Equal(t, connAlice.sndKey, connBob.rcvKey)
-		id, _ := connBob.PeerPubKeyHash()
+		id, _ := peerIdOf(connBob)
 		assert.Equal(t, idAlice, id)
 	}
 }
@@ -862,7 +861,7 @@ func TestConnHandshake_WrongSideIgnored(t *testing.T) {
 	assert.Equal(t, key, connAlice.sndKey)
 	assert.Equal(t, 1, connAlice.streams.size(), "no stream of the packet's choosing")
 	assert.False(t, connAlice.rwndAnnounceDue)
-	_, proven := connAlice.PeerPubKeyHash()
+	_, proven := peerIdOf(connAlice)
 	assert.False(t, proven)
 }
 
@@ -1063,11 +1062,17 @@ func TestListenerHalfOpen_WhatIsKept(t *testing.T) {
 	assert.Nil(t, h.hashSigSnd, "the hash of her signing key comes with ctIdRcv")
 }
 
+func limitHalfOpen(t *testing.T, n int) {
+	before := maxHalfOpen
+	maxHalfOpen = n
+	t.Cleanup(func() { maxHalfOpen = before })
+}
+
 // Nobody is refused: when there are too many unfinished handshakes, the one
 // whose last request is the oldest goes
 func TestListenerHalfOpen_OldestGoes(t *testing.T) {
 	l := newTestListener(prvIdBob, prvSigBob)
-	l.maxHalfOpen = 3
+	limitHalfOpen(t, 3)
 	now := uint64(secondNano)
 	host := netip.MustParseAddrPort("192.0.2.1:1000")
 	connIdOf := func(request []byte) uint64 { return binary.LittleEndian.Uint64(request[headerSize:]) }
@@ -1097,7 +1102,7 @@ func TestListenerHalfOpen_OldestGoes(t *testing.T) {
 // A finished handshake leaves nothing behind but its connection
 func TestListenerHalfOpen_FinishedLeavesNothing(t *testing.T) {
 	lAlice, lBob := createTestListeners()
-	lBob.maxHalfOpen = 1
+	limitHalfOpen(t, 1)
 
 	for range 3 {
 		_, connBob := runTestHandshake(t, lAlice, lBob)
@@ -1287,14 +1292,14 @@ func TestConnStream_FinishedStreamReturnsNil(t *testing.T) {
 func TestConnHasActiveStreams_NoStreams(t *testing.T) {
 	c := createTestConn(true, true)
 
-	assert.False(t, c.HasActiveStreams())
+	assert.False(t, c.hasActiveStreams())
 }
 
 func TestConnHasActiveStreams_WithActiveStream(t *testing.T) {
 	c := createTestConn(true, true)
 	c.Stream(1)
 
-	assert.True(t, c.HasActiveStreams())
+	assert.True(t, c.hasActiveStreams())
 }
 
 func TestConnHasActiveStreams_AllClosed(t *testing.T) {
@@ -1303,7 +1308,7 @@ func TestConnHasActiveStreams_AllClosed(t *testing.T) {
 	s.rcvClosed.Store(true)
 	s.sndClosed.Store(true)
 
-	assert.False(t, c.HasActiveStreams())
+	assert.False(t, c.hasActiveStreams())
 }
 
 func TestConnHasActiveStreams_PartiallyClosed(t *testing.T) {
@@ -1312,7 +1317,7 @@ func TestConnHasActiveStreams_PartiallyClosed(t *testing.T) {
 	s.rcvClosed.Store(true)
 	s.sndClosed.Store(false)
 
-	assert.True(t, c.HasActiveStreams(), "stream with only rcv closed should still be active")
+	assert.True(t, c.hasActiveStreams(), "stream with only rcv closed should still be active")
 }
 
 func TestConnCloseAllStreams(t *testing.T) {
@@ -1325,7 +1330,7 @@ func TestConnCloseAllStreams(t *testing.T) {
 
 	// Verify all streams have Close() called (queued for close)
 	for _, s := range c.streams.values() {
-		assert.True(t, s.IsClosing(), "all streams should be close-requested")
+		assert.True(t, isClosing(s), "all streams should be close-requested")
 	}
 }
 
@@ -2368,8 +2373,6 @@ func TestConn_WindowClosed_PushesUpdate(t *testing.T) {
 	assert.NoError(t, err)
 	c.processIncomingPayload(p, u, 1, nowNano)
 	assert.True(t, c.rwndAnnounceDue)
-	assert.Equal(t, uint64(1), s.DroppedPackets())
-	assert.Equal(t, uint64(5*1024), s.DroppedBytes())
 
 	_, _, err = c.flushStream(s, nowNano+secondNano)
 	assert.NoError(t, err)

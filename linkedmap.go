@@ -157,10 +157,10 @@ func (s *sharedLinkedMap[K, V]) getOrPut(key K, value V) (v V, loaded bool) {
 	return value, false
 }
 
-func (s *sharedLinkedMap[K, V]) remove(key K) (V, bool) {
+func (s *sharedLinkedMap[K, V]) remove(key K) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.m.remove(key)
+	s.m.remove(key)
 }
 
 // ring appends every value once to buf: those after startKey, then, wrapping

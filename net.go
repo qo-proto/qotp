@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// NetworkConn abstracts the UDP socket so tests can inject a mock.
+// networkConn abstracts the UDP socket so tests can inject a mock.
 //
 // Time is the caller's: nowNano is its stamp, and a read returns elapsedNano
 // measured from that stamp, so the arrival time is nowNano+elapsedNano.
@@ -22,7 +22,7 @@ import (
 // multi-homed host would otherwise reply from whatever source the kernel
 // picks, which a stateful firewall on the peer's side drops. The zero Addr
 // leaves the choice to the kernel.
-type NetworkConn interface {
+type networkConn interface {
 	ReadFromUDPAddrPort(p []byte, timeoutNano uint64, nowNano uint64) (n int, remoteAddr netip.AddrPort, localAddr netip.Addr, elapsedNano uint64, err error)
 	WriteToUDPAddrPort(p []byte, remoteAddr netip.AddrPort, localAddr netip.Addr, nowNano uint64) error
 	TimeoutReadNow() error
@@ -59,7 +59,7 @@ type udpNetworkConn struct {
 	wake atomic.Bool
 }
 
-func NewUDPNetworkConn(conn *net.UDPConn) NetworkConn {
+func newUDPNetworkConn(conn *net.UDPConn) networkConn {
 	c := &udpNetworkConn{conn: conn}
 	if a, ok := conn.LocalAddr().(*net.UDPAddr); ok && (a.IP == nil || a.IP.IsUnspecified()) {
 		if err := enablePktInfo(conn); err == nil {

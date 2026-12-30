@@ -23,13 +23,18 @@ func TestMain(m *testing.M) {
 // MOCK NETWORK IMPLEMENTATION FOR TESTING
 // =============================================================================
 
-// ConnPair represents a pair of connected NetworkConn implementations
+// withNetworkConn makes a listener use a socket of the test
+func withNetworkConn(c networkConn) ListenFunc {
+	return func(o *listenOption) error { o.localConn = c; return nil }
+}
+
+// ConnPair represents a pair of connected networkConn implementations
 type ConnPair struct {
 	Conn1 *PairedConn
 	Conn2 *PairedConn
 }
 
-// PairedConn implements the NetworkConn interface and connects to a partner
+// PairedConn implements the networkConn interface and connects to a partner
 type PairedConn struct {
 	localAddr string
 	partner   *PairedConn
@@ -52,11 +57,10 @@ type PairedConn struct {
 // packetData represents a UDP packet
 type packetData struct {
 	data        []byte
-	remoteAddr  string
 	arrivalTime uint64
 }
 
-// NewConnPair creates a pair of connected NetworkConn implementations
+// NewConnPair creates a pair of connected networkConn implementations
 func NewConnPair(addr1 string, addr2 string) *ConnPair {
 	conn1 := newPairedConn(addr1)
 	conn2 := newPairedConn(addr2)
@@ -187,7 +191,6 @@ func (p *PairedConn) WriteToUDPAddrPort(b []byte, remoteAddr netip.AddrPort, _ n
 	p.writeQueueMu.Lock()
 	p.writeQueue = append(p.writeQueue, packetData{
 		data:        dataCopy,
-		remoteAddr:  remoteAddr.String(),
 		arrivalTime: p.localTime + p.latencyNano + transmissionNano,
 	})
 	p.writeQueueMu.Unlock()
@@ -821,7 +824,7 @@ func TestUDPNetworkConn_ElapsedIncludesTimeBeforeTheCall(t *testing.T) {
 	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	require.NoError(t, err)
 	defer udp.Close()
-	nc := NewUDPNetworkConn(udp)
+	nc := newUDPNetworkConn(udp)
 
 	const gap = 20 * time.Millisecond
 	const timeout = 50 * time.Millisecond
@@ -879,7 +882,7 @@ func TestMultiHomed_ReplyUsesContactedAddress(t *testing.T) {
 			assert.NoError(t, err)
 			defer raw.Close()
 
-			cli, err := Listen(WithNetworkConn(NewUDPNetworkConn(raw)))
+			cli, err := Listen(withNetworkConn(newUDPNetworkConn(raw)))
 			assert.NoError(t, err)
 			defer cli.Close()
 
@@ -944,7 +947,7 @@ func TestNet_WakeBeforeRead(t *testing.T) {
 	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	assert.NoError(t, err)
 	defer udp.Close()
-	c := NewUDPNetworkConn(udp)
+	c := newUDPNetworkConn(udp)
 	buf := make([]byte, 100)
 
 	assert.NoError(t, c.TimeoutReadNow())

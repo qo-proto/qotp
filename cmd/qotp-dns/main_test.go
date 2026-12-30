@@ -43,7 +43,7 @@ func TestQuote(t *testing.T) {
 		id[i] = byte(i * 37) // control bytes, " (34) and \ (92) among them
 	}
 	id[1], id[2] = '"', '\\'
-	for _, text := range []string{qotp.DNSRecordBinary(id), qotp.DNSRecord(id)} {
+	for _, text := range []string{"\x00" + string(id[:]), qotp.DNSRecord(id)} {
 		if got := unquote(t, quote(text)); got != text {
 			t.Errorf("quote(%q) reads back as %q", text, got)
 		}
