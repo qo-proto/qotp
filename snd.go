@@ -31,6 +31,7 @@ func (p packetKey) offset() uint64 {
 }
 
 type sendPacket struct {
+	offset       uint64 // of data in the stream
 	data         []byte
 	sentTimeNano uint64   // when this packet last went out (RTT, RTO)
 	ackedAtSend  ackState // ACK bookkeeping to compute a bandwidth sample
@@ -43,6 +44,11 @@ type sendPacket struct {
 	shrunk       bool // part of a packet that was split to fit a smaller size
 	mtuProbe     bool // an MTU probe or part of one: its loss is the path's size, not congestion (see conn.observeMTU)
 }
+
+func (p *sendPacket) key() packetKey { return createPacketKey(p.offset, uint16(len(p.data))) }
+
+// generation is the send-order list the packet is in; it stays in the last
+func (p *sendPacket) generation() int { return int(min(p.sentCount, maxRetry)) }
 
 type sender struct {
 	streams  map[uint32]*transmitBuffer
@@ -86,8 +92,7 @@ type retxLimits struct {
 // yet, and dueNano is when the next one is, 0 if none is waiting: the loop
 // must wake for it, as nothing else may come
 type retransmission struct {
-	pkt    *sendPacket
-	offset uint64
+	pkt *sendPacket
 	retxCause
 	dueNano uint64
 }
@@ -127,32 +132,27 @@ func newStreamSendBuffer() *transmitBuffer {
 	return &transmitBuffer{inFlight: inFlight, byOffset: newLinkedMap[packetKey, *sendPacket]()}
 }
 
-// generation is the send-order list the packet is in; it stays in the last
-func (p *sendPacket) generation() int { return int(min(p.sentCount, maxRetry)) }
-
 // inFlightAdd appends to both lists: new data has the highest offset. A
 // retransmit moves a packet in the first only, as its offset stays.
-func (t *transmitBuffer) inFlightAdd(key packetKey, pkt *sendPacket) {
-	t.inFlight[pkt.generation()].put(key, pkt)
-	t.byOffset.putOrdered(key, pkt)
+func (t *transmitBuffer) inFlightAdd(pkt *sendPacket) {
+	t.inFlight[pkt.generation()].put(pkt.key(), pkt)
+	t.byOffset.putOrdered(pkt.key(), pkt)
 }
 
-func (t *transmitBuffer) inFlightRemove(key packetKey) {
-	if pkt, ok := t.byOffset.remove(key); ok {
-		t.inFlight[pkt.generation()].remove(key)
-	}
+func (t *transmitBuffer) inFlightRemove(pkt *sendPacket) {
+	t.inFlight[pkt.generation()].remove(pkt.key())
+	t.byOffset.remove(pkt.key())
 }
 
 // reserveZeroPayloadKey claims the slot for a zero-payload packet (ping or
 // ACK probe) at the send offset. All zero-payload packets at one offset share
 // a key, so at most one may be outstanding, and a pending close owns it.
 func (t *transmitBuffer) reserveZeroPayloadKey() *sendPacket {
-	key := createPacketKey(t.bytesSentOffset, 0)
-	if _, exists := t.byOffset.get(key); exists || t.closeAtOffset != nil {
+	pkt := &sendPacket{offset: t.bytesSentOffset, data: []byte{}}
+	if _, exists := t.byOffset.get(pkt.key()); exists || t.closeAtOffset != nil {
 		return nil
 	}
-	pkt := &sendPacket{data: []byte{}}
-	t.inFlightAdd(key, pkt)
+	t.inFlightAdd(pkt)
 	return pkt
 }
 
@@ -160,19 +160,20 @@ func (t *transmitBuffer) reserveZeroPayloadKey() *sendPacket {
 // Queueing
 // =============================================================================
 
-// queueData returns how much was taken: less than len(userData) when full
-func (sb *sender) queueData(streamID uint32, userData []byte) int {
+// queueData returns how much was taken: less than len(userData) when full,
+// and nothing once the stream is closing
+func (sb *sender) queueData(streamID uint32, userData []byte) (n int, closing bool) {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 
-	chunk := userData[:min(len(userData), sb.capacity-sb.size)]
-	if len(chunk) == 0 {
-		return 0
-	}
 	stream := sb.getOrCreateStream(streamID)
-	stream.queuedData = append(stream.queuedData, chunk...)
-	sb.size += len(chunk)
-	return len(chunk)
+	if stream.closeAtOffset != nil {
+		return 0, true
+	}
+	n = min(len(userData), sb.capacity-sb.size)
+	stream.queuedData = append(stream.queuedData, userData[:n]...)
+	sb.size += n
+	return n, false
 }
 
 // trackProbe reserves the zero-payload key for an ACK probe; a pending ping
@@ -199,22 +200,22 @@ func (sb *sender) queuePing(streamID uint32) {
 // =============================================================================
 
 // readyToSend moves the next packet from queued to in flight; nil if none
-func (sb *sender) readyToSend(streamID uint32, ack *ack, mtu int, reliable bool) (pkt *sendPacket, offset uint64) {
+func (sb *sender) readyToSend(streamID uint32, ack *ack, mtu int, reliable bool) *sendPacket {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 
 	stream := sb.streams[streamID]
 	if stream == nil {
-		return nil, 0
+		return nil
 	}
-	offset = stream.bytesSentOffset
+	offset := stream.bytesSentOffset
 
 	// A ping is dropped if the zero-payload key is taken by a FIN or an
 	// ACK probe, whose ACK would otherwise be attributed to the ping
 	if stream.pingRequested {
 		stream.pingRequested = false
 		if pkt := stream.reserveZeroPayloadKey(); pkt != nil {
-			return pkt, offset
+			return pkt
 		}
 	}
 
@@ -222,7 +223,7 @@ func (sb *sender) readyToSend(streamID uint32, ack *ack, mtu int, reliable bool)
 	if len(data) == 0 {
 		// Standalone FIN
 		if _, taken := stream.byOffset.get(createPacketKey(offset, 0)); taken || stream.closeAtOffset == nil || stream.closeSent {
-			return nil, 0
+			return nil
 		}
 		data = []byte{}
 	}
@@ -233,9 +234,9 @@ func (sb *sender) readyToSend(streamID uint32, ack *ack, mtu int, reliable bool)
 	isClose := stream.closeAtOffset != nil && stream.bytesSentOffset >= *stream.closeAtOffset
 	stream.closeSent = stream.closeSent || isClose
 	// Close always retransmits
-	pkt = &sendPacket{data: data, isClose: isClose, needsReTx: isClose || reliable}
-	stream.inFlightAdd(createPacketKey(offset, uint16(len(data))), pkt)
-	return pkt, offset
+	pkt := &sendPacket{offset: offset, data: data, isClose: isClose, needsReTx: isClose || reliable}
+	stream.inFlightAdd(pkt)
+	return pkt
 }
 
 // =============================================================================
@@ -269,7 +270,6 @@ func (sb *sender) readyToRetransmit(streamID uint32, ack *ack, limits retxLimits
 	// Oldest expired head across the generations; a non-expired head clears
 	// its whole generation
 	gen := -1
-	var key packetKey
 	var pkt *sendPacket
 	timeLost := false
 	for g, m := range stream.inFlight {
@@ -291,7 +291,7 @@ func (sb *sender) readyToRetransmit(streamID uint32, ack *ack, limits retxLimits
 			continue
 		}
 		if pkt == nil || p.sentTimeNano < pkt.sentTimeNano {
-			gen, key, pkt = g, k, p
+			gen, pkt = g, p
 			timeLost = late > 0 && nowNano >= late
 		}
 	}
@@ -326,17 +326,14 @@ func (sb *sender) readyToRetransmit(streamID uint32, ack *ack, limits retxLimits
 		}
 	}
 
-	r.offset = key.offset()
-	next := min(gen+1, int(maxRetry)) // the last generation is where it stays
-	if maxData := mtu - calcDataOverhead(ack, key.offset()); len(pkt.data) > maxData {
-		r.pkt = sb.splitAndRetransmit(stream, gen, next, key, pkt, maxData, nowNano)
-		return r, nil
+	if maxData := mtu - calcDataOverhead(ack, pkt.offset); len(pkt.data) > maxData {
+		pkt = stream.splitOff(pkt, maxData)
 	}
-	stream.inFlight[gen].remove(key)
+	stream.inFlight[gen].remove(pkt.key())
 	pkt.sentTimeNano = nowNano
 	pkt.sentCount++
 	pkt.ackGap = 0
-	stream.inFlight[next].put(key, pkt)
+	stream.inFlight[pkt.generation()].put(pkt.key(), pkt) // the last generation is where it stays
 	r.pkt = pkt
 	return r, nil
 }
@@ -374,33 +371,22 @@ func (sb *sender) retransmitTime(p *sendPacket, gen int, moreToSend bool, limits
 	return due, late
 }
 
-func (sb *sender) splitAndRetransmit(
-	stream *transmitBuffer, gen, next int, key packetKey, pkt *sendPacket,
-	maxData int, nowNano uint64,
-) *sendPacket {
-
-	// Left part goes out now; the right part keeps its stamp and generation
-	leftKey := createPacketKey(key.offset(), uint16(maxData))
-	left := &sendPacket{
-		data:         pkt.data[:maxData],
-		sentTimeNano: nowNano,
-		sentCount:    pkt.sentCount + 1,
-		knownLost:    pkt.knownLost,
-		needsReTx:    pkt.needsReTx,
-		shrunk:       true,
-		mtuProbe:     pkt.mtuProbe,
-	}
-	stream.inFlight[next].put(leftKey, left)
-
-	pkt.data = pkt.data[maxData:]
-	rightKey := createPacketKey(key.offset()+uint64(maxData), uint16(len(pkt.data)))
+// splitOff takes the first maxData bytes out of a packet that is too large to
+// send again, as a packet of its own that is in no generation yet. The rest
+// keeps its send time and its generation, and any close.
+func (t *transmitBuffer) splitOff(pkt *sendPacket, maxData int) *sendPacket {
+	oldKey := pkt.key()
 	pkt.shrunk = true
-	stream.inFlight[gen].replace(key, rightKey, pkt)
-	// In offset order the two take the place of the one
-	stream.byOffset.replace(key, leftKey, left)
-	stream.byOffset.insertAfter(stream.byOffset.items[leftKey], rightKey, pkt)
+	left := *pkt
+	left.data, left.isClose = pkt.data[:maxData], false
+	pkt.offset += uint64(maxData)
+	pkt.data = pkt.data[maxData:]
 
-	return left
+	t.inFlight[pkt.generation()].replace(oldKey, pkt.key(), pkt)
+	// In offset order the two take the place of the one
+	t.byOffset.replace(oldKey, left.key(), &left)
+	t.byOffset.insertAfter(t.byOffset.items[left.key()], pkt.key(), pkt)
+	return &left
 }
 
 // drainExpiredBestEffort drops best-effort packets (unreliable data, pings)
@@ -417,14 +403,14 @@ func (sb *sender) drainExpiredBestEffort(streamID uint32, baseRTO uint64, nowNan
 
 	// Best-effort packets only ever live in generation 0
 	for {
-		key, pkt, ok := stream.inFlight[0].first()
+		_, pkt, ok := stream.inFlight[0].first()
 		if !ok || pkt.needsReTx {
 			return droppedBytes, minDeadline
 		}
 		if expiryNano := pkt.sentTimeNano + baseRTO; nowNano < expiryNano {
 			return droppedBytes, expiryNano - nowNano
 		}
-		stream.inFlightRemove(key)
+		stream.inFlightRemove(pkt)
 		droppedBytes += len(pkt.data)
 		sb.size -= len(pkt.data)
 	}
@@ -514,7 +500,7 @@ func (sb *sender) acknowledgeRange(ack *ack, lossEpochNano, reorderWindowNano, r
 	if pkt.sentCount == 0 || pkt.knownLost && rttMinNano > 0 && nowNano >= pkt.sentTimeNano+rttMinNano {
 		sb.ackedSentNano = max(sb.ackedSentNano, pkt.sentTimeNano)
 	}
-	stream.inFlightRemove(key)
+	stream.inFlightRemove(pkt)
 	sb.size -= len(pkt.data)
 	sb.lastAckNano = nowNano
 	return pkt, lostCount, retired
@@ -532,7 +518,7 @@ func (sb *sender) retireRun(stream *transmitBuffer, acked packetKey, run, nowNan
 		if len(pkt.data) == 0 || n.key.offset()+uint64(len(pkt.data)) > acked.offset() {
 			continue
 		}
-		stream.inFlightRemove(n.key)
+		stream.inFlightRemove(pkt)
 		sb.size -= len(pkt.data)
 		sb.lastAckNano = nowNano
 		if pkt.sentCount == 0 {
@@ -580,16 +566,13 @@ func (sb *sender) removeStream(streamID uint32) {
 	delete(sb.streams, streamID)
 }
 
+// checkStreamFullyAcked: the close has gone out, and nothing is in flight. A
+// close that was only asked for has yet to be sent.
 func (sb *sender) checkStreamFullyAcked(streamID uint32) bool {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
-
 	stream := sb.streams[streamID]
-	if stream == nil || stream.closeAtOffset == nil {
-		return false
-	}
-
-	return stream.byOffset.size() == 0 && stream.bytesSentOffset >= *stream.closeAtOffset
+	return stream != nil && stream.closeSent && stream.byOffset.size() == 0
 }
 
 // lowestInFlightOffset is the send offset when nothing is in flight
@@ -608,12 +591,4 @@ func (sb *sender) getSendOffset(streamID uint32) uint64 {
 		return stream.bytesSentOffset
 	}
 	return 0
-}
-
-func (sb *sender) isClosing(streamID uint32) bool {
-	sb.mu.Lock()
-	defer sb.mu.Unlock()
-
-	stream := sb.streams[streamID]
-	return stream != nil && stream.closeAtOffset != nil
 }

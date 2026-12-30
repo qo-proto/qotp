@@ -582,7 +582,7 @@ func TestCongestion_NeedsQueuedPackets(t *testing.T) {
 func TestCongestion_LossRate(t *testing.T) {
 	run := func(cwndPackets, every uint64) bool {
 		m := newMeasurements()
-		m.cwnd = cwndPackets * testMss
+		m.cwnd, m.inFlight = cwndPackets*testMss, cwndPackets*testMss
 		m.floorCur, m.srtt = 20*msNano, 20*msNano
 		congested := false
 		for i := range 20 * lossWindowPackets {
@@ -699,6 +699,27 @@ func TestCwnd_ExitStartupSetsWindowToBDP(t *testing.T) {
 	m.bwMax, m.rttMinNano = 1000, msNano
 	m.exitStartup(secondNano)
 	assert.Equal(t, initialWindowPackets*conservativeMTU, m.cwnd)
+}
+
+// Losses of a sender that hardly uses its window, a chat say, do not end the
+// startup: its rate is not the path's, and a transfer after it would crawl
+func TestCwnd_LossWithUnusedWindowDoesNotEndStartup(t *testing.T) {
+	congested := func(inFlight uint64) bool {
+		m := newMeasurements()
+		m.cwnd, m.inFlight = 100*testMss, inFlight
+		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		found := false
+		for i := range 20 * lossWindowPackets {
+			lost := uint64(0)
+			if i%5 == 0 {
+				lost = 1
+			}
+			found = m.countLoss(lost, testMss) || found
+		}
+		return found
+	}
+	assert.False(t, congested(testMss), "one packet at a time")
+	assert.True(t, congested(100*testMss), "a full window")
 }
 
 // A round in which the application did not fill the window says nothing about

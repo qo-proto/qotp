@@ -133,7 +133,13 @@ func TestStream_WriteEmptyData(t *testing.T) {
 func peerIdOf(c *Conn) ([hashSize]byte, bool) { return (&Stream{conn: c}).PeerPubKeyHash() }
 
 // isClosing: Close was called
-func isClosing(s *Stream) bool { return s.conn.snd.isClosing(s.streamID) }
+func isClosing(s *Stream) bool {
+	snd := s.conn.snd
+	snd.mu.Lock()
+	defer snd.mu.Unlock()
+	stream := snd.streams[s.streamID]
+	return stream != nil && stream.closeAtOffset != nil
+}
 
 // isClosed: both directions are done, or the connection has ended
 func isClosed(s *Stream) bool {
@@ -332,7 +338,7 @@ func TestStream_Retransmission_MaxRetriesRemovesConnection(t *testing.T) {
 	s, err := connA.listener.Listen(0, 0)
 	assert.NoError(t, err)
 	assert.Same(t, streamA, s)
-	assert.Empty(t, connA.listener.dropped)
+	assert.Empty(t, connA.listener.ready)
 	_, err = streamA.Read()
 	assert.ErrorIs(t, err, ErrConnectionClosed)
 	assert.ErrorContains(t, err, "max retry attempts exceeded")
@@ -381,7 +387,7 @@ func TestStream_Close_SenderInitiated_DataWithFIN(t *testing.T) {
 	_, err := streamA.Write(data)
 	assert.Nil(t, err)
 
-	connA.closeAllStreams()
+	streamA.Close()
 	assert.True(t, isClosing(streamA))
 
 	connA.listener.Flush(connPair.Conn1.localTime)
@@ -405,7 +411,7 @@ func TestStream_Close_SenderInitiated_HalfClose(t *testing.T) {
 	streamA := connA.getOrCreateStream(0)
 	_, err := streamA.Write([]byte("data"))
 	assert.Nil(t, err)
-	connA.closeAllStreams()
+	streamA.Close()
 
 	connA.listener.Flush(connPair.Conn1.localTime)
 	connPair.senderToRecipient(0)
@@ -426,7 +432,7 @@ func TestStream_Close_SenderInitiated_FullClose(t *testing.T) {
 	streamA := connA.getOrCreateStream(0)
 	_, err := streamA.Write([]byte("data"))
 	assert.Nil(t, err)
-	connA.closeAllStreams()
+	streamA.Close()
 	assert.True(t, isClosing(streamA))
 
 	connA.listener.Flush(connPair.Conn1.localTime)
@@ -450,6 +456,7 @@ func TestStream_Close_SenderInitiated_FullClose(t *testing.T) {
 	assert.NotNil(t, streamA)
 
 	// Alice is now fully closed
+	connA.listener.Flush(connPair.Conn1.localTime)
 	assert.True(t, isClosed(streamA))
 }
 
@@ -472,7 +479,7 @@ func TestStream_Close_ReceiverInitiated(t *testing.T) {
 	streamB := waitForStream(t, listenerB, connPair, true)
 
 	// Bob initiates close
-	streamB.conn.closeAllStreams()
+	streamB.Close()
 	assert.True(t, isClosing(streamB))
 
 	received, err := streamB.Read()

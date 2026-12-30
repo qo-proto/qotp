@@ -523,11 +523,14 @@ func (m *measurements) exitStartup(nowNano uint64) {
 	m.lossEpochNano = nowNano
 }
 
+// windowInUse: at least half of the window was in flight
+func (m *measurements) windowInUse() bool { return m.inFlight*2 >= m.cwnd }
+
 // onAck grows the window for ackedBytes of newly acknowledged payload. A
-// window less than half in use does not grow, or an idle connection would
+// window that is not in use does not grow, or an idle connection would
 // collect one it never tested (RFC 7661).
 func (m *measurements) onAck(ackedBytes uint64) {
-	if m.inFlight*2 < m.cwnd {
+	if !m.windowInUse() {
 		return
 	}
 	m.roundLimited = true
@@ -619,6 +622,11 @@ func (m *measurements) countLoss(lost, mss uint64) bool {
 		m.persistCredit = min(m.persistCredit+persistGain*float64(lost+1)*m.persistRate, m.persistCreditMax())
 	}
 	if lost == 0 {
+		return false
+	}
+	// An application that sends little has not found out what the path takes:
+	// its losses do not end slow start, or it would be held to its own rate
+	if m.state == ccStartup && !m.windowInUse() {
 		return false
 	}
 

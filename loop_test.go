@@ -63,7 +63,7 @@ func TestFlush_GoesOnAfterAnEndedConnection(t *testing.T) {
 			c := readyConn(t, l, 1, now)
 			c.Stream(0)
 			c.snd.queueData(0, []byte("lost"))
-			pkt, _ := c.snd.readyToSend(0, nil, 1000, true)
+			pkt := c.snd.readyToSend(0, nil, 1000, true)
 			c.snd.markSent(pkt, 44, silent, ackState{})
 			pkt.sentCount = maxRetry
 		},
@@ -131,7 +131,7 @@ func TestFlush_WaitCoversEveryTimer(t *testing.T) {
 	now := uint64(secondNano)
 	inFlight := func(t *testing.T, c *Conn, streamID uint32, reliable bool, sentNano uint64) {
 		c.snd.queueData(streamID, make([]byte, 100))
-		pkt, _ := c.snd.readyToSend(streamID, nil, 1000, reliable)
+		pkt := c.snd.readyToSend(streamID, nil, 1000, reliable)
 		c.snd.markSent(pkt, 140, sentNano, ackState{})
 		c.dataInFlight += 100
 	}
@@ -191,7 +191,7 @@ func TestFlush_ClosedWindowRoundTripStartsWithARetransmission(t *testing.T) {
 	c := readyConn(t, l, 1, now)
 	c.Stream(0)
 	c.snd.queueData(0, make([]byte, 100))
-	pkt, _ := c.snd.readyToSend(0, nil, 1000, true)
+	pkt := c.snd.readyToSend(0, nil, 1000, true)
 	c.snd.markSent(pkt, 140, now, ackState{})
 	c.dataInFlight, c.rcvWndSize = 5000, 2000
 

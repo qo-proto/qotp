@@ -650,7 +650,10 @@ measured examples.
 **Slow start**: `cwnd` starts at 10 packets and grows by what is ACKed
 (doubles per round trip). It ends at the first congestion loss, or after 3
 rounds in which the delivery rate grew by less than 25%. Losses of packets
-sent before then do not reduce the window again.
+sent before then do not reduce the window again. A loss while less than half
+of the window is in use does not end it: a chat on a path that loses packets
+has not found out how fast the path is, and a transfer after it would start at
+the chat's own rate.
 
 **After slow start**:
 
@@ -818,13 +821,16 @@ Congestion control does not count them as lost.
 **Pacing**: 
 - Sender tracks `next_write_time`
 - Waits until `now ≥ next_write_time` before sending
-- ACKs are not held by pacing: they go out at once but advance
-  `next_write_time` like any packet, without taking the credit a late
-  wakeup gives the data
+- ACKs are not held by pacing: they go out at once, and do not move
+  `next_write_time`, which only packets with stream data do
 
 ### Stream Management
 
-Stream IDs are application-chosen: any 32-bit value.
+Stream IDs are application-chosen: any 32-bit value, used once per connection.
+A finished stream is remembered for good, with one bit, so that a late or
+repeated packet cannot open it again. IDs that count up by one take no memory,
+however many there were; a million finished streams take about 1 MB if the IDs
+count up by two, and 19 MB if they are random.
 
 #### Stream Lifecycle
 
@@ -841,17 +847,17 @@ QOTP implements a clean bidirectional close mechanism similar to TCP FIN:
 1. Marks `closeAtOffset` in send buffer at current write position (queued data + pending)
 2. Continues sending queued data normally
 3. When all data up to `closeAtOffset` is sent, sends CLOSE packet (may contain final data)
-4. `sndClosed` becomes true when all data including CLOSE is ACKed
+4. `sndClosed` becomes true once CLOSE has been sent and nothing is in flight any more: all data is ACKed, or dropped if it was best-effort
 
 **Receiving CLOSE**:
 1. Receives CLOSE packet at offset X
 2. Marks `closeAtOffset = X` in receive buffer
 3. Continues reading until reaching close offset
-4. `rcvClosed` becomes true when `nextInOrder >= closeAtOffset`
+4. `rcvClosed` becomes true when `nextInOrder >= closeAtOffset`. `Listen` then returns the stream once more, so that a callback that reads once per call gets the `io.EOF` too
 
 **Stream Cleanup**:
 - Stream is fully closed when both `sndClosed` and `rcvClosed` are true
-- Cleanup happens when closed AND no pending ACKs for that stream
+- ACKs still queued for it go out all the same: an ACK names its stream itself
 
 **Key Properties**:
 - Both directions close independently (half-close supported)
@@ -906,7 +912,8 @@ where retransmitting stale data is worse than dropping it.
   leave the receiver treating a best-effort stream as reliable
 - A head-of-line gap (lost packet) is skipped once it has been open longer
   than the gap timeout: delivery advances to the next buffered segment,
-  or to the close offset when the tail of the stream was lost
+  or to the close offset when the tail of the stream was lost. `Listen` then
+  returns the stream, as no packet may come for it any more
 - Gap timeout: 100ms default, per-stream `SetGapTimeoutNano`. In-order
   data is never delayed, so this is not a jitter buffer; it only bounds the
   stall after a loss
@@ -965,7 +972,7 @@ where retransmitting stale data is worse than dropping it.
 - Deduplication: checks against `nextInOrder`
 - Overlap handling: overlapping segments are stored as they arrive and reconciled on delivery; overlapping bytes from an honest peer are identical, and the peer is authenticated
 - In-order data (fills the head-of-line gap) is accepted even when full — it is immediately drainable, so accepting it frees space; rejecting it would deadlock. Usage may briefly exceed capacity by one segment as a result.
-- Tracks finished streams to reject data for cleaned-up streams
+- Remembers finished streams, one bit each, to reject data for them (see Stream Management)
 
 **Packet Key Encoding** (64-bit):
 ```
@@ -1077,6 +1084,11 @@ received in order, then that error; `Write` returns it. `Listen` returns each of
 socket, so a `Loop` callback sees them: once, or twice for a stream with
 data still to read, so that a callback reading once per call gets the data
 and then the error.
+
+`Listener.Close` ends all connections at once: `Read` and `Write` report it in
+the same way, and `Loop` returns the socket's error. What has not been sent by
+then is lost, and the peers find out by the silence. To finish first, close the
+streams and go on until `HasActiveStreams` is false.
 
 An identity key without the expected hash is ignored: the handshake does not
 proceed, and gives up after its 5 flights.

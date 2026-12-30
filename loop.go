@@ -13,13 +13,13 @@ import (
 // =============================================================================
 
 // Listen reads and processes one packet; nowNano is Now(). Returns the stream that received
-// data, or nil on timeout or for a packet that carried none. A stream of a
-// connection that ended comes first, without a read (see dropConn). An
-// error is a failure of the socket, never of a packet.
+// data, or nil on timeout or for a packet that carried none. A stream that has
+// something to read without a packet, such as its end, comes first (see
+// Listener.ready). An error is a failure of the socket, never of a packet.
 func (l *Listener) Listen(timeoutNano uint64, nowNano uint64) (*Stream, error) {
-	if len(l.dropped) > 0 { // see dropConn
-		s := l.dropped[0]
-		l.dropped = l.dropped[1:]
+	if len(l.ready) > 0 {
+		s := l.ready[0]
+		l.ready = l.ready[1:]
 		return s, nil
 	}
 
@@ -154,9 +154,21 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 				break
 			}
 
-			if stream.rcvClosed.Load() && stream.sndClosed.Load() && !c.rcv.hasPendingAckForStream(stream.streamID) {
+			// A gap that has lasted too long, and the end of a stream, come
+			// without a packet: Listen returns the stream for them
+			gapNano := c.rcv.checkGap(stream.streamID, nowNano, stream.gapTimeoutNano.Load())
+			ended := !stream.rcvClosed.Load() && c.rcv.isReadyToClose(stream.streamID)
+			if gapNano == 0 || ended {
+				l.ready = append(l.ready, stream)
+			}
+			if ended {
+				stream.rcvClosed.Store(true)
+			}
+			if c.snd.checkStreamFullyAcked(stream.streamID) {
+				stream.sndClosed.Store(true)
+			}
+			if stream.rcvClosed.Load() && stream.sndClosed.Load() {
 				c.cleanupStream(stream)
-				continue
 			}
 
 			if dataSent > 0 {
@@ -165,7 +177,7 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 				return 0
 			}
 
-			wait = min(wait, pacingNano)
+			wait = min(wait, pacingNano, gapNano)
 		}
 		c.dueNano = nowNano + wait
 		minPacing = min(minPacing, wait)
@@ -180,12 +192,11 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 // stream with data still to read, which one Read takes in full, so that a
 // callback reading once per call gets the data and then the error.
 func (l *Listener) dropConn(c *Conn, cause error) {
-	err := fmt.Errorf("%w: %w", ErrConnectionClosed, cause)
-	c.closeErr.Store(&err)
+	c.end(cause)
 	for _, s := range c.streams.values() {
-		l.dropped = append(l.dropped, s)
+		l.ready = append(l.ready, s)
 		if c.rcv.hasInOrder(s.streamID) {
-			l.dropped = append(l.dropped, s)
+			l.ready = append(l.ready, s)
 		}
 	}
 	l.connMap.remove(c.connId)

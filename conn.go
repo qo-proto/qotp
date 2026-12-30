@@ -227,6 +227,8 @@ type Conn struct {
 // Public methods
 // =============================================================================
 
+// Stream returns the stream with this ID, any 32-bit number, and opens it if
+// it is new. It is nil for a stream that has finished: an ID is used once.
 func (c *Conn) Stream(streamID uint32) *Stream {
 	return c.getOrCreateStream(streamID)
 }
@@ -252,17 +254,17 @@ func (c *Conn) closeError() error {
 	return nil
 }
 
-// wakeLoop ends the loop's wait for a packet, so that Flush sends what a user
-// goroutine has just queued. An error is a socket that is closed.
-func (c *Conn) wakeLoop() error {
-	c.touched.Store(true)
-	return c.listener.localConn.TimeoutReadNow()
+// end tells the streams, and whoever uses them, why the connection has ended
+func (c *Conn) end(cause error) {
+	err := fmt.Errorf("%w: %w", ErrConnectionClosed, cause)
+	c.closeErr.Store(&err)
 }
 
-func (c *Conn) closeAllStreams() {
-	for _, s := range c.streams.values() {
-		s.Close()
-	}
+// wakeLoop ends the loop's wait for a packet, so that Flush sends what a user
+// goroutine has just queued
+func (c *Conn) wakeLoop() {
+	c.touched.Store(true)
+	c.listener.localConn.TimeoutReadNow()
 }
 
 func (c *Conn) cleanupStream(s *Stream) {
@@ -784,9 +786,6 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 			// A packet of ours arrived: it has a stream header, and with it
 			// our maxPU for as long as that was due
 			c.maxPUDue = false
-			if ackStream := c.getOrCreateStream(p.ack.streamId); ackStream != nil {
-				c.closeSndIfAcked(ackStream)
-			}
 		}
 	}
 
@@ -814,29 +813,14 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 		if !c.rcv.insert(s.streamID, p.streamOffset, userData, p.isClose) {
 			c.rwndAnnounceDue = true
 		}
-		c.rcv.checkGap(s.streamID, nowNano, s.gapTimeoutNano.Load())
 	} else { // ping or close: still ACKed
 		c.rcv.queueAck(s.streamID, p.streamOffset, 0, p.isClose)
 	}
 
 	if p.isClose {
 		c.rcv.close(s.streamID, p.streamOffset+uint64(len(userData)))
-		c.rcv.checkGap(s.streamID, nowNano, s.gapTimeoutNano.Load())
 	}
-
-	if !s.rcvClosed.Load() && c.rcv.isReadyToClose(s.streamID) {
-		s.rcvClosed.Store(true)
-	}
-	c.closeSndIfAcked(s)
 	return s
-}
-
-// closeSndIfAcked marks the send direction done once the close and
-// everything before it are acknowledged
-func (c *Conn) closeSndIfAcked(s *Stream) {
-	if !s.sndClosed.Load() && c.snd.checkStreamFullyAcked(s.streamID) {
-		s.sndClosed.Store(true)
-	}
 }
 
 // =============================================================================
@@ -874,9 +858,7 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		expiryNano = 0 // the room they leave may be for another stream
 	}
 
-	// Also here, not only on arrival, for a sender that went silent mid-gap
-	gapNano := c.rcv.checkGap(s.streamID, nowNano, s.gapTimeoutNano.Load())
-	idleNano = min(idleNano, expiryNano, gapNano)
+	idleNano = min(idleNano, expiryNano)
 
 	isBlockedByRwnd := c.dataInFlight+c.mtu > int(c.rcvWndSize)
 	if !isBlockedByRwnd {
@@ -908,7 +890,7 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 			}
 			c.closedRetxBytes += len(r.pkt.data)
 		}
-		return c.encodeAndWrite(s, ack, r.pkt, r.offset, nowNano, false)
+		return c.encodeAndWrite(s, ack, r.pkt, nowNano)
 	}
 	if r.dueNano > nowNano {
 		idleNano = min(idleNano, r.dueNano-nowNano)
@@ -939,8 +921,8 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// room wakes the loop.
 	if c.dataInFlight+c.mtu > int(c.cwnd) && c.dataInFlight > 0 {
 		c.heldByWindow = true // see encodeAndWrite
-	} else if pkt, offset := c.snd.readyToSend(s.streamID, ack, sizes.newData, !s.unreliable.Load()); pkt != nil {
-		n, waitNano, err := c.encodeAndWrite(s, ack, pkt, offset, nowNano, true)
+	} else if pkt := c.snd.readyToSend(s.streamID, ack, sizes.newData, !s.unreliable.Load()); pkt != nil {
+		n, waitNano, err := c.encodeAndWrite(s, ack, pkt, nowNano)
 		// An MTU probe: larger than the path has carried
 		if err == nil && sizes.newData != sizes.resend && pkt.needsReTx && int(pkt.wireLen) > sizes.proven {
 			pkt.mtuProbe, c.mtuProbeOut = true, true
@@ -958,7 +940,7 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// probe does it, retransmitted like data until Rcv answers.
 	if c.phase == phaseConfirmed && c.dataInFlight == 0 {
 		if probe := c.snd.trackProbe(s.streamID); probe != nil {
-			return c.encodeAndWrite(s, nil, probe, c.snd.getSendOffset(s.streamID), nowNano, false)
+			return c.encodeAndWrite(s, nil, probe, nowNano)
 		}
 	}
 
@@ -1061,7 +1043,7 @@ func (c *Conn) flushFinished(nowNano uint64) (uint64, error) {
 		return minDeadline, nil
 	}
 	// An ACK alone names its stream itself: the packet belongs to none
-	_, pacingNano, err := c.encodeAndWrite(&Stream{conn: c}, ack, nil, 0, nowNano, false)
+	_, pacingNano, err := c.encodeAndWrite(&Stream{conn: c}, ack, nil, nowNano)
 	return pacingNano, err
 }
 
@@ -1139,11 +1121,12 @@ func (c *Conn) payloadHeader(s *Stream, ack *ack, offset uint64, isClose bool) *
 
 // encodeAndWrite sends one packet: pkt with its data, or without one an ACK or
 // the window alone
-func (c *Conn) encodeAndWrite(s *Stream, ack *ack, pkt *sendPacket, offset uint64, nowNano uint64, trackInFlight bool) (int, uint64, error) {
+func (c *Conn) encodeAndWrite(s *Stream, ack *ack, pkt *sendPacket, nowNano uint64) (int, uint64, error) {
+	offset := c.snd.getSendOffset(s.streamID)
 	var userData []byte
 	var isClose bool
 	if pkt != nil {
-		userData, isClose = pkt.data, pkt.isClose
+		offset, userData, isClose = pkt.offset, pkt.data, pkt.isClose
 	}
 	p := c.payloadHeader(s, ack, offset, isClose)
 	encData, err := c.encode(p, userData, data)
@@ -1207,7 +1190,7 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, pkt *sendPacket, offset uint6
 		}
 		floor := nowNano - min(owed, nowNano)
 		c.nextWriteTime = min(max(c.nextWriteTime, floor)+pacingNano, nowNano+burst)
-		if trackInFlight {
+		if pkt.sentCount == 0 { // a retransmission is counted already
 			c.dataInFlight += dataLen
 		}
 	} else if c.rcv.hasPendingAcks() {
@@ -1221,8 +1204,6 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, pkt *sendPacket, offset uint6
 // tracked probe whose ACK was lost would hold the stream's one zero-payload
 // slot for an RTO and block the next probe.
 func (c *Conn) sendControlPacket(s *Stream, ack *ack, nowNano uint64) (int, uint64, error) {
-	offset := c.snd.getSendOffset(s.streamID)
-
 	// A receive-only connection never gets an RTT sample, so until the first
 	// one, carry a stream header and track the packet: the peer ACKs any
 	// packet with a stream header. Rides the ACK path because ACKs bypass
@@ -1233,5 +1214,5 @@ func (c *Conn) sendControlPacket(s *Stream, ack *ack, nowNano uint64) (int, uint
 	if c.srtt == 0 || c.maxPUDue {
 		probe = c.snd.trackProbe(s.streamID)
 	}
-	return c.encodeAndWrite(s, ack, probe, offset, nowNano, false)
+	return c.encodeAndWrite(s, ack, probe, nowNano)
 }

@@ -257,21 +257,19 @@ stream := conn.Stream(0)
 stream.Close()
 
 // After Close():
-stream.IsClosing()        // true - Close() was called
 stream.Write([]byte("x")) // returns io.EOF
 
 // The receive direction is reported by Read: io.EOF once the peer's FIN
 // and everything before it have been delivered.
 
-// Fully closed once our FIN is ACKed and the peer's FIN has been read;
-// the loop drops the stream after this:
-stream.IsClosed()
+// Once our FIN is ACKed and the peer's FIN has been read, the stream is
+// finished: the loop drops it, and conn.Stream(0) returns nil from then on.
 
 // If the connection ends first (the handshake or a retransmit ran out of
 // attempts, or nothing arrived for 30 s), Read returns the data received in
-// order, then an error wrapping qotp.ErrConnectionClosed; Write returns it,
-// and IsClosed reports true. Listen returns each stream of the connection
-// once more (twice if it has data left to read), so the Loop callback sees it:
+// order, then an error wrapping qotp.ErrConnectionClosed; Write returns it.
+// Listen returns each stream of the connection once more (twice if it has
+// data left to read), so the Loop callback sees it:
 if _, err := stream.Read(); errors.Is(err, qotp.ErrConnectionClosed) {
     log.Println(err) // e.g. "connection closed: nothing received for 30s"
 }
@@ -446,9 +444,9 @@ Close (FIN) is always reliable, even on unreliable streams.
 
 | Method | Description |
 |--------|-------------|
-| `Close()` | Close listener and all connections |
+| `Close()` | Close the listener and end all connections at once (see Example 8 to finish first) |
 | `Loop(ctx, callback)` | Run event loop (recommended) |
-| `Listen(timeout, qotp.Now())` | Receive one packet (low-level); first returns the streams of a connection that ended (twice for one with data left to read) |
+| `Listen(timeout, qotp.Now())` | Receive one packet (low-level); first returns the streams that have something to read without one: a gap was skipped, the end was reached, or the connection ended (twice for one with data left to read) |
 | `Flush(qotp.Now())` | Send pending data (low-level) |
 | `HasActiveStreams()` | Check for active streams |
 | `Dial("host:port")` | Connect to whoever answers at the address |

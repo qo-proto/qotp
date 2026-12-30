@@ -1,6 +1,9 @@
 package qotp
 
-import "sync"
+import (
+	"math"
+	"sync"
+)
 
 // =============================================================================
 // Receive buffer - reorders incoming segments and delivers them in order
@@ -13,12 +16,17 @@ const rcvBufferCapacity = 16 * 1024 * 1024 // 16MB
 // =============================================================================
 
 type receiver struct {
-	streams         map[uint32]*reassemblyBuffer
-	finishedStreams map[uint32]bool
-	capacity        int
-	len             int
-	ackList         []*ack
-	advertised      uint64 // free space the peer was last told about
+	streams map[uint32]*reassemblyBuffer
+	// The streams that have finished, for good: a late packet, or one that an
+	// attacker sends again, must not open them anew. finished has a bit for
+	// each, 32 to an entry, and all below entry finishedBelow have finished:
+	// IDs that count up take no memory, however many there were.
+	finished      map[uint32]uint32
+	finishedBelow uint32
+	capacity      int
+	len           int
+	ackList       []*ack
+	advertised    uint64 // free space the peer was last told about
 	// Payload admitted, counted on arrival so it does not freeze behind a
 	// head-of-line hole like the delivered offset does
 	received uint64
@@ -27,9 +35,9 @@ type receiver struct {
 
 func newReceiveBuffer(capacity int) *receiver {
 	return &receiver{
-		streams:         make(map[uint32]*reassemblyBuffer),
-		finishedStreams: make(map[uint32]bool),
-		capacity:        capacity,
+		streams:  make(map[uint32]*reassemblyBuffer),
+		finished: make(map[uint32]uint32),
+		capacity: capacity,
 	}
 }
 
@@ -180,7 +188,7 @@ func (rb *receiver) markUnreliable(streamID uint32) {
 // checkGap skips the head-of-line gap of an unreliable stream once it has
 // been open longer than timeoutNano. The gap ends at the next buffered
 // segment, or at the close offset when the tail of the stream was lost. It
-// returns how long until it is time to skip.
+// returns how long until it is time to skip, 0 if it has just skipped one.
 func (rb *receiver) checkGap(streamID uint32, nowNano uint64, timeoutNano uint64) (waitNano uint64) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
@@ -211,7 +219,7 @@ func (rb *receiver) checkGap(streamID uint32, nowNano uint64, timeoutNano uint64
 
 	stream.nextInOrder = target
 	stream.gapStartNano = 0
-	return minDeadline
+	return 0
 }
 
 func (rb *receiver) bytesReceived() uint64 {
@@ -243,14 +251,18 @@ func (rb *receiver) isReadyToClose(streamID uint32) bool {
 func (rb *receiver) removeStream(streamID uint32) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
-	rb.finishedStreams[streamID] = true
 	delete(rb.streams, streamID)
+	rb.finished[streamID/32] |= 1 << (streamID % 32)
+	for rb.finished[rb.finishedBelow] == math.MaxUint32 {
+		delete(rb.finished, rb.finishedBelow)
+		rb.finishedBelow++
+	}
 }
 
 func (rb *receiver) isFinished(streamID uint32) bool {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
-	return rb.finishedStreams[streamID]
+	return streamID/32 < rb.finishedBelow || rb.finished[streamID/32]&(1<<(streamID%32)) != 0
 }
 
 // =============================================================================
@@ -315,17 +327,6 @@ func (rb *receiver) hasPendingAcks() bool {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 	return len(rb.ackList) > 0
-}
-
-func (rb *receiver) hasPendingAckForStream(streamID uint32) bool {
-	rb.mu.Lock()
-	defer rb.mu.Unlock()
-	for _, ack := range rb.ackList {
-		if ack.streamId == streamID {
-			return true
-		}
-	}
-	return false
 }
 
 // =============================================================================

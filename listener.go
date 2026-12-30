@@ -58,9 +58,10 @@ type Listener struct {
 
 	currentConnID *uint64 // Flush: the connection that sent last
 
-	// Streams of connections Flush ended, for Listen to return (see
-	// dropConn). Owned by the event loop.
-	dropped []*Stream
+	// Streams with something to read that no packet brought, for Listen to
+	// return: a gap was skipped, the end was reached, or the connection has
+	// ended (see dropConn). Owned by the event loop.
+	ready []*Stream
 
 	readBuf []byte
 }
@@ -221,9 +222,11 @@ func Listen(options ...ListenFunc) (*Listener, error) {
 // Public methods
 // =============================================================================
 
+// Close closes the socket and with it ends every connection: what is not sent
+// yet is lost (see HasActiveStreams). Read and Write on their streams say so.
 func (l *Listener) Close() error {
 	for _, conn := range l.connMap.values() {
-		conn.closeAllStreams()
+		conn.end(net.ErrClosed)
 	}
 	return l.localConn.Close() // ends a read that is waiting
 }

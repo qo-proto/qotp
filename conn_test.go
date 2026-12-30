@@ -1326,18 +1326,23 @@ func TestConnHasActiveStreams_PartiallyClosed(t *testing.T) {
 	assert.True(t, c.hasActiveStreams(), "stream with only rcv closed should still be active")
 }
 
-func TestConnCloseAllStreams(t *testing.T) {
+// After Listener.Close nothing more is sent, and the streams say so
+func TestListenerClose_StreamsReportIt(t *testing.T) {
 	c := createTestConn(true, true)
-	c.Stream(1)
-	c.Stream(2)
-	c.Stream(3)
+	c.listener.connMap.getOrPut(c.connId, c)
+	s := c.Stream(1)
+	c.rcv.insert(1, 0, []byte("read"), false)
 
-	c.closeAllStreams()
+	assert.NoError(t, c.listener.Close())
 
-	// Verify all streams have Close() called (queued for close)
-	for _, s := range c.streams.values() {
-		assert.True(t, isClosing(s), "all streams should be close-requested")
-	}
+	data, err := s.Read()
+	assert.NoError(t, err, "what has arrived still comes")
+	assert.Equal(t, []byte("read"), data)
+	_, err = s.Read()
+	assert.ErrorIs(t, err, ErrConnectionClosed)
+	n, err := s.Write([]byte("late"))
+	assert.ErrorIs(t, err, ErrConnectionClosed)
+	assert.Equal(t, 0, n)
 }
 
 func TestConnCleanupStream(t *testing.T) {
@@ -1706,7 +1711,7 @@ func TestConn_DroppedStreamDeliversDataThenError(t *testing.T) {
 	_, err = got.Read()
 	assert.ErrorIs(t, err, ErrConnectionClosed)
 	assert.ErrorContains(t, err, "nothing received")
-	assert.Empty(t, lBob.dropped)
+	assert.Empty(t, lBob.ready)
 }
 
 // A best-effort packet is no probe: its loss would never be seen, and it
@@ -1856,13 +1861,13 @@ func TestConn_MaxPU_ChangePropagates(t *testing.T) {
 	c.rcvWndSize = rcvBufferCapacity
 
 	s := c.Stream(0)
-	_, _, err := c.encodeAndWrite(s, nil, &sendPacket{data: []byte("one")}, 0, 1000, false)
+	_, _, err := c.encodeAndWrite(s, nil, &sendPacket{data: []byte("one")}, 1000)
 	assert.NoError(t, err)
 
 	// A changed maxPU is advertised on the very next packet; there is
 	// no latch to reset.
 	c.listener.maxPU = 1300
-	_, _, err = c.encodeAndWrite(s, nil, &sendPacket{data: []byte("two")}, 3, 2000, false)
+	_, _, err = c.encodeAndWrite(s, nil, &sendPacket{offset: 3, data: []byte("two")}, 2000)
 	assert.NoError(t, err)
 	assert.Equal(t, 2, connPair.nrOutgoingPacketsSender())
 }
@@ -1874,7 +1879,7 @@ func TestConn_ProcessIncomingPayload_AckOnlyNoPhantomStream(t *testing.T) {
 	// Send something so the ACK references a real send stream (7)
 	s := c.getOrCreateStream(7)
 	c.snd.queueData(7, []byte("data"))
-	pkt, _ := c.snd.readyToSend(7, nil, 1000, true)
+	pkt := c.snd.readyToSend(7, nil, 1000, true)
 	c.snd.markSent(pkt, 44, 1_000_000_000, ackState{})
 
 	// An ACK-only packet: no stream header, so streamId defaults to 0
@@ -2205,9 +2210,6 @@ func TestConn_AckProbe_YieldsRttSample(t *testing.T) {
 	assert.Positive(t, c.srtt, "the probe's ACK must produce an RTT sample")
 
 	// Once a sample exists the probe stops: no more stream headers on ACKs.
-	c.snd.mu.Lock()
-	c.snd.streams[0].inFlightRemove(createPacketKey(0, 0))
-	c.snd.mu.Unlock()
 	_, _, err = c.sendControlPacket(s, &ack{streamId: 0, offset: 1, len: 1}, 2000)
 	assert.NoError(t, err)
 	c.snd.mu.Lock()
@@ -2484,7 +2486,7 @@ func TestConn_EmptyPacket_AckedOnEveryArrival(t *testing.T) {
 func TestConn_DuplicateAck_CountedOnce_StillCarriesWindow(t *testing.T) {
 	c := createTestConn(true, true)
 	c.snd.queueData(1, []byte("hello"))
-	pkt, offset := c.snd.readyToSend(1, nil, 1200, true)
+	pkt := c.snd.readyToSend(1, nil, 1200, true)
 	assert.Len(t, pkt.data, 5)
 	c.snd.markSent(pkt, 60, 1, ackState{})
 	c.dataInFlight = 5
@@ -2492,7 +2494,7 @@ func TestConn_DuplicateAck_CountedOnce_StillCarriesWindow(t *testing.T) {
 	mk := func(wnd uint64) (*payloadHeader, []byte) {
 		p, u, err := decodeProto(mustEncode(&payloadHeader{
 			maxPU: 1452, rcvWnd: wnd, streamId: 1,
-			ack: &ack{streamId: 1, offset: offset, len: 5},
+			ack: &ack{streamId: 1, offset: pkt.offset, len: 5},
 		}, nil))
 		assert.NoError(t, err)
 		return p, u

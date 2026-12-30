@@ -1,6 +1,8 @@
 package qotp
 
 import (
+	"math"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -16,7 +18,6 @@ func TestReceiveBuffer_New(t *testing.T) {
 
 	assert.NotNil(t, rb)
 	assert.NotNil(t, rb.streams)
-	assert.NotNil(t, rb.finishedStreams)
 	assert.Equal(t, 1000, rb.capacity)
 	assert.Equal(t, 0, rb.len)
 }
@@ -510,7 +511,7 @@ func TestReceiveBuffer_RemoveStream(t *testing.T) {
 	rb.removeStream(1)
 
 	assert.Nil(t, rb.streams[1])
-	assert.True(t, rb.finishedStreams[1])
+	assert.True(t, rb.isFinished(1))
 }
 
 func TestReceiveBuffer_RemoveStream_NonexistentIsOk(t *testing.T) {
@@ -518,12 +519,37 @@ func TestReceiveBuffer_RemoveStream_NonexistentIsOk(t *testing.T) {
 
 	rb.removeStream(999)
 
-	assert.True(t, rb.finishedStreams[999])
+	assert.True(t, rb.isFinished(999))
 }
 
 // =============================================================================
 // ISFINISHED TESTS
 // =============================================================================
+
+// Each finished stream is remembered for good, in any order they finish and
+// with any IDs, and those that count up take no memory
+func TestReceiveBuffer_FinishedStreams(t *testing.T) {
+	rb := newReceiveBuffer(1000)
+	const count = 10_000
+	open := uint32(5000)
+	for _, id := range rand.Perm(count) {
+		if uint32(id) != open {
+			rb.removeStream(uint32(id))
+		}
+	}
+	rb.removeStream(math.MaxUint32)
+
+	for id := range uint32(count) {
+		assert.Equal(t, id != open, rb.isFinished(id), "stream %d", id)
+	}
+	assert.False(t, rb.isFinished(count+32))
+	assert.False(t, rb.isFinished(math.MaxUint32-1))
+	assert.True(t, rb.isFinished(math.MaxUint32))
+
+	rb.removeStream(open)
+	assert.True(t, rb.isFinished(open))
+	assert.LessOrEqual(t, len(rb.finished), 2, "the last IDs, and the one far off")
+}
 
 func TestReceiveBuffer_IsFinished_NotFinished(t *testing.T) {
 	rb := newReceiveBuffer(1000)
@@ -593,26 +619,6 @@ func TestReceiveBuffer_HasPendingAcks_WithAcks(t *testing.T) {
 	rb.insert(1, 0, []byte("data"), false)
 
 	assert.True(t, rb.hasPendingAcks())
-}
-
-func TestReceiveBuffer_HasPendingAckForStream_NoAcks(t *testing.T) {
-	rb := newReceiveBuffer(1000)
-
-	assert.False(t, rb.hasPendingAckForStream(1))
-}
-
-func TestReceiveBuffer_HasPendingAckForStream_WrongStream(t *testing.T) {
-	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, []byte("data"), false)
-
-	assert.False(t, rb.hasPendingAckForStream(2))
-}
-
-func TestReceiveBuffer_HasPendingAckForStream_CorrectStream(t *testing.T) {
-	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, []byte("data"), false)
-
-	assert.True(t, rb.hasPendingAckForStream(1))
 }
 
 // =============================================================================

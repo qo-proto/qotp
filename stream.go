@@ -18,7 +18,7 @@ type Stream struct {
 	unreliable     atomic.Bool
 	gapTimeoutNano atomic.Uint64
 
-	// Written by the event loop and by Read on the user's goroutine
+	// Written by Flush, rcvClosed also by Read on the user's goroutine
 	rcvClosed atomic.Bool // FIN received and delivered
 	sndClosed atomic.Bool // FIN sent and ACKed
 }
@@ -32,28 +32,18 @@ type Stream struct {
 // connection ends first, the data received in order still comes, then an
 // error that wraps ErrConnectionClosed.
 func (s *Stream) Read() ([]byte, error) {
-	if s.rcvClosed.Load() {
-		return nil, io.EOF
-	}
-
-	data := s.conn.rcv.removeOldestInOrder(s.streamID)
-	if data != nil {
-		s.conn.touched.Store(true) // more room, and maybe the next gap
+	if data := s.conn.rcv.removeOldestInOrder(s.streamID); data != nil {
+		s.conn.touched.Store(true) // more room, and maybe the next gap or the end
 		if s.conn.rcv.peerBlocked() {
 			s.conn.wakeLoop() // the peer waits for the room
 		}
+		return data, nil
 	}
-
-	if s.conn.rcv.isReadyToClose(s.streamID) {
+	if s.rcvClosed.Load() || s.conn.rcv.isReadyToClose(s.streamID) {
 		s.rcvClosed.Store(true)
+		return nil, io.EOF
 	}
-	if data == nil {
-		if err := s.conn.closeError(); err != nil {
-			return nil, err
-		}
-	}
-
-	return data, nil
+	return nil, s.conn.closeError()
 }
 
 // Write queues data. It returns less than len(userData) when the send
@@ -63,15 +53,15 @@ func (s *Stream) Write(userData []byte) (int, error) {
 	if err := s.conn.closeError(); err != nil {
 		return 0, err
 	}
-	if s.sndClosed.Load() || s.conn.snd.isClosing(s.streamID) {
+	if s.sndClosed.Load() {
 		return 0, io.EOF
 	}
-
-	n := s.conn.snd.queueData(s.streamID, userData)
+	n, closing := s.conn.snd.queueData(s.streamID, userData)
+	if closing {
+		return 0, io.EOF
+	}
 	if n > 0 {
-		if err := s.conn.wakeLoop(); err != nil {
-			return 0, err
-		}
+		s.conn.wakeLoop()
 	}
 	return n, nil
 }

@@ -17,17 +17,17 @@ func resend(sb *sender, streamID uint32, limits retxLimits, nowNano uint64) (dat
 	if r.pkt == nil {
 		return nil, 0, false, r.retxCause, err
 	}
-	return r.pkt.data, r.offset, r.pkt.isClose, r.retxCause, err
+	return r.pkt.data, r.pkt.offset, r.pkt.isClose, r.retxCause, err
 }
 
 // sendNext is readyToSend with its packet taken apart; the data is nil if
 // there is nothing to send
 func sendNext(sb *sender, streamID uint32, ack *ack, mtu int, reliable bool) (data []byte, offset uint64, isClose bool) {
-	pkt, offset := sb.readyToSend(streamID, ack, mtu, reliable)
+	pkt := sb.readyToSend(streamID, ack, mtu, reliable)
 	if pkt == nil {
 		return nil, 0, false
 	}
-	return pkt.data, offset, pkt.isClose
+	return pkt.data, pkt.offset, pkt.isClose
 }
 
 // markSent is sender.markSent for the packet in flight at an offset
@@ -74,7 +74,7 @@ func TestSendBuffer_New_ZeroCapacity(t *testing.T) {
 func TestSendBuffer_QueueData_Basic(t *testing.T) {
 	sb := newSendBuffer(1000)
 
-	n := sb.queueData(1, []byte("test"))
+	n, _ := sb.queueData(1, []byte("test"))
 
 	assert.Equal(t, 4, n)
 	assert.Equal(t, []byte("test"), sb.streams[1].queuedData)
@@ -83,7 +83,7 @@ func TestSendBuffer_QueueData_Basic(t *testing.T) {
 func TestSendBuffer_QueueData_CapacityLimit_Partial(t *testing.T) {
 	sb := newSendBuffer(3)
 
-	n := sb.queueData(1, []byte("test"))
+	n, _ := sb.queueData(1, []byte("test"))
 
 	assert.Equal(t, 3, n)
 	assert.Equal(t, []byte("tes"), sb.streams[1].queuedData)
@@ -93,7 +93,7 @@ func TestSendBuffer_QueueData_CapacityLimit_Full(t *testing.T) {
 	sb := newSendBuffer(4)
 	sb.queueData(1, []byte("test"))
 
-	n := sb.queueData(1, []byte("more"))
+	n, _ := sb.queueData(1, []byte("more"))
 
 	assert.Equal(t, 0, n)
 	assert.Equal(t, []byte("test"), sb.streams[1].queuedData)
@@ -102,19 +102,19 @@ func TestSendBuffer_QueueData_CapacityLimit_Full(t *testing.T) {
 func TestSendBuffer_QueueData_EmptyData(t *testing.T) {
 	sb := newSendBuffer(1000)
 
-	n := sb.queueData(1, []byte{})
+	n, _ := sb.queueData(1, []byte{})
 
 	assert.Equal(t, 0, n)
-	assert.Nil(t, sb.streams[1])
+	assert.Empty(t, sb.streams[1].queuedData)
 }
 
 func TestSendBuffer_QueueData_NilData(t *testing.T) {
 	sb := newSendBuffer(1000)
 
-	n := sb.queueData(1, nil)
+	n, _ := sb.queueData(1, nil)
 
 	assert.Equal(t, 0, n)
-	assert.Nil(t, sb.streams[1])
+	assert.Empty(t, sb.streams[1].queuedData)
 }
 
 func TestSendBuffer_QueueData_CreatesStream(t *testing.T) {
@@ -960,16 +960,18 @@ func TestSendBuffer_CloseNeedsFinAck(t *testing.T) {
 // GETOFFSETS TESTS
 // =============================================================================
 
-func TestSendBuffer_IsClosing(t *testing.T) {
+func TestSendBuffer_NothingQueuedAfterClose(t *testing.T) {
 	sb := newSendBuffer(1000)
-	assert.False(t, sb.isClosing(1), "no stream")
-
-	sb.queueData(1, []byte("test"))
-	assert.False(t, sb.isClosing(1), "not closed")
+	n, closing := sb.queueData(1, []byte("test"))
+	assert.Equal(t, 4, n)
+	assert.False(t, closing)
 
 	sb.close(1)
-	assert.True(t, sb.isClosing(1))
+	n, closing = sb.queueData(1, []byte("late"))
+	assert.Equal(t, 0, n)
+	assert.True(t, closing)
 	assert.Equal(t, uint64(4), *sb.streams[1].closeAtOffset, "closes after the queued data")
+	assert.Equal(t, 4, sb.size)
 }
 
 func TestSendBuffer_LowestInFlight_NoAcks(t *testing.T) {
@@ -1295,7 +1297,7 @@ func TestSendBuffer_ProbeLossIsNoCongestion(t *testing.T) {
 func TestSendBuffer_ProbeTimeoutIsNotOvertaken(t *testing.T) {
 	sb := newSendBuffer(1000)
 	sb.queueData(1, []byte("abcd"))
-	pkt, _ := sb.readyToSend(1, nil, 1000, true)
+	pkt := sb.readyToSend(1, nil, 1000, true)
 	sb.markSent(pkt, 40, msNano, ackState{})
 	pkt.mtuProbe = true
 
@@ -1724,7 +1726,7 @@ func TestSendBuffer_InFlight_Random(t *testing.T) {
 					sb.queuePing(id)
 				}
 				sb.queueData(id, make([]byte, 1+r.IntN(1000)))
-				pkt, _ := sb.readyToSend(id, nil, 1040, r.IntN(8) > 0)
+				pkt := sb.readyToSend(id, nil, 1040, r.IntN(8) > 0)
 				if pkt == nil {
 					continue
 				}
