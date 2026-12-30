@@ -2,7 +2,7 @@
   "build": {
     "dockerfile": "Dockerfile"
   },
-  "runArgs": ["--cap-add=SYS_ADMIN", "--add-host", "host.docker.internal:host-gateway", "--name", "codehalter-${localWorkspaceFolderBasename}"],
+  "runArgs": ["--add-host", "host.docker.internal:host-gateway", "--name", "codehalter-${localWorkspaceFolderBasename}"],
   "containerEnv": { "DEVCONTAINER": "true" },
   "remoteUser": "dev",
   "mounts": [

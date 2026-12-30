@@ -101,6 +101,10 @@ Needs Linux, Go 1.27, python3, iproute2 and user namespaces. Root only once,
 if `setup.sh` says that the socket buffers are too small. Nothing else should
 run on the machine.
 
+Docker's syscall filter blocks user namespaces. So run the scripts on the host
+(the results land in the shared folder), or start the container with
+`--security-opt seccomp=unconfined`. `--cap-add=SYS_ADMIN` is not needed.
+
 ```
 cd experiments/fairness
 ./setup.sh          # builds into /tmp/fairness, names what is missing
