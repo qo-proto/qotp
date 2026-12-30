@@ -42,7 +42,7 @@ func (c *udpNetworkConn) readPrecise(p []byte, timeoutNano, nowNano uint64) (int
 			if rerr != unix.EAGAIN && rerr != unix.EINTR {
 				return true
 			}
-			now := uint64(time.Now().UnixNano())
+			now := Now()
 			if now >= deadline {
 				return true
 			}
@@ -72,6 +72,38 @@ func (c *udpNetworkConn) readPrecise(p []byte, timeoutNano, nowNano uint64) (int
 		local = parseLocalAddr(c.oob[:oobn])
 	}
 	return n, addr, local, sinceNano(nowNano), nil
+}
+
+// pathMTU is the IP packet size that the kernel takes for the path to a peer,
+// 0 if it cannot tell: the interface's MTU, or less once a router has
+// reported a smaller link. Only a connected socket can be asked, and ours is
+// not, so one is connected for the question; that sends nothing.
+func pathMTU(remoteAddr netip.AddrPort, localAddr netip.Addr) int {
+	var from *net.UDPAddr
+	if localAddr.IsValid() {
+		from = net.UDPAddrFromAddrPort(netip.AddrPortFrom(localAddr, 0))
+	}
+	conn, err := net.DialUDP("udp", from, net.UDPAddrFromAddrPort(remoteAddr))
+	if err != nil {
+		return 0
+	}
+	defer conn.Close()
+	rc, err := conn.SyscallConn()
+	if err != nil {
+		return 0
+	}
+	level, opt := unix.IPPROTO_IPV6, unix.IPV6_MTU
+	if remoteAddr.Addr().Unmap().Is4() {
+		level, opt = unix.IPPROTO_IP, unix.IP_MTU
+	}
+	mtu := 0
+	if err := rc.Control(func(fd uintptr) { mtu, err = unix.GetsockoptInt(int(fd), level, opt) }); err != nil {
+		return 0
+	}
+	if err != nil {
+		return 0
+	}
+	return mtu
 }
 
 // zoneName is the scope of a link-local IPv6 address as netip names it

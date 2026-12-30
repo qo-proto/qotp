@@ -261,14 +261,14 @@ the start, three and two times.
   14, 29, 57 in the sweep, and 21, 36, 63 in two more runs, each beside a
   default run. On the shallow buffers f and fa there was no consistent
   change.
-- **`lossTestEvents`** = 4, **`lossTestMinPackets`** = 64,
-  **`pathWindowPackets`** = 65536. Every reduction after slow start starts a
-  test that lasts long enough for 4 loss events at the path's rate, at most
-  64k packets, and at least 64 packets and two windows. The rate is counted
-  over the last 32k to 64k packets. Example: at 1% loss in single packets,
-  400 packets, or two windows if that is more. `lossTestEvents` 2 and 8,
-  `lossTestMinPackets` 16 and 512, and `pathWindowPackets` 4k, 16k and 64k
-  made no consistent difference on these links.
+- **`lossTestEvents`** = 4, **`pathWindowPackets`** = 65536. Every
+  reduction after slow start starts a test that lasts long enough for 4 loss
+  events at the path's rate, at most 64k packets, and at least two windows.
+  The rate is counted over the last 32k to 64k packets. Example: at 1% loss
+  in single packets, 400 packets, or two windows if that is more.
+  `lossTestEvents` 2 and 8, a floor of 0, 16, 64 and 512 packets under the
+  test, and `pathWindowPackets` 4k, 16k and 64k made no consistent
+  difference on these links.
 
   Lower fails where loss is rare: a window that seldom holds two loss events
   lets the test find none, every random loss then reduces to 75%, and the
@@ -425,33 +425,6 @@ the start, three and two times.
   taken from 20 ms for up to 10 s, so the window cap is `4 × BW × 20 ms`, 1.3
   times the true BDP. That is still enough, since pacing, not the window,
   sets the rate. The reorder window follows `RTT_min` too.
-- **`ackHoldNano`** = 1 ms, **`ackHoldPackets`** = 2. While the sender asks
-  (see `ackPathQueueNano`), the ACK for in-order reliable data is held while
-  packets come less than 0.5 ms apart, up to 2 in a row and 1 ms, so one ACK
-  answers up to three packets. Example, alone with a slow ACK direction: 50
-  Mbit/s with a 1 Mbit/s return 35 Mbit/s instead of 16, 100 with 2 90
-  instead of 39. Held always, they cost: next to TCP and QUIC on a 21-packet
-  buffer QOTP's share of three flows rose from 32% to 50%, and on localhost
-  bulk transfers with 1452-byte packets stuck at 17 Mbit/s in 6 of 10 runs.
-- **`ackPathQueueNano`** = 2 ms, **`ackPathQueueDiv`** = 4,
-  **`ackHoldMinRttNano`** = 4 ms, **`ackHoldAskNano`** = 10 s. The sender
-  asks for held ACKs when, for every ACK of a round trip, its ACKs queue on
-  the way back by more than 2 ms and a quarter of `RTT_min`, on a path whose
-  `RTT_min` is at least 4 ms; the request lasts 10 s after the queue last
-  showed. The queue is read from the ACK time: the sender's clock at arrival
-  minus the stamp, over its minimum. Example: 50 Mbit/s with a 1 Mbit/s
-  return asks within the first round trips; with a 100 kB return buffer,
-  where ACKs queue but are not dropped, 34 Mbit/s against 16 when asking on
-  ACK loss. Below 4 ms the hold would be most of the round trip.
-- **`ackPathPeriodNano`** = 5 s, **`ackPathSlackNano`** = 2 ms. The minimum
-  of the ACK delay is over this period and the one before, so the drift
-  between two clocks (up to 100 ppm, 1 ms in 10 s) stays below the 2 ms
-  needed to ask. The queue counts only up to the rise of the sender's own
-  round trip plus the slack; when more than a quarter of the readings in a
-  period are longer than the round trip itself, which no queue can be, the
-  requests stop. A peer whose clock jumps, stops or runs 1% off has ACKs
-  held at most 7% of the time on a path with a queue forward (simulated),
-  and never on one without.
 - **`probeRTTAfterNano`** = 8 s, **`probeRTTNano`** = 200 ms. When no RTT
   sample has come within the jitter allowance of `RTT_min` for 8 s after
   slow start, the window is held to half the BDP for 200 ms (at least one
@@ -518,7 +491,7 @@ These are constants, not variables, but they shape the same mechanisms:
   only the probe that confirms it again.
 - **`conservativeMTU`** = 1232 bytes, the IPv6 minimum of 1280 less 48 bytes
   of headers: the floor of the packet size and the unit of the windows above.
-  The packet size is the smaller `maxPayload` of the two peers, once an ACK
+  The packet size is the smaller `maxPU` of the two peers, once an ACK
   for a first transmission shows the path carries it. Until then data goes
   out at the largest size proven, at least 1232 bytes, and one packet at a
   time at the full size: the probe, real data. Its loss is not congestion

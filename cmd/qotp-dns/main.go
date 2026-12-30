@@ -94,7 +94,7 @@ func cmdRecord(args []string) error {
 	fs := flag.NewFlagSet("record", flag.ContinueOnError)
 	seedFile := fs.String("seed", "", "seed `FILE`")
 	ttl := fs.Int("ttl", 3600, "TTL in seconds")
-	binary := fs.Bool("binary", false, "the binary form: \"qotp1\" and the 32 bytes of the ID")
+	binary := fs.Bool("binary", false, "the binary form: \"qotp0\" and the 32 bytes of the ID")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

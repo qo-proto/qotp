@@ -121,7 +121,7 @@ func TestAckRun_ReceiverCachedRun(t *testing.T) {
 		}
 		for _, i := range order {
 			off := uint64(i * seg)
-			rb.insert(1, off, 0, make([]byte, seg))
+			rb.insert(1, off, make([]byte, seg), false)
 			if r.Intn(4) == 0 {
 				rb.removeOldestInOrder(1)
 			}

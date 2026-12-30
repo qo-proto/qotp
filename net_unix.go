@@ -14,10 +14,13 @@ import (
 //
 // Linux and Darwin share the control-message layout; they differ only in the
 // option that turns reporting on, which each OS file provides as
-// ipv4RecvPktInfo.
+// pktInfoV4.
 // =============================================================================
 
 var pktInfoV6 = [3]int{unix.IPPROTO_IPV6, unix.IPV6_RECVPKTINFO, 1}
+
+// errMsgSize is a packet the socket refuses as too big (see tooBigError)
+const errMsgSize = unix.EMSGSIZE
 
 func setsockoptInt(fd uintptr, level, opt, value int) error {
 	return unix.SetsockoptInt(int(fd), level, opt, value)

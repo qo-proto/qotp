@@ -16,8 +16,8 @@ import (
 // A listener publishes its ID in one TXT record at _qotp.<host>, as text or
 // as binary:
 //
-//	_qotp.<host>  TXT "v=qotp1; id=<ID, unpadded base64url>"
-//	_qotp.<host>  TXT "qotp1<ID, 32 bytes>"
+//	_qotp.<host>  TXT "v=qotp0; id=<ID, unpadded base64url>"
+//	_qotp.<host>  TXT "qotp0<ID, 32 bytes>"
 //
 // The ID is all a peer needs: DialWithHash takes it, and a signature is
 // checked against it (see PubKeyHash). It is as trustworthy as the DNS
@@ -26,14 +26,14 @@ import (
 
 const (
 	dnsLabel  = "_qotp"
-	dnsText   = "v=qotp1"
-	dnsBinary = "qotp1"
+	dnsText   = "v=qotp0"
+	dnsBinary = "qotp0"
 )
 
 var dnsEncoding = base64.RawURLEncoding.Strict()
 
 // ErrNoDNSRecord is returned by LookupDNS for a host that publishes no ID
-var ErrNoDNSRecord = errors.New("no qotp1 record")
+var ErrNoDNSRecord = errors.New("no qotp0 record")
 
 // DNSRecord is the text of the TXT record that publishes id at
 // _qotp.<host>, in text form
@@ -41,7 +41,7 @@ func DNSRecord(id [hashSize]byte) string {
 	return dnsText + "; id=" + dnsEncoding.EncodeToString(id[:])
 }
 
-// DNSRecordBinary is the same record in binary form: "qotp1" and the 32
+// DNSRecordBinary is the same record in binary form: "qotp0" and the 32
 // bytes of id, 37 bytes. A zone file writes the bytes as \DDD escapes.
 func DNSRecordBinary(id [hashSize]byte) string {
 	return dnsBinary + string(id[:])
@@ -74,7 +74,7 @@ func lookupDNS(
 	return id, nil
 }
 
-// dnsID is the ID in the qotp1 records among txts, in either form. Records
+// dnsID is the ID in the qotp0 records among txts, in either form. Records
 // of other kinds or versions are skipped. Several records are fine as long
 // as they name one ID: with two, there is no telling which one the server has.
 func dnsID(txts []string) ([hashSize]byte, error) {
@@ -97,14 +97,14 @@ func dnsID(txts []string) ([hashSize]byte, error) {
 	return [hashSize]byte{}, errors.New("more than one ID")
 }
 
-// parseDNS reads one TXT record; ok is false for one that is not qotp1. In
+// parseDNS reads one TXT record; ok is false for one that is not qotp0. In
 // the text form, spaces around fields are ignored, and so are unknown tags;
 // spaces inside the value are dropped, as some providers put them where
 // they split a record.
 func parseDNS(txt string) (id [hashSize]byte, ok bool, err error) {
 	if b, found := strings.CutPrefix(txt, dnsBinary); found {
 		if len(b) != hashSize {
-			return id, false, fmt.Errorf("a binary qotp1 record is %d bytes", len(dnsBinary)+hashSize)
+			return id, false, fmt.Errorf("a binary qotp0 record is %d bytes", len(dnsBinary)+hashSize)
 		}
 		return [hashSize]byte([]byte(b)), true, nil
 	}

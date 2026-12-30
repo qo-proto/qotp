@@ -3,52 +3,56 @@ package qotp
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math/bits"
 )
 
 // =============================================================================
 // Transport layer encoding
 //
-// [flags][rcvWnd][maxPayload?][ack?][streamId+offset?][data]
+// [flags][rcvWnd][maxPU?][ack?][streamId+offset?][data]
 //
 // rcvWnd is on every packet so a drained buffer reaches the peer without
 // "already announced" state; a sender blocked on a stale window has nothing
-// to acknowledge, so rcvWnd cannot live in the ACK block. maxPayload changes
+// to acknowledge, so rcvWnd cannot live in the ACK block. maxPU changes
 // rarely, if ever: a sender puts it on its packets until the peer has
-// acknowledged one of them (see Conn.maxPayloadDue).
+// acknowledged one of them (see Conn.maxPUDue).
 // =============================================================================
 
 const (
 	// flags + rcvWnd + streamId + 24-bit offset
 	minProtoSize = 1 + 1 + 4 + 3
-	// What a packet that carries the sender's maxPayload has more
-	maxPayloadSize = 2
+	// What a packet that carries the sender's maxPU has more
+	maxPUSize = 2
 
-	// The flags byte. The kind, in the two low bits, says what the packet
-	// is, and all four values are in use. Three kinds have a stream header,
-	// which is what gets a packet acknowledged; so what has to be confirmed,
-	// a close or maxPayload, is a kind of its own and cannot be written
-	// without one. A close does not carry maxPayload.
-	kindMask       = 0x3
-	kindAck        = 0 // an ACK block and nothing else
-	kindData       = 1 // a stream header with data, or with none: a probe
-	kindClose      = 2 // a stream header, and the stream ends with this packet
-	kindMaxPayload = 3 // a stream header, and the sender's maxPayload on the packet
+	// The flags byte: one bit for each thing a packet may have. A packet has
+	// an ACK block, a stream header, or both. flagExtendAck and flagFinAck
+	// describe the ACK block, the three after flagStream the stream header,
+	// and none of them is set without its block. A stream header is what gets
+	// a packet acknowledged; so a close, which has to be confirmed, cannot be
+	// written without one. maxPU goes with either block: any packet
+	// may be the first to arrive (see Conn.maxPUDue). That leaves 88 valid
+	// values, and a receiver refuses the others (see validFlags).
+	flagAck        = 1 << 0 // an ACK block
+	flagExtendAck  = 1 << 1 // its offset is 48-bit, not 24
+	flagStream     = 1 << 2 // a stream header; data may follow, and with none it is a probe
+	flagExtendData = 1 << 3 // its offset is 48-bit, not 24
+	flagClose      = 1 << 4 // the stream ends with this packet
+	flagUnreliable = 1 << 5 // the stream is best-effort: on every packet of it, as one that said so once could be lost
+	flagMaxPU      = 1 << 6 // the sender's maxPU is on the packet
+	flagFinAck     = 1 << 7 // the packet that the ACK block acknowledges had flagClose (see acknowledgeRange)
 
-	// What a packet with a stream header may have besides. On an ACK packet
-	// they mean nothing and are ignored: there is no flags byte to refuse.
-	flagAck        = 1 << 2 // an ACK block as well
-	flagUnreliable = 1 << 3 // the stream is best-effort: on every packet of it, as one that said so once could be lost
-	flagExtend     = 1 << 4 // 48-bit offsets, not 24
-	flagHold       = 1 << 5 // the sender asks for held ACKs (see ackPath)
+	// The flags that describe the ACK block
+	ackFlags = flagExtendAck | flagFinAck
+	// The flags that describe the stream header
+	streamFlags = flagExtendData | flagClose | flagUnreliable
 )
 
 type payloadHeader struct {
-	maxPayload   uint16 // sender's max UDP payload, 0 if the packet does not carry it
+	maxPU        uint16 // sender's max UDP payload, 0 if the packet does not carry it
 	rcvWnd       uint64 // free space in the sender's receive buffer
 	isClose      bool
 	unreliable   bool
-	holdAcks     bool
 	ack          *ack
 	streamId     uint32
 	streamOffset uint64
@@ -58,14 +62,9 @@ type ack struct {
 	streamId uint32
 	offset   uint64
 	len      uint16
+	isClose  bool   // of the packet it acknowledges
 	run      uint64 // bytes right below offset received without a gap, rounded down (see encodeAckRun)
-	time     uint16 // the receiver's clock when the ACK left (see ackTimeShift)
 }
-
-// Every ACK carries the receiver's clock when it left, bits 16 to 31 of its
-// nowNano: a unit of 65.5us that wraps every 4.3s. The sender only compares
-// stamps with each other, so the clocks need not agree (see ackPath).
-const ackTimeShift = 16
 
 // The run is on every ACK: if the ACKs of the packets below were lost, it
 // acknowledges them. It is encoded logarithmically, as the receive window, in
@@ -130,65 +129,104 @@ func decodeRcvWindow(encoded uint8) uint64 {
 	return base + uint64(subStep)*increment
 }
 
-func encodeProto(p *payloadHeader, userData []byte) []byte {
-	isExtend := p.streamOffset > 0xFFFFFF || (p.ack != nil && p.ack.offset > 0xFFFFFF)
+// validFlags: a packet has an ACK block, a stream header or both, no flag for
+// a block it does not have
+func validFlags(flags uint8) bool {
+	hasAck, hasStream := flags&flagAck != 0, flags&flagStream != 0
+	return (hasAck || hasStream) &&
+		(hasAck || flags&ackFlags == 0) &&
+		(hasStream || flags&streamFlags == 0)
+}
 
+// blockFlags says which blocks a packet has and how wide their offsets are.
+// An offset is 24-bit while it fits, each block for itself. The size of a
+// packet follows from these flags alone (see calcDataOverhead).
+func blockFlags(a *ack, hasStream bool, streamOffset uint64) uint8 {
+	var flags uint8
+	if a != nil {
+		flags |= flagAck
+		if a.isClose {
+			flags |= flagFinAck
+		}
+		if a.offset > 0xFFFFFF {
+			flags |= flagExtendAck
+		}
+	}
+	if hasStream {
+		flags |= flagStream
+		if streamOffset > 0xFFFFFF {
+			flags |= flagExtendData
+		}
+	}
+	return flags
+}
+
+// An offset on the wire is the low 3 bytes of its 64-bit little-endian form,
+// or the low 6 with the extend flag of its block
+
+func offSize(extend bool) int {
+	if extend {
+		return 6
+	}
+	return 3
+}
+
+// putOffset returns how many bytes it wrote
+func putOffset(b []byte, v uint64, extend bool) int {
+	var le [8]byte
+	binary.LittleEndian.PutUint64(le[:], v)
+	return copy(b, le[:offSize(extend)])
+}
+
+// getOffset returns the offset and how many bytes it read
+func getOffset(b []byte, extend bool) (uint64, int) {
+	var le [8]byte
+	n := copy(le[:], b[:offSize(extend)])
+	return binary.LittleEndian.Uint64(le[:]), n
+}
+
+func encodeProto(p *payloadHeader, userData []byte) []byte {
 	// The stream header is present with a close, with user data (empty for a
 	// ping), or when there is no ACK either
 	hasStream := p.isClose || userData != nil || p.ack == nil
-	hasMaxPayload := p.maxPayload != 0 && hasStream && !p.isClose
 
-	var flags uint8
-	switch {
-	case !hasStream:
-		flags = kindAck
-	case p.isClose:
-		flags = kindClose
-	case hasMaxPayload:
-		flags = kindMaxPayload
-	default:
-		flags = kindData
+	flags := blockFlags(p.ack, hasStream, p.streamOffset)
+	if hasStream {
+		if p.isClose {
+			flags |= flagClose
+		}
+		if p.unreliable {
+			flags |= flagUnreliable
+		}
 	}
-	if hasStream && p.ack != nil {
-		flags |= flagAck
-	}
-	if hasStream && p.unreliable {
-		flags |= flagUnreliable
-	}
-	if isExtend {
-		flags |= flagExtend
-	}
-	if hasStream && p.holdAcks {
-		flags |= flagHold
+	if p.maxPU != 0 {
+		flags |= flagMaxPU
 	}
 
-	overhead := calcProtoOverhead(p.ack != nil, hasStream, isExtend, hasMaxPayload)
-	encoded := make([]byte, overhead+len(userData))
+	encoded := make([]byte, calcProtoOverhead(flags)+len(userData))
 	encoded[0] = flags
 	encoded[1] = encodeRcvWindow(p.rcvWnd)
 	offset := 2
 
-	if hasMaxPayload {
-		binary.LittleEndian.PutUint16(encoded[offset:], p.maxPayload)
-		offset += maxPayloadSize
+	if flags&flagMaxPU != 0 {
+		binary.LittleEndian.PutUint16(encoded[offset:], p.maxPU)
+		offset += maxPUSize
 	}
 
 	if p.ack != nil {
 		binary.LittleEndian.PutUint32(encoded[offset:], p.ack.streamId)
 		offset += 4
-		offset += putOffsetVarint(encoded[offset:], p.ack.offset, isExtend)
+		offset += putOffset(encoded[offset:], p.ack.offset, flags&flagExtendAck != 0)
 		binary.LittleEndian.PutUint16(encoded[offset:], p.ack.len)
 		offset += 2
 		binary.LittleEndian.PutUint16(encoded[offset:], encodeAckRun(p.ack.run))
-		offset += 2
-		binary.LittleEndian.PutUint16(encoded[offset:], p.ack.time)
 		offset += 2
 	}
 
 	if hasStream {
 		binary.LittleEndian.PutUint32(encoded[offset:], p.streamId)
 		offset += 4
-		offset += putOffsetVarint(encoded[offset:], p.streamOffset, isExtend)
+		offset += putOffset(encoded[offset:], p.streamOffset, flags&flagExtendData != 0)
 	}
 
 	copy(encoded[offset:], userData)
@@ -201,49 +239,47 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 	}
 
 	flags := data[0]
-	kind := flags & kindMask
-	hasStream := kind != kindAck
-	hasAck := !hasStream || flags&flagAck != 0
-	isExtend := flags&flagExtend != 0
-
-	if len(data) < calcProtoOverhead(hasAck, hasStream, isExtend, kind == kindMaxPayload) {
+	if !validFlags(flags) {
+		return nil, nil, fmt.Errorf("invalid flags: %08b", flags)
+	}
+	if len(data) < calcProtoOverhead(flags) {
 		return nil, nil, errors.New("payload too small")
 	}
 
 	p := &payloadHeader{
 		rcvWnd:     decodeRcvWindow(data[1]),
-		isClose:    kind == kindClose,
-		unreliable: hasStream && flags&flagUnreliable != 0,
-		holdAcks:   hasStream && flags&flagHold != 0,
+		isClose:    flags&flagClose != 0,
+		unreliable: flags&flagUnreliable != 0,
 	}
 	offset := 2
 
-	if kind == kindMaxPayload {
-		p.maxPayload = binary.LittleEndian.Uint16(data[offset:])
-		offset += maxPayloadSize
+	if flags&flagMaxPU != 0 {
+		p.maxPU = binary.LittleEndian.Uint16(data[offset:])
+		offset += maxPUSize
 	}
 
-	if hasAck {
+	if flags&flagAck != 0 {
 		p.ack = &ack{
 			streamId: binary.LittleEndian.Uint32(data[offset:]),
+			isClose:  flags&flagFinAck != 0,
 		}
 		offset += 4
-		p.ack.offset = offsetVarint(data[offset:], isExtend)
-		offset += offsetSize(isExtend)
+		var n int
+		p.ack.offset, n = getOffset(data[offset:], flags&flagExtendAck != 0)
+		offset += n
 		p.ack.len = binary.LittleEndian.Uint16(data[offset:])
 		offset += 2
 		p.ack.run = decodeAckRun(binary.LittleEndian.Uint16(data[offset:]))
 		offset += 2
-		p.ack.time = binary.LittleEndian.Uint16(data[offset:])
-		offset += 2
 	}
 
 	var userData []byte
-	if hasStream {
+	if flags&flagStream != 0 {
 		p.streamId = binary.LittleEndian.Uint32(data[offset:])
 		offset += 4
-		p.streamOffset = offsetVarint(data[offset:], isExtend)
-		offset += offsetSize(isExtend)
+		var n int
+		p.streamOffset, n = getOffset(data[offset:], flags&flagExtendData != 0)
+		offset += n
 		userData = data[offset:]
 	} else if len(data) > offset {
 		return nil, nil, errors.New("trailing bytes without stream header")
@@ -252,16 +288,17 @@ func decodeProto(data []byte) (*payloadHeader, []byte, error) {
 	return p, userData, nil
 }
 
-func calcProtoOverhead(hasAck, hasStream, isExtend, hasMaxPayload bool) int {
+// calcProtoOverhead is the size of the payload header that the flags describe
+func calcProtoOverhead(flags uint8) int {
 	overhead := 1 + 1 // flags + rcvWnd
-	if hasMaxPayload {
-		overhead += maxPayloadSize
+	if flags&flagMaxPU != 0 {
+		overhead += maxPUSize
 	}
-	if hasAck {
-		overhead += 4 + offsetSize(isExtend) + 2 + 2 + 2 // streamId + offset + len + run + time
+	if flags&flagAck != 0 {
+		overhead += 4 + offSize(flags&flagExtendAck != 0) + 2 + 2 // streamId + offset + len + run
 	}
-	if hasStream {
-		overhead += 4 + offsetSize(isExtend) // streamId + offset
+	if flags&flagStream != 0 {
+		overhead += 4 + offSize(flags&flagExtendData != 0) // streamId + offset
 	}
 	return overhead
 }

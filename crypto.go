@@ -24,7 +24,7 @@ const (
 	initKeyEp    cryptoMsgType = iota // Snd -> Rcv, [pubKeyEp], padded
 	initKeyIdSnd                      // Snd -> Rcv, [connId, pubKeyIdSnd], padded
 	initReqIdRcv                      // Snd -> Rcv, [connId], padded; or [connId, ctIdRcv, hashSigSnd] once Snd has Rcv's key
-	initCtEp                          // Rcv -> Snd, [connId, ctEp, hashSigRcv]
+	initCtEp                          // Rcv -> Snd, [connId, ctEp]
 	initCtIdSnd                       // Rcv -> Snd, [connId, ctIdSnd, hashSigRcv]
 	initKeyIdRcv                      // Rcv -> Snd, [connId, pubKeyIdRcv]
 	initCtIdRcv                       // Snd -> Rcv, [connId, ctIdRcv, hashSigSnd], then sealed like data
@@ -32,7 +32,7 @@ const (
 )
 
 const (
-	cryptoVersion = 1
+	cryptoVersion = 0
 	macSize       = 16 // Poly1305 tag size
 	snSize        = 6  // 48-bit sequence number
 
@@ -41,8 +41,9 @@ const (
 	pubKeySize = mlkem.EncapsulationKeySize768 + x25519Size // 1216 bytes
 	ctSize     = mlkem.CiphertextSize768 + x25519Size       // 1120 bytes
 	hashSize   = 32                                         // SHA3-256: every key, and a peer's ID
-	// What a Ct message carries: the ciphertext, followed by the hash of its
-	// sender's signing key
+	// What a Ct message for an identity key carries: the ciphertext, followed
+	// by the hash of its sender's signing key. InitCtEp has the ciphertext
+	// alone.
 	ctValueSize = ctSize + hashSize // 1152 bytes
 	// What a peer is known by: its identity key, followed by the hash of
 	// its signing key (see Listener.Identity)
@@ -80,11 +81,11 @@ const (
 // secret.
 var xwing = hpke.MLKEM768X25519()
 
-const secretLabel = "qotp1 secret"
+const secretLabel = "qotp0 secret"
 
 // newIdKey is the identity key a seed gives (see WithSeed)
 func newIdKey(seed [64]byte) (hpke.PrivateKey, error) {
-	return xwing.NewPrivateKey(kdf("qotp1 id seed", seed[:]))
+	return xwing.NewPrivateKey(kdf("qotp0 id seed", seed[:]))
 }
 
 // kdf hashes its parts, all of fixed length, under a label
@@ -100,22 +101,22 @@ func kdf(label string, parts ...[]byte) []byte {
 // ratchet is a direction's next key. It is one-way: the new key does not
 // reveal the old one.
 func ratchet(key []byte) []byte {
-	return kdf("qotp1 ratchet", key)
+	return kdf("qotp0 ratchet", key)
 }
 
 // part is what one key pair gives the session key: its secret, hashed over
 // the public key and the value of the message that carried the ciphertext,
-// the sender's hashSig included. A peer makes it the moment it has the
-// three, and needs none of them afterwards.
+// with the sender's hashSig where it has one. A peer makes it the moment it
+// has the three, and needs none of them afterwards.
 func part(secret, pubKey, ctValue []byte) []byte {
-	return kdf("qotp1 part", secret, pubKey, ctValue)
+	return kdf("qotp0 part", secret, pubKey, ctValue)
 }
 
 // sessionKey mixes the three parts, and through them everything the
 // handshake put on the wire: both sides must have seen the same handshake
 // to agree on it
 func sessionKey(partEp, partIdSnd, partIdRcv []byte) []byte {
-	return kdf("qotp1 session", partEp, partIdSnd, partIdRcv)
+	return kdf("qotp0 session", partEp, partIdSnd, partIdRcv)
 }
 
 // idOf is the ID of the peer that shows this identity: a hash over its
@@ -132,7 +133,7 @@ func idOf(identity []byte) [hashSize]byte {
 // idFrom is the ID for the hash of an identity key and the hash of a
 // signing key
 func idFrom(hashId [hashSize]byte, hashSig []byte) [hashSize]byte {
-	return [hashSize]byte(kdf("qotp1 id", hashId[:], hashSig))
+	return [hashSize]byte(kdf("qotp0 id", hashId[:], hashSig))
 }
 
 // PubKeyHash is the ID of the peer whose identity key has the hash
@@ -173,13 +174,15 @@ func open(prvKey hpke.PrivateKey, ct []byte) ([]byte, error) {
 // Encoding and encryption
 // =============================================================================
 
-// valueSize is the size of what a handshake message carries: a key, or a
-// ciphertext followed by its sender's hashSig
+// valueSize is the size of what a handshake message carries: a key, a
+// ciphertext, or a ciphertext followed by its sender's hashSig
 func valueSize(msgType cryptoMsgType) int {
 	switch msgType {
 	case initKeyEp, initKeyIdSnd, initKeyIdRcv:
 		return pubKeySize
-	case initCtEp, initCtIdSnd, initCtIdRcv, initReqIdRcv:
+	case initCtEp:
+		return ctSize
+	case initCtIdSnd, initCtIdRcv, initReqIdRcv:
 		return ctValueSize
 	}
 	return 0
@@ -251,7 +254,8 @@ func encryptPacket(
 // key before the sequence number overflows prevents nonce reuse.
 func chainedEncrypt(snCrypt uint64, isInitiator bool, key []byte, header, packetData []byte) ([]byte, error) {
 	nonceDet := make([]byte, chacha20poly1305.NonceSize)
-	putUint48(nonceDet[6:], snCrypt)
+	binary.LittleEndian.PutUint32(nonceDet[6:], uint32(snCrypt)) // 48 bits
+	binary.LittleEndian.PutUint16(nonceDet[10:], uint16(snCrypt>>32))
 	if isInitiator {
 		nonceDet[0] |= 0x80
 	}
@@ -345,7 +349,8 @@ func chainedDecrypt(isInitiator bool, key, header, encData []byte) ([]byte, uint
 	}
 
 	nonceDet := make([]byte, chacha20poly1305.NonceSize)
-	putUint48(nonceDet[6:], snConn)
+	binary.LittleEndian.PutUint32(nonceDet[6:], uint32(snConn)) // 48 bits
+	binary.LittleEndian.PutUint16(nonceDet[10:], uint16(snConn>>32))
 	if !isInitiator { // the peer's direction bit
 		nonceDet[0] |= 0x80
 	}
@@ -367,15 +372,14 @@ func decryptSnWithoutMAC(key, nonce, encoded []byte) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	s.SetCounter(1) // block 0 is the Poly1305 key in the AEAD
-	var snSer [snSize]byte
-	s.XORKeyStream(snSer[:], encoded)
-	return getUint48(snSer[:]), nil
+	s.SetCounter(1)   // block 0 is the Poly1305 key in the AEAD
+	var snSer [8]byte // 48 bits, the rest zero
+	s.XORKeyStream(snSer[:snSize], encoded)
+	return binary.LittleEndian.Uint64(snSer[:]), nil
 }
 
 // calcDataOverhead is the crypto plus proto overhead of a Data packet
 // carrying stream data
 func calcDataOverhead(ack *ack, offset uint64) int {
-	isExtend := (ack != nil && ack.offset > 0xFFFFFF) || offset > 0xFFFFFF
-	return calcProtoOverhead(ack != nil, true, isExtend, false) + minDataSizeHdr + footerDataSize
+	return calcProtoOverhead(blockFlags(ack, true, offset)) + minDataSizeHdr + footerDataSize
 }

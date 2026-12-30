@@ -8,6 +8,7 @@ import (
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha3"
+	"fmt"
 	"io"
 	"log/slog"
 	mrand "math/rand/v2"
@@ -44,7 +45,7 @@ func TestListen_DefaultOptions(t *testing.T) {
 	assert.NotNil(t, listener)
 	assert.NotNil(t, listener.prvKeyId)
 	assert.NotNil(t, listener.connMap)
-	assert.GreaterOrEqual(t, listener.maxPayload, conservativeMTU)
+	assert.GreaterOrEqual(t, listener.maxPU, conservativeMTU)
 	defer listener.Close()
 }
 
@@ -134,19 +135,30 @@ func TestListen_WithPrvKeyId(t *testing.T) {
 	assert.ErrorContains(t, err, "X-Wing")
 }
 
-func TestListen_WithMaxPayload(t *testing.T) {
-	listener, err := Listen(WithMaxPayload(1300))
+func TestListen_WithMaxPU(t *testing.T) {
+	listener, err := Listen(WithMaxPU(1300))
 	assert.NoError(t, err)
 	assert.NotNil(t, listener)
-	assert.Equal(t, 1300, listener.maxPayload)
+	assert.Equal(t, 1300, listener.maxPU)
 	defer listener.Close()
 }
 
-func TestListen_WithMaxPayload_BelowFloor(t *testing.T) {
-	listener, err := Listen(WithMaxPayload(1000))
+// The value goes out in 16 bits: 70000 would arrive as 4464
+func TestListen_WithMaxPU_TooLarge(t *testing.T) {
+	_, err := Listen(WithMaxPU(65536))
+	assert.ErrorContains(t, err, "65535")
+
+	listener, err := Listen(WithMaxPU(65535))
+	assert.NoError(t, err)
+	defer listener.Close()
+	assert.Equal(t, 65535, listener.maxPU)
+}
+
+func TestListen_WithMaxPU_BelowFloor(t *testing.T) {
+	listener, err := Listen(WithMaxPU(1000))
 	assert.NoError(t, err)
 	assert.NotNil(t, listener)
-	assert.Equal(t, conservativeMTU, listener.maxPayload)
+	assert.Equal(t, conservativeMTU, listener.maxPU)
 	defer listener.Close()
 }
 
@@ -161,12 +173,12 @@ func TestListen_WithNetworkConn(t *testing.T) {
 func TestListen_MultipleOptions(t *testing.T) {
 	listener, err := Listen(
 		WithSeed(testPrvSeed1),
-		WithMaxPayload(1300),
+		WithMaxPU(1300),
 	)
 	assert.NoError(t, err)
 	assert.NotNil(t, listener)
 	assert.Equal(t, testPrvKey1.PublicKey().Bytes(), listener.prvKeyId.PublicKey().Bytes())
-	assert.Equal(t, 1300, listener.maxPayload)
+	assert.Equal(t, 1300, listener.maxPU)
 	defer listener.Close()
 }
 
@@ -437,6 +449,96 @@ func runDataTransferTest(t *testing.T, testDataSize int, maxIterations int,
 // =============================================================================
 // DATA TRANSFER TESTS
 // =============================================================================
+
+// Each block of a packet has its own offset width. Alice sends more than
+// 16 MB and Bob answers every second read with a few bytes, so past 16 MB a
+// packet with both blocks has one offset of each width: Alice's a 48-bit
+// stream offset behind a 24-bit ACK, Bob's the reverse. Both directions
+// arrive whole.
+func TestListener_DataTransfer_Past16MB(t *testing.T) {
+	connA, listenerB, connPair := setupDialTest(t)
+	connPair.Conn1.bandwidth, connPair.Conn2.bandwidth = 0, 0
+	streamA := connA.Stream(0)
+
+	const size = 17 << 20
+	fromAlice := make([]byte, size)
+	_, err := rand.Read(fromAlice)
+	assert.NoError(t, err)
+
+	// What is on the wire: the flags of every Data packet, by sender
+	flagsA, flagsB := map[uint8]int{}, map[uint8]int{}
+	count := func(from *Conn, queue []packetData, flags map[uint8]int) {
+		for _, pkt := range queue {
+			if from == nil || msgTypeOf(pkt.data) != data {
+				continue
+			}
+			payload, _, err := decryptPacket(data, pkt.data, !from.initiator, from.sndKey)
+			if assert.NoError(t, err) {
+				flags[payload[0]]++
+			}
+		}
+	}
+
+	var streamB *Stream
+	var connB *Conn
+	var atBob, atAlice, fromBob []byte
+	written, reads := 0, 0
+	for i := 0; i < 100000 && (len(atBob) < size || len(atAlice) < len(fromBob)); i++ {
+		n, err := streamA.Write(fromAlice[written:])
+		assert.NoError(t, err)
+		written += n
+
+		_, err = connA.listener.Listen(minDeadline, connPair.Conn1.localTime)
+		assert.NoError(t, err)
+		if d, err := streamA.Read(); err == nil {
+			atAlice = append(atAlice, d...)
+		}
+		minPacing := connA.listener.Flush(connPair.Conn1.localTime)
+		connPair.Conn1.localTime += max(minPacing, msNano)
+		count(connA, connPair.Conn1.writeQueue, flagsA)
+		_, err = connPair.senderToRecipientAll()
+		assert.NoError(t, err)
+
+		s, err := listenerB.Listen(minDeadline, connPair.Conn2.localTime)
+		assert.NoError(t, err)
+		if s != nil {
+			streamB = s
+			connB = s.conn
+		}
+		if streamB != nil {
+			if d, err := streamB.Read(); err == nil && len(d) > 0 {
+				atBob = append(atBob, d...)
+				if reads++; reads%2 == 0 {
+					answer := []byte(fmt.Sprintf("%08d", len(atBob)))
+					n, err := streamB.Write(answer)
+					assert.NoError(t, err)
+					fromBob = append(fromBob, answer[:n]...)
+				}
+			}
+		}
+		minPacing = listenerB.Flush(connPair.Conn2.localTime)
+		connPair.Conn2.localTime += max(minPacing, msNano)
+		count(connB, connPair.Conn2.writeQueue, flagsB)
+		_, err = connPair.recipientToSenderAll()
+		assert.NoError(t, err)
+	}
+
+	assert.True(t, bytes.Equal(fromAlice, atBob), "Alice's %d bytes arrive whole (%d did)", size, len(atBob))
+	assert.NotEmpty(t, fromBob)
+	assert.Equal(t, fromBob, atAlice, "and Bob's answers")
+
+	assert.Positive(t, flagsA[flagAck|flagStream|flagExtendData], "Alice: 48-bit stream offset, 24-bit ACK: %v", flagsA)
+	assert.Positive(t, flagsA[flagStream|flagExtendData], "Alice: 48-bit stream offset, no ACK: %v", flagsA)
+	assert.Positive(t, flagsB[flagAck|flagExtendAck|flagStream], "Bob: 48-bit ACK, 24-bit stream offset: %v", flagsB)
+	assert.Positive(t, flagsB[flagAck|flagExtendAck], "Bob: 48-bit ACK alone: %v", flagsB)
+	t.Logf("flags of Alice's packets: %v, of Bob's: %v", flagsA, flagsB)
+	for flags := range flagsA {
+		assert.Zero(t, flags&flagExtendAck, "Bob never passed 16 MB: %08b", flags)
+	}
+	for flags := range flagsB {
+		assert.Zero(t, flags&flagExtendData, "Bob never passed 16 MB: %08b", flags)
+	}
+}
 
 func TestListener_DataTransfer_50PercentLoss(t *testing.T) {
 	defer func(was uint) { maxRetry = was }(maxRetry)

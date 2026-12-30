@@ -150,20 +150,20 @@ func TestCryptoChainedDecrypt_CorruptedMAC(t *testing.T) {
 // =============================================================================
 
 // testExchange is what one key pair puts into a handshake: the public key
-// goes one way, the ciphertext made from it comes back with its sender's
-// hashSig (ctValue), and both sides hold the secret inside
+// goes one way, the ciphertext made from it comes back, for an identity key
+// with its sender's hashSig (ctValue), and both sides hold the secret inside
 type testExchange struct {
 	pubKey, ctValue, secret []byte
 }
 
-func newTestExchange(t *testing.T, prvKey hpke.PrivateKey) testExchange {
+func newTestExchange(t *testing.T, prvKey hpke.PrivateKey, hashSig []byte) testExchange {
 	pubKey := prvKey.PublicKey().Bytes()
 	ct, secret, err := seal(pubKey)
 	assert.NoError(t, err)
 	opened, err := open(prvKey, ct)
 	assert.NoError(t, err)
 	assert.Equal(t, secret, opened, "both sides hold the secret")
-	return testExchange{pubKey, append(ct, randomBytes(hashSize)...), secret}
+	return testExchange{pubKey, append(ct, hashSig...), secret}
 }
 
 func (e testExchange) part() []byte {
@@ -173,7 +173,9 @@ func (e testExchange) part() []byte {
 // testExchanges are the three of a handshake: Snd's ephemeral key, Snd's
 // identity key and Rcv's identity key
 func testExchanges(t *testing.T) (ep, idSnd, idRcv testExchange) {
-	return newTestExchange(t, generateTestKey(t)), newTestExchange(t, generateTestKey(t)), newTestExchange(t, generateTestKey(t))
+	return newTestExchange(t, generateTestKey(t), nil),
+		newTestExchange(t, generateTestKey(t), randomBytes(hashSize)),
+		newTestExchange(t, generateTestKey(t), randomBytes(hashSize))
 }
 
 func TestCryptoKdf_LabelsSeparateKeys(t *testing.T) {
@@ -259,7 +261,7 @@ func TestCryptoSessionKey_BindsTranscript(t *testing.T) {
 	for _, exchange := range []*testExchange{&ep, &idSnd, &idRcv} {
 		for _, value := range []*[]byte{&exchange.pubKey, &exchange.ctValue, &exchange.secret} {
 			// The first byte and the last: of ctValue, the last is the
-			// sender's hashSig
+			// sender's hashSig where it has one
 			for _, i := range []int{0, len(*value) - 1} {
 				original := *value
 				changed := append([]byte{}, original...)
@@ -290,7 +292,7 @@ func TestCryptoInit_Layout(t *testing.T) {
 	}{
 		{initKeyIdSnd, pubKeySize, conservativeMTU},
 		{initReqIdRcv, ctValueSize, conservativeMTU}, // ctIdRcv and hashSigSnd, once Snd has Rcv's key; zeros otherwise
-		{initCtEp, ctValueSize, 1161},
+		{initCtEp, ctSize, 1129},
 		{initCtIdSnd, ctValueSize, 1161},
 		{initKeyIdRcv, pubKeySize, 1225},
 	}
@@ -487,10 +489,10 @@ func TestCryptoFullHandshake(t *testing.T) {
 
 // The sizes on the wire, as the specification gives them. A full Data packet
 // at the IPv6 minimum carries 1192 bytes of stream data, two less while it
-// still carries maxPayload.
+// still carries maxPU.
 func TestCryptoSizes_OnTheWire(t *testing.T) {
 	assert.Equal(t, 40, minSize(data))
-	assert.Equal(t, 1161, minSize(initCtEp))
+	assert.Equal(t, 1129, minSize(initCtEp))
 	assert.Equal(t, 1161, minSize(initCtIdSnd))
 	assert.Equal(t, 1225, minSize(initKeyIdRcv))
 	assert.Equal(t, 1192, minSize(initCtIdRcv))
@@ -506,9 +508,11 @@ func TestCryptoSizes_OnTheWire(t *testing.T) {
 func TestCryptoOverhead_Data(t *testing.T) {
 	const cryptoOverhead = minDataSizeHdr + footerDataSize
 	assert.Equal(t, cryptoOverhead+9, calcDataOverhead(nil, 100))
-	assert.Equal(t, cryptoOverhead+18+2+2, calcDataOverhead(&ack{offset: 1000}, 100))
+	assert.Equal(t, cryptoOverhead+18+2, calcDataOverhead(&ack{offset: 1000}, 100))
 	assert.Equal(t, cryptoOverhead+12, calcDataOverhead(nil, 0xFFFFFF+1), "48-bit offsets")
-	assert.Equal(t, cryptoOverhead+24+2+2, calcDataOverhead(&ack{offset: 0xFFFFFF + 1}, 100), "also when it is the ACK's that is large")
+	assert.Equal(t, cryptoOverhead+21+2, calcDataOverhead(&ack{offset: 0xFFFFFF + 1}, 100), "the ACK's offset alone: each block has its own width")
+	assert.Equal(t, cryptoOverhead+21+2, calcDataOverhead(&ack{offset: 1000}, 0xFFFFFF+1), "the stream's offset alone")
+	assert.Equal(t, cryptoOverhead+24+2, calcDataOverhead(&ack{offset: 0xFFFFFF + 1}, 0xFFFFFF+1), "both")
 }
 
 // =============================================================================

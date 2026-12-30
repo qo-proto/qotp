@@ -35,14 +35,14 @@ func TestReceiveBuffer_New_ZeroCapacity(t *testing.T) {
 func TestReceiveBuffer_Insert_SingleSegment(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 
-	status := rb.insert(1, 0, 0, []byte("data"))
+	status := rb.insert(1, 0, []byte("data"), false)
 
-	assert.Equal(t, rcvInsertOk, status)
+	assert.True(t, status)
 }
 
 func TestReceiveBuffer_RemoveOldestInOrder_SingleSegment(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 
 	data := rb.removeOldestInOrder(1)
 
@@ -51,7 +51,7 @@ func TestReceiveBuffer_RemoveOldestInOrder_SingleSegment(t *testing.T) {
 
 func TestReceiveBuffer_RemoveOldestInOrder_EmptyAfterRead(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 	rb.removeOldestInOrder(1)
 
 	data := rb.removeOldestInOrder(1)
@@ -73,17 +73,17 @@ func TestReceiveBuffer_RemoveOldestInOrder_NonexistentStream(t *testing.T) {
 
 func TestReceiveBuffer_Insert_DuplicateSegment(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 
-	status := rb.insert(1, 0, 0, []byte("data"))
+	status := rb.insert(1, 0, []byte("data"), false)
 
-	assert.Equal(t, rcvInsertDuplicate, status)
+	assert.True(t, status)
 }
 
 func TestReceiveBuffer_Insert_DuplicateDoesNotAffectData(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
+	rb.insert(1, 0, []byte("data"), false)
 
 	data := rb.removeOldestInOrder(1)
 
@@ -92,35 +92,35 @@ func TestReceiveBuffer_Insert_DuplicateDoesNotAffectData(t *testing.T) {
 
 func TestReceiveBuffer_Insert_AlreadyDelivered_Complete(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCD"))
+	rb.insert(1, 0, []byte("ABCD"), false)
 	rb.removeOldestInOrder(1)
 
 	// Segment completely before delivered data
-	status := rb.insert(1, 0, 0, []byte("AB"))
+	status := rb.insert(1, 0, []byte("AB"), false)
 
-	assert.Equal(t, rcvInsertDuplicate, status)
+	assert.True(t, status)
 }
 
 func TestReceiveBuffer_Insert_AlreadyDelivered_Partial(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCD"))
+	rb.insert(1, 0, []byte("ABCD"), false)
 	rb.removeOldestInOrder(1)
 
 	// Segment partially overlaps delivered data
-	status := rb.insert(1, 2, 0, []byte("CD"))
+	status := rb.insert(1, 2, []byte("CD"), false)
 
-	assert.Equal(t, rcvInsertDuplicate, status)
+	assert.True(t, status)
 }
 
 func TestReceiveBuffer_Insert_AfterDelivered(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCD"))
+	rb.insert(1, 0, []byte("ABCD"), false)
 	rb.removeOldestInOrder(1)
 
 	// Insert at next expected offset
-	status := rb.insert(1, 4, 0, []byte("EFGH"))
+	status := rb.insert(1, 4, []byte("EFGH"), false)
 
-	assert.Equal(t, rcvInsertOk, status)
+	assert.True(t, status)
 }
 
 // =============================================================================
@@ -130,15 +130,15 @@ func TestReceiveBuffer_Insert_AfterDelivered(t *testing.T) {
 func TestReceiveBuffer_Insert_OutOfOrder(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 
-	status := rb.insert(1, 10, 0, []byte("later"))
+	status := rb.insert(1, 10, []byte("later"), false)
 
-	assert.Equal(t, rcvInsertOk, status)
+	assert.True(t, status)
 }
 
 func TestReceiveBuffer_RemoveOldestInOrder_WithGap(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 10, 0, []byte("later"))
-	rb.insert(1, 0, 0, []byte("early"))
+	rb.insert(1, 10, []byte("later"), false)
+	rb.insert(1, 0, []byte("early"), false)
 
 	// Should get early segment first
 	data := rb.removeOldestInOrder(1)
@@ -151,12 +151,12 @@ func TestReceiveBuffer_RemoveOldestInOrder_WithGap(t *testing.T) {
 
 func TestReceiveBuffer_RemoveOldestInOrder_GapFilled(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 10, 0, []byte("later"))
-	rb.insert(1, 0, 0, []byte("early"))
+	rb.insert(1, 10, []byte("later"), false)
+	rb.insert(1, 0, []byte("early"), false)
 	rb.removeOldestInOrder(1)
 
 	// Fill the gap
-	rb.insert(1, 5, 0, []byte("middl"))
+	rb.insert(1, 5, []byte("middl"), false)
 
 	// Now get ALL contiguous data in one call
 	data := rb.removeOldestInOrder(1)
@@ -170,18 +170,18 @@ func TestReceiveBuffer_RemoveOldestInOrder_GapFilled(t *testing.T) {
 func TestReceiveBuffer_Insert_MultipleStreams(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 
-	status1 := rb.insert(1, 0, 0, []byte("stream1-first"))
-	status2 := rb.insert(2, 0, 0, []byte("stream2-first"))
+	status1 := rb.insert(1, 0, []byte("stream1-first"), false)
+	status2 := rb.insert(2, 0, []byte("stream2-first"), false)
 
-	assert.Equal(t, rcvInsertOk, status1)
-	assert.Equal(t, rcvInsertOk, status2)
+	assert.True(t, status1)
+	assert.True(t, status2)
 }
 
 func TestReceiveBuffer_RemoveOldestInOrder_MultipleStreams(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("stream1-first"))
-	rb.insert(2, 0, 0, []byte("stream2-first"))
-	rb.insert(1, 13, 0, []byte("stream1-second"))
+	rb.insert(1, 0, []byte("stream1-first"), false)
+	rb.insert(2, 0, []byte("stream2-first"), false)
+	rb.insert(1, 13, []byte("stream1-second"), false)
 
 	// Read from stream 1 - gets ALL contiguous data
 	data1 := rb.removeOldestInOrder(1)
@@ -198,30 +198,30 @@ func TestReceiveBuffer_RemoveOldestInOrder_MultipleStreams(t *testing.T) {
 
 func TestReceiveBuffer_Insert_BufferFull(t *testing.T) {
 	rb := newReceiveBuffer(4)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 
-	status := rb.insert(1, 4, 0, []byte("more"))
+	status := rb.insert(1, 4, []byte("more"), false)
 
-	assert.Equal(t, rcvInsertBufferFull, status)
+	assert.False(t, status)
 	assert.Equal(t, 4, rb.len)
 }
 
 func TestReceiveBuffer_Insert_AfterReadFreesSpace(t *testing.T) {
 	rb := newReceiveBuffer(4)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 	rb.removeOldestInOrder(1)
 
-	status := rb.insert(1, 4, 0, []byte("more"))
+	status := rb.insert(1, 4, []byte("more"), false)
 
-	assert.Equal(t, rcvInsertOk, status)
+	assert.True(t, status)
 }
 
 func TestReceiveBuffer_Insert_ExactCapacity(t *testing.T) {
 	rb := newReceiveBuffer(8)
 
-	status := rb.insert(1, 0, 0, []byte("12345678"))
+	status := rb.insert(1, 0, []byte("12345678"), false)
 
-	assert.Equal(t, rcvInsertOk, status)
+	assert.True(t, status)
 	assert.Equal(t, 8, rb.len)
 }
 
@@ -232,8 +232,8 @@ func TestReceiveBuffer_Insert_ExactCapacity(t *testing.T) {
 // Overlapping segments are stored as they arrive and reconciled on delivery.
 func TestReceiveBuffer_Overlap_PreviousSegment(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCDE"))
-	assert.Equal(t, rcvInsertOk, rb.insert(1, 3, 0, []byte("DEFGH")))
+	rb.insert(1, 0, []byte("ABCDE"), false)
+	assert.True(t, rb.insert(1, 3, []byte("DEFGH"), false))
 
 	assert.Equal(t, []byte("ABCDEFGH"), rb.removeOldestInOrder(1))
 	assert.Equal(t, 0, rb.len)
@@ -241,8 +241,8 @@ func TestReceiveBuffer_Overlap_PreviousSegment(t *testing.T) {
 
 func TestReceiveBuffer_Overlap_NextSegment(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 5, 0, []byte("FGHI"))
-	assert.Equal(t, rcvInsertOk, rb.insert(1, 0, 0, []byte("ABCDEFG")))
+	rb.insert(1, 5, []byte("FGHI"), false)
+	assert.True(t, rb.insert(1, 0, []byte("ABCDEFG"), false))
 
 	assert.Equal(t, []byte("ABCDEFGHI"), rb.removeOldestInOrder(1))
 	assert.Equal(t, 0, rb.len)
@@ -250,9 +250,9 @@ func TestReceiveBuffer_Overlap_NextSegment(t *testing.T) {
 
 func TestReceiveBuffer_Overlap_CoversBothNeighbours(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("12345"))
-	rb.insert(1, 15, 0, []byte("WXYZ"))
-	assert.Equal(t, rcvInsertOk, rb.insert(1, 2, 0, []byte("345ABCDEFGHIJWXYZUV")))
+	rb.insert(1, 0, []byte("12345"), false)
+	rb.insert(1, 15, []byte("WXYZ"), false)
+	assert.True(t, rb.insert(1, 2, []byte("345ABCDEFGHIJWXYZUV"), false))
 
 	assert.Equal(t, []byte("12345ABCDEFGHIJWXYZUV"), rb.removeOldestInOrder(1))
 	assert.Equal(t, 0, rb.len)
@@ -260,8 +260,8 @@ func TestReceiveBuffer_Overlap_CoversBothNeighbours(t *testing.T) {
 
 func TestReceiveBuffer_Overlap_CompletelyCovered(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 100, 0, []byte("ABCDEFGH"))
-	rb.insert(1, 102, 0, []byte("CD"))
+	rb.insert(1, 100, []byte("ABCDEFGH"), false)
+	rb.insert(1, 102, []byte("CD"), false)
 
 	// Both are stored; delivery yields each byte once
 	rb.streams[1].nextInOrder = 100
@@ -274,11 +274,11 @@ func TestReceiveBuffer_Overlap_CompletelyCovered(t *testing.T) {
 
 func TestReceiveBuffer_Insert_ExactOffset_LargerReplaces(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 100, 0, []byte("ABCD"))
+	rb.insert(1, 100, []byte("ABCD"), false)
 
-	status := rb.insert(1, 100, 0, []byte("ABCDEFGH"))
+	status := rb.insert(1, 100, []byte("ABCDEFGH"), false)
 
-	assert.Equal(t, rcvInsertOk, status)
+	assert.True(t, status)
 
 	stream := rb.streams[1]
 	rcvValue, exists := stream.segments.get(100)
@@ -288,20 +288,20 @@ func TestReceiveBuffer_Insert_ExactOffset_LargerReplaces(t *testing.T) {
 
 func TestReceiveBuffer_Insert_ExactOffset_SmallerIsDuplicate(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 100, 0, []byte("ABCDEFGH"))
+	rb.insert(1, 100, []byte("ABCDEFGH"), false)
 
-	status := rb.insert(1, 100, 0, []byte("ABCD"))
+	status := rb.insert(1, 100, []byte("ABCD"), false)
 
-	assert.Equal(t, rcvInsertDuplicate, status)
+	assert.True(t, status)
 }
 
 func TestReceiveBuffer_Insert_ExactOffset_SameSizeIsDuplicate(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 100, 0, []byte("ABCD"))
+	rb.insert(1, 100, []byte("ABCD"), false)
 
-	status := rb.insert(1, 100, 0, []byte("ABCD"))
+	status := rb.insert(1, 100, []byte("ABCD"), false)
 
-	assert.Equal(t, rcvInsertDuplicate, status)
+	assert.True(t, status)
 }
 
 // =============================================================================
@@ -311,24 +311,24 @@ func TestReceiveBuffer_Insert_ExactOffset_SameSizeIsDuplicate(t *testing.T) {
 func TestReceiveBuffer_Size_AfterInsert(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 
-	rb.insert(1, 0, 0, []byte("ABCDE"))
+	rb.insert(1, 0, []byte("ABCDE"), false)
 
 	assert.Equal(t, 5, rb.len)
 }
 
 func TestReceiveBuffer_Size_OverlappingCountsStored(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCDE"))
+	rb.insert(1, 0, []byte("ABCDE"), false)
 
-	rb.insert(1, 2, 0, []byte("CDEFG"))
+	rb.insert(1, 2, []byte("CDEFG"), false)
 
 	assert.Equal(t, 10, rb.len) // overlaps are resolved on delivery
 }
 
 func TestReceiveBuffer_Size_AfterRead(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCDE"))
-	rb.insert(1, 2, 0, []byte("CDEFG"))
+	rb.insert(1, 0, []byte("ABCDE"), false)
+	rb.insert(1, 2, []byte("CDEFG"), false)
 
 	data := rb.removeOldestInOrder(1)
 
@@ -342,7 +342,7 @@ func TestReceiveBuffer_Size_AfterRead(t *testing.T) {
 
 func TestReceiveBuffer_Close_Basic(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCD"))
+	rb.insert(1, 0, []byte("ABCD"), false)
 
 	rb.close(1, 10)
 
@@ -372,44 +372,44 @@ func TestReceiveBuffer_Insert_BeforeCloseOffset(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 	rb.close(1, 10)
 
-	status := rb.insert(1, 0, 0, []byte("ABCD"))
+	status := rb.insert(1, 0, []byte("ABCD"), false)
 
-	assert.Equal(t, rcvInsertOk, status)
+	assert.True(t, status)
 }
 
 func TestReceiveBuffer_Insert_AtCloseOffset(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 	rb.close(1, 10)
 
-	status := rb.insert(1, 10, 0, []byte("XXXX"))
+	status := rb.insert(1, 10, []byte("XXXX"), false)
 
-	assert.Equal(t, rcvInsertDuplicate, status)
+	assert.True(t, status)
 }
 
 func TestReceiveBuffer_Insert_AfterCloseOffset(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 	rb.close(1, 10)
 
-	status := rb.insert(1, 15, 0, []byte("XXXX"))
+	status := rb.insert(1, 15, []byte("XXXX"), false)
 
-	assert.Equal(t, rcvInsertDuplicate, status)
+	assert.True(t, status)
 }
 
 func TestReceiveBuffer_Insert_AfterClose_StillAcked(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 	rb.close(1, 10)
-	rb.insert(1, 0, 0, []byte("ABCD"))
+	rb.insert(1, 0, []byte("ABCD"), false)
 
-	rb.insert(1, 10, 0, []byte("XXXX"))
+	rb.insert(1, 10, []byte("XXXX"), false)
 
 	// First ack is from Insert at offset 0
-	ack := rb.getSndAck(0)
+	ack := rb.getSndAck()
 	assert.NotNil(t, ack)
 	assert.Equal(t, uint64(0), ack.offset)
 	assert.Equal(t, uint16(4), ack.len)
 
 	// Second ack is from Insert at offset 10 (dropped but still ACKed)
-	ack = rb.getSndAck(0)
+	ack = rb.getSndAck()
 	assert.NotNil(t, ack)
 	assert.Equal(t, uint64(10), ack.offset)
 	assert.Equal(t, uint16(4), ack.len)
@@ -427,14 +427,14 @@ func TestReceiveBuffer_IsReadyToClose_NoStream(t *testing.T) {
 
 func TestReceiveBuffer_IsReadyToClose_NoCloseSet(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 
 	assert.False(t, rb.isReadyToClose(1))
 }
 
 func TestReceiveBuffer_IsReadyToClose_NotYetReached(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCD"))
+	rb.insert(1, 0, []byte("ABCD"), false)
 	rb.close(1, 10)
 
 	assert.False(t, rb.isReadyToClose(1))
@@ -442,7 +442,7 @@ func TestReceiveBuffer_IsReadyToClose_NotYetReached(t *testing.T) {
 
 func TestReceiveBuffer_IsReadyToClose_ReachedAfterRead(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCD"))
+	rb.insert(1, 0, []byte("ABCD"), false)
 	rb.close(1, 4)
 	rb.removeOldestInOrder(1)
 
@@ -451,7 +451,7 @@ func TestReceiveBuffer_IsReadyToClose_ReachedAfterRead(t *testing.T) {
 
 func TestReceiveBuffer_IsReadyToClose_ExactlyAtOffset(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCDEFGHIJ"))
+	rb.insert(1, 0, []byte("ABCDEFGHIJ"), false)
 	rb.close(1, 10)
 	rb.removeOldestInOrder(1)
 
@@ -482,7 +482,7 @@ func TestReceiveBuffer_GetOffsetClosedAt_NoStream(t *testing.T) {
 
 func TestReceiveBuffer_GetOffsetClosedAt_NotClosed(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 
 	result := rb.getOffsetClosedAt(1)
 
@@ -505,7 +505,7 @@ func TestReceiveBuffer_GetOffsetClosedAt_Closed(t *testing.T) {
 
 func TestReceiveBuffer_RemoveStream(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 
 	rb.removeStream(1)
 
@@ -527,14 +527,14 @@ func TestReceiveBuffer_RemoveStream_NonexistentIsOk(t *testing.T) {
 
 func TestReceiveBuffer_IsFinished_NotFinished(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 
 	assert.False(t, rb.isFinished(1))
 }
 
 func TestReceiveBuffer_IsFinished_AfterRemove(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 	rb.removeStream(1)
 
 	assert.True(t, rb.isFinished(1))
@@ -553,9 +553,9 @@ func TestReceiveBuffer_IsFinished_NeverExisted(t *testing.T) {
 func TestReceiveBuffer_QueueAck(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 
-	rb.queueAck(1, 100, 50)
+	rb.queueAck(1, 100, 50, false)
 
-	ack := rb.getSndAck(0)
+	ack := rb.getSndAck()
 	assert.NotNil(t, ack)
 	assert.Equal(t, uint32(1), ack.streamId)
 	assert.Equal(t, uint64(100), ack.offset)
@@ -565,18 +565,18 @@ func TestReceiveBuffer_QueueAck(t *testing.T) {
 func TestReceiveBuffer_GetSndAck_Empty(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 
-	ack := rb.getSndAck(0)
+	ack := rb.getSndAck()
 
 	assert.Nil(t, ack)
 }
 
 func TestReceiveBuffer_GetSndAck_FIFO(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.queueAck(1, 100, 10)
-	rb.queueAck(2, 200, 20)
+	rb.queueAck(1, 100, 10, false)
+	rb.queueAck(2, 200, 20, false)
 
-	ack1 := rb.getSndAck(0)
-	ack2 := rb.getSndAck(0)
+	ack1 := rb.getSndAck()
+	ack2 := rb.getSndAck()
 
 	assert.Equal(t, uint32(1), ack1.streamId)
 	assert.Equal(t, uint32(2), ack2.streamId)
@@ -590,7 +590,7 @@ func TestReceiveBuffer_HasPendingAcks_Empty(t *testing.T) {
 
 func TestReceiveBuffer_HasPendingAcks_WithAcks(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 
 	assert.True(t, rb.hasPendingAcks())
 }
@@ -603,14 +603,14 @@ func TestReceiveBuffer_HasPendingAckForStream_NoAcks(t *testing.T) {
 
 func TestReceiveBuffer_HasPendingAckForStream_WrongStream(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 
 	assert.False(t, rb.hasPendingAckForStream(2))
 }
 
 func TestReceiveBuffer_HasPendingAckForStream_CorrectStream(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 
 	assert.True(t, rb.hasPendingAckForStream(1))
 }
@@ -622,9 +622,9 @@ func TestReceiveBuffer_HasPendingAckForStream_CorrectStream(t *testing.T) {
 func TestReceiveBuffer_Insert_GeneratesAck(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 
-	rb.insert(1, 50, 0, []byte("data"))
+	rb.insert(1, 50, []byte("data"), false)
 
-	ack := rb.getSndAck(0)
+	ack := rb.getSndAck()
 	require.NotNil(t, ack)
 	assert.Equal(t, uint32(1), ack.streamId)
 	assert.Equal(t, uint64(50), ack.offset)
@@ -633,12 +633,12 @@ func TestReceiveBuffer_Insert_GeneratesAck(t *testing.T) {
 
 func TestReceiveBuffer_Insert_Duplicate_StillGeneratesAck(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
-	rb.getSndAck(0) // consume first ack
+	rb.insert(1, 0, []byte("data"), false)
+	rb.getSndAck() // consume first ack
 
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 
-	ack := rb.getSndAck(0)
+	ack := rb.getSndAck()
 	require.NotNil(t, ack)
 	assert.Equal(t, uint64(0), ack.offset)
 }
@@ -654,7 +654,7 @@ func TestReceiveBuffer_GapSkip_AfterDeadline(t *testing.T) {
 	rb.markUnreliable(1)
 
 	// Offset 0-9 lost; data at 10 arrives
-	rb.insert(1, 10, 1_000_000_000, []byte("later"))
+	rb.insert(1, 10, []byte("later"), false)
 	rb.checkGap(1, 1_000_000_000, testDeadline) // observes the gap
 	require.Empty(t, rb.removeOldestInOrder(1), "gap not yet expired")
 
@@ -667,7 +667,7 @@ func TestReceiveBuffer_GapSkip_NotBeforeDeadline(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 	rb.markUnreliable(1)
 
-	rb.insert(1, 10, 1_000_000_000, []byte("later"))
+	rb.insert(1, 10, []byte("later"), false)
 	rb.checkGap(1, 1_000_000_000, testDeadline)
 	rb.checkGap(1, 1_000_000_000+testDeadline/2, testDeadline)
 
@@ -677,7 +677,7 @@ func TestReceiveBuffer_GapSkip_NotBeforeDeadline(t *testing.T) {
 func TestReceiveBuffer_GapSkip_ReliableNeverSkips(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 
-	rb.insert(1, 10, 1_000_000_000, []byte("later"))
+	rb.insert(1, 10, []byte("later"), false)
 	rb.checkGap(1, 1_000_000_000, testDeadline)
 	rb.checkGap(1, 5_000_000_000, testDeadline)
 
@@ -688,15 +688,15 @@ func TestReceiveBuffer_GapSkip_FilledNaturally(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 	rb.markUnreliable(1)
 
-	rb.insert(1, 5, 1_000_000_000, []byte("later"))
+	rb.insert(1, 5, []byte("later"), false)
 	rb.checkGap(1, 1_000_000_000, testDeadline)
 	// Reordered data arrives in time
-	rb.insert(1, 0, 1_000_000_500, []byte("early"))
+	rb.insert(1, 0, []byte("early"), false)
 	rb.checkGap(1, 1_000_000_500, testDeadline)
 
 	assert.Equal(t, []byte("earlylater"), rb.removeOldestInOrder(1))
 	// Gap timer must have been reset, not carried over
-	rb.insert(1, 20, 2_000_000_000, []byte("next"))
+	rb.insert(1, 20, []byte("next"), false)
 	rb.checkGap(1, 2_000_000_000, testDeadline)
 	require.Empty(t, rb.removeOldestInOrder(1), "new gap starts a fresh deadline")
 }
@@ -719,14 +719,14 @@ func TestReceiveBuffer_LateArrival_Counted(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 	rb.markUnreliable(1)
 
-	rb.insert(1, 10, 1_000_000_000, []byte("later"))
+	rb.insert(1, 10, []byte("later"), false)
 	rb.checkGap(1, 1_000_000_000, testDeadline)
 	rb.checkGap(1, 1_000_000_000+testDeadline+1, testDeadline) // skips [0,10)
 
 	// The lost packet finally arrives - too late
-	status := rb.insert(1, 0, 2_000_000_000, []byte("0123456789"))
+	status := rb.insert(1, 0, []byte("0123456789"), false)
 
-	assert.Equal(t, rcvInsertDuplicate, status)
+	assert.True(t, status)
 	st := rb.stats(1)
 	packets, bytes := st.latePackets, st.lateBytes
 	assert.Equal(t, uint64(1), packets)
@@ -739,12 +739,12 @@ func TestReceiveBuffer_LateArrival_AnyBelowLineCounts(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 	rb.markUnreliable(1)
 
-	rb.insert(1, 4, 1_000_000_000, []byte("data"))
+	rb.insert(1, 4, []byte("data"), false)
 	rb.checkGap(1, 1_000_000_000, testDeadline)
 	rb.checkGap(1, 1_000_000_000+testDeadline+1, testDeadline)
 	rb.removeOldestInOrder(1)
 
-	rb.insert(1, 0, 2_000_000_000, []byte("lost"))
+	rb.insert(1, 0, []byte("lost"), false)
 
 	st := rb.stats(1)
 	packets, bytes := st.latePackets, st.lateBytes
@@ -752,9 +752,9 @@ func TestReceiveBuffer_LateArrival_AnyBelowLineCounts(t *testing.T) {
 	assert.Equal(t, uint64(4), bytes)
 
 	// A reliable stream keeps no such count: below the line is a retransmit.
-	rb.insert(2, 0, 0, []byte("ab"))
+	rb.insert(2, 0, []byte("ab"), false)
 	rb.removeOldestInOrder(2)
-	rb.insert(2, 0, 0, []byte("ab"))
+	rb.insert(2, 0, []byte("ab"), false)
 	packets = rb.stats(2).latePackets
 	assert.Equal(t, uint64(0), packets)
 }
@@ -768,12 +768,12 @@ func TestReceiveBuffer_Insert_StraddlesSkippedBoundary(t *testing.T) {
 	rb.markUnreliable(1)
 
 	// Data at 10 arrives, gap [0,10) expires and is skipped
-	rb.insert(1, 10, 1_000_000_000, []byte("world"))
+	rb.insert(1, 10, []byte("world"), false)
 	rb.checkGap(1, 1_000_000_000, testDeadline)
 	rb.checkGap(1, 1_000_000_000+testDeadline+1, testDeadline)
 
 	// The lost packet arrives late, straddling the skipped boundary [8,12)
-	rb.insert(1, 8, 2_000_000_000, []byte("XXwo"))
+	rb.insert(1, 8, []byte("XXwo"), false)
 
 	// Delivery must not be blocked by a segment stored below nextInOrder
 	assert.Equal(t, []byte("world"), rb.removeOldestInOrder(1))
@@ -785,13 +785,13 @@ func TestReceiveBuffer_Insert_StraddlesSkippedBoundary(t *testing.T) {
 
 func TestReceiveBuffer_Insert_StraddlesDelivered_Trimmed(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCD"))
+	rb.insert(1, 0, []byte("ABCD"), false)
 	rb.removeOldestInOrder(1) // nextInOrder = 4
 
 	// Segment [2,6): prefix [2,4) already delivered, suffix [4,6) is new
-	status := rb.insert(1, 2, 0, []byte("CDEF"))
+	status := rb.insert(1, 2, []byte("CDEF"), false)
 
-	assert.Equal(t, rcvInsertOk, status)
+	assert.True(t, status)
 	assert.Equal(t, []byte("EF"), rb.removeOldestInOrder(1))
 }
 
@@ -803,13 +803,13 @@ func TestReceiveBuffer_Insert_InOrderAcceptedWhenFull(t *testing.T) {
 	rb := newReceiveBuffer(10)
 
 	// Fill the buffer with an out-of-order segment (gap at [0,5))
-	rb.insert(1, 5, 0, []byte("ABCDEFGHIJ")) // 10 bytes at offset 5, buffer now full
+	rb.insert(1, 5, []byte("ABCDEFGHIJ"), false) // 10 bytes at offset 5, buffer now full
 	assert.Equal(t, 10, rb.len)
 
 	// The in-order gap-filler must be accepted despite the buffer being full,
 	// otherwise the stream deadlocks
-	status := rb.insert(1, 0, 0, []byte("12345"))
-	assert.Equal(t, rcvInsertOk, status)
+	status := rb.insert(1, 0, []byte("12345"), false)
+	assert.True(t, status)
 
 	// It advances delivery, and reading drains everything
 	assert.Equal(t, []byte("12345ABCDEFGHIJ"), rb.removeOldestInOrder(1))
@@ -817,11 +817,11 @@ func TestReceiveBuffer_Insert_InOrderAcceptedWhenFull(t *testing.T) {
 
 func TestReceiveBuffer_Insert_OutOfOrderRejectedWhenFull(t *testing.T) {
 	rb := newReceiveBuffer(10)
-	rb.insert(1, 5, 0, []byte("ABCDEFGHIJ")) // full
+	rb.insert(1, 5, []byte("ABCDEFGHIJ"), false) // full
 
 	// A further out-of-order segment is still rejected
-	status := rb.insert(1, 20, 0, []byte("XX"))
-	assert.Equal(t, rcvInsertBufferFull, status)
+	status := rb.insert(1, 20, []byte("XX"), false)
+	assert.False(t, status)
 }
 
 // =============================================================================
@@ -832,19 +832,19 @@ func TestReceiveBuffer_BytesReceived_CountsOutOfOrder(t *testing.T) {
 	rb := newReceiveBuffer(1000)
 
 	// Out-of-order segment: nothing is deliverable yet, but it did arrive.
-	rb.insert(1, 10, 0, []byte("later"))
+	rb.insert(1, 10, []byte("later"), false)
 	assert.Equal(t, uint64(5), rb.bytesReceived())
 	assert.Nil(t, rb.removeOldestInOrder(1))
 
 	// Filling the gap adds its own bytes, it does not re-count the tail.
-	rb.insert(1, 0, 0, []byte("0123456789"))
+	rb.insert(1, 0, []byte("0123456789"), false)
 	assert.Equal(t, uint64(15), rb.bytesReceived())
 	assert.Equal(t, []byte("0123456789later"), rb.removeOldestInOrder(1))
 }
 
 func TestReceiveBuffer_BytesReceived_SurvivesDelivery(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("data"))
+	rb.insert(1, 0, []byte("data"), false)
 	rb.removeOldestInOrder(1)
 
 	// Draining to the application must not undo the count.
@@ -854,16 +854,16 @@ func TestReceiveBuffer_BytesReceived_SurvivesDelivery(t *testing.T) {
 
 func TestReceiveBuffer_BytesReceived_IgnoresDuplicates(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCD"))
-	rb.insert(1, 0, 0, []byte("ABCD"))
+	rb.insert(1, 0, []byte("ABCD"), false)
+	rb.insert(1, 0, []byte("ABCD"), false)
 
 	assert.Equal(t, uint64(4), rb.bytesReceived())
 }
 
 func TestReceiveBuffer_BytesReceived_CountsStoredBytes(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCD"))
-	rb.insert(1, 2, 0, []byte("CDEF"))
+	rb.insert(1, 0, []byte("ABCD"), false)
+	rb.insert(1, 2, []byte("CDEF"), false)
 
 	assert.Equal(t, uint64(8), rb.bytesReceived())
 	assert.Equal(t, []byte("ABCDEF"), rb.removeOldestInOrder(1))
@@ -871,15 +871,15 @@ func TestReceiveBuffer_BytesReceived_CountsStoredBytes(t *testing.T) {
 
 func TestReceiveBuffer_BytesReceived_ExcludesAlreadyDelivered(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("ABCD"))
+	rb.insert(1, 0, []byte("ABCD"), false)
 	rb.removeOldestInOrder(1)
 
 	// A retransmit of delivered data is dropped, not counted.
-	rb.insert(1, 0, 0, []byte("ABCD"))
+	rb.insert(1, 0, []byte("ABCD"), false)
 	assert.Equal(t, uint64(4), rb.bytesReceived())
 
 	// A partial retransmit contributes only the part past nextInOrder.
-	rb.insert(1, 2, 0, []byte("CDEF"))
+	rb.insert(1, 2, []byte("CDEF"), false)
 	assert.Equal(t, uint64(6), rb.bytesReceived())
 }
 
@@ -887,8 +887,8 @@ func TestReceiveBuffer_BytesReceived_ExcludesAlreadyDelivered(t *testing.T) {
 // counter sits on the receiver and not on the per-stream reassembly buffer.
 func TestReceiveBuffer_BytesReceived_SpansStreams(t *testing.T) {
 	rb := newReceiveBuffer(1000)
-	rb.insert(1, 0, 0, []byte("aaa"))
-	rb.insert(2, 0, 0, []byte("bbbb"))
+	rb.insert(1, 0, []byte("aaa"), false)
+	rb.insert(2, 0, []byte("bbbb"), false)
 	assert.Equal(t, uint64(7), rb.bytesReceived())
 
 	rb.removeStream(1)

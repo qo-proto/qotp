@@ -19,6 +19,9 @@ var (
 	pktInfoV6 = [3]int{windows.IPPROTO_IPV6, windows.IPV6_PKTINFO, 1}
 )
 
+// errMsgSize is a packet the socket refuses as too big (see tooBigError)
+const errMsgSize = windows.WSAEMSGSIZE
+
 func setsockoptInt(fd uintptr, level, opt, value int) error {
 	return windows.SetsockoptInt(windows.Handle(fd), level, opt, value)
 }

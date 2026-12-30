@@ -54,10 +54,10 @@ func TestDNS_Parsing(t *testing.T) {
 	b64 := dnsEncoding.EncodeToString(id[:])
 
 	ok := []string{
-		"v=qotp1; id=" + b64,
-		"v=qotp1;id=" + b64,
-		" v=qotp1 ; x=future ; id = " + b64 + " ;",
-		"v=qotp1; id=" + b64[:20] + " " + b64[20:], // split by a provider
+		"v=qotp0; id=" + b64,
+		"v=qotp0;id=" + b64,
+		" v=qotp0 ; x=future ; id = " + b64 + " ;",
+		"v=qotp0; id=" + b64[:20] + " " + b64[20:], // split by a provider
 	}
 	for _, txt := range ok {
 		got, err := dnsID([]string{txt})
@@ -68,10 +68,10 @@ func TestDNS_Parsing(t *testing.T) {
 	other := newTestListener(prvIdBob, prvSigBob).PubKeyHash()
 	bad := [][]string{
 		{DNSRecord(id), DNSRecordBinary(other)}, // two IDs: which one?
-		{"v=qotp1"},                             // no ID
-		{"v=qotp1; id=" + b64[:42]},             // too short
-		{"v=qotp1; id=" + b64 + "="},            // padded
-		{"v=qotp1; id=" + b64[:42] + "+"},       // standard base64, not base64url
+		{"v=qotp0"},                             // no ID
+		{"v=qotp0; id=" + b64[:42]},             // too short
+		{"v=qotp0; id=" + b64 + "="},            // padded
+		{"v=qotp0; id=" + b64[:42] + "+"},       // standard base64, not base64url
 		{DNSRecordBinary(id)[:36]},              // binary, a byte short
 	}
 	for _, txts := range bad {

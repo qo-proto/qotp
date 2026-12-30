@@ -1,6 +1,7 @@
 package qotp
 
 import (
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -902,8 +903,31 @@ func TestSendBuffer_CheckStreamFullyAcked_FullyAcked(t *testing.T) {
 	sb.queueData(1, []byte("test"))
 	sb.close(1)
 	sb.readyToSend(1, nil, 1000, true)
-	sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4}, 0, 0, 0, 0)
+	sb.acknowledgeRange(&ack{streamId: 1, offset: 0, len: 4, isClose: true}, 0, 0, 0, 0)
 
+	assert.True(t, sb.checkStreamFullyAcked(1))
+}
+
+// A ping that was given up leaves its offset to the close behind it: its late
+// ACK acknowledges nothing any more, only a FIN_ACK does
+func TestSendBuffer_CloseNeedsFinAck(t *testing.T) {
+	sb := newSendBuffer(1000)
+	sb.queuePing(1)
+	_, offset, _ := sb.readyToSend(1, nil, 1000, true)
+	sb.markSent(1, offset, 0, 40, 1, ackState{})
+	sb.drainExpiredBestEffort(1, 100, 1000)
+	sb.close(1)
+	data, closeOffset, isClose := sb.readyToSend(1, nil, 1000, true)
+	assert.True(t, isClose)
+	assert.Empty(t, data)
+	assert.Equal(t, offset, closeOffset)
+
+	pkt, _, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: offset}, 0, 0, 0, 2000)
+	assert.Nil(t, pkt)
+	assert.False(t, sb.checkStreamFullyAcked(1), "the ping's ACK is not the close's")
+
+	pkt, _, _ = sb.acknowledgeRange(&ack{streamId: 1, offset: offset, isClose: true}, 0, 0, 0, 3000)
+	assert.NotNil(t, pkt)
 	assert.True(t, sb.checkStreamFullyAcked(1))
 }
 
@@ -1607,4 +1631,181 @@ func TestSendBuffer_Retransmit_WindowClosedBudget(t *testing.T) {
 	d, _, _, _, err = sb.readyToRetransmit(1, nil, mtu10, mtu10, 1000, 0, 0, now, 9)
 	assert.NoError(t, err)
 	assert.Nil(t, d, "30 does not fit in 9 bytes")
+}
+
+// =============================================================================
+// THE TWO LISTS OF PACKETS IN FLIGHT
+// =============================================================================
+
+// A packet sent again for the fifth time goes behind the others of the last
+// generation, but its data is still the lowest that is missing
+func TestSendBuffer_GetOffsetAcked_LastGeneration(t *testing.T) {
+	sb := newSendBuffer(1 << 20)
+	sb.lastAckNano = 1 // the peer has answered before: no giving up
+	sb.queueData(0, make([]byte, 2000))
+	now := uint64(secondNano)
+	for range 2 {
+		_, offset, _ := sb.readyToSend(0, nil, 1040, true)
+		sb.markSent(0, offset, 1000, 1000, now, ackState{})
+		now += msNano
+	}
+	for i := range 20 {
+		now += 20 * secondNano
+		_, offset, _, _, err := sb.readyToRetransmit(0, nil, 1040, 1040, 100*msNano, 0, 0, now, -1)
+		assert.NoError(t, err)
+		sb.markSent(0, offset, 1000, 1000, now, ackState{})
+		assert.Equal(t, uint64(0), sb.getOffsetAcked(0), "nothing is acknowledged after %d retransmits", i+1)
+	}
+	sb.acknowledgeRange(&ack{offset: 1000, len: 1000}, 0, 0, 0, now)
+	assert.Equal(t, uint64(0), sb.getOffsetAcked(0), "the first packet is still missing")
+	sb.acknowledgeRange(&ack{offset: 0, len: 1000}, 0, 0, 0, now)
+	assert.Equal(t, uint64(2000), sb.getOffsetAcked(0))
+}
+
+// checkInFlight: the two lists hold the same packets, each in its order
+func checkInFlight(t *testing.T, sb *sender) {
+	t.Helper()
+	size := 0
+	for id, stream := range sb.streams {
+		size += len(stream.queuedData)
+		n := 0
+		for g, m := range stream.inFlight {
+			last := uint64(0)
+			for k, p, ok := m.first(); ok; k, p, ok = m.next(k) {
+				n++
+				size += len(p.data)
+				same, _ := stream.byOffset.get(k)
+				if same != p || p.generation() != g || len(p.data) != int(uint16(k)) {
+					t.Fatalf("stream %d, generation %d: packet %d is not the same in both lists", id, g, k.offset())
+				}
+				if p.sentTimeNano != 0 { // 0: refused by the socket
+					if p.sentTimeNano < last {
+						t.Fatalf("stream %d, generation %d is not in send order", id, g)
+					}
+					last = p.sentTimeNano
+				}
+			}
+		}
+		if n != stream.byOffset.size() {
+			t.Fatalf("stream %d: %d packets in send order, %d in offset order", id, n, stream.byOffset.size())
+		}
+		end := uint64(0)
+		for k, _, ok := stream.byOffset.first(); ok; k, _, ok = stream.byOffset.next(k) {
+			if k.offset() < end {
+				t.Fatalf("stream %d is not in offset order at %d", id, k.offset())
+			}
+			end = k.offset() + uint64(uint16(k))
+		}
+	}
+	if size != sb.size {
+		t.Fatalf("size is %d, but the packets and the queue have %d", sb.size, size)
+	}
+}
+
+// Whatever happens to packets, in any order, the two lists stay in step, and
+// the walks that stop early find what a walk over every packet finds
+func TestSendBuffer_InFlight_Random(t *testing.T) {
+	lost, retired, splits, refused, repeated := 0, 0, 0, 0, 0
+	for seed := range uint64(150) {
+		r := rand.New(rand.NewPCG(seed, 7))
+		sb := newSendBuffer(1 << 20)
+		sb.lastAckNano = 1
+		now, window := uint64(secondNano), uint64(r.IntN(30_000))
+		var old []packetKey // acknowledged before
+		for range 300 {
+			now += uint64(1 + r.IntN(3000))
+			id := uint32(r.IntN(2))
+			switch op := r.IntN(100); {
+			case op < 50: // send
+				if r.IntN(20) == 0 {
+					sb.queuePing(id)
+				}
+				sb.queueData(id, make([]byte, 1+r.IntN(1000)))
+				d, offset, _ := sb.readyToSend(id, nil, 1040, r.IntN(8) > 0)
+				if d == nil {
+					continue
+				}
+				sb.markSent(id, offset, uint16(len(d)), uint16(len(d)+40), now, ackState{})
+				if r.IntN(25) == 0 {
+					sb.markRefused(id, offset, uint16(len(d)))
+					refused++
+				}
+			case op < 65: // send again, now and then in smaller packets
+				mtu := 1040 - r.IntN(2)*600
+				before := 0
+				if s := sb.streams[id]; s != nil {
+					before = s.byOffset.size()
+				}
+				if d, offset, _, _, err := sb.readyToRetransmit(id, nil, mtu, mtu, 20_000, 0, 0, now, -1); err == nil && d != nil {
+					sb.markSent(id, offset, uint16(len(d)), uint16(len(d)+40), now, ackState{})
+					splits += sb.streams[id].byOffset.size() - before
+				}
+			case op < 68:
+				sb.drainExpiredBestEffort(id, 20_000, now)
+			default: // an ACK, some for a packet that is gone
+				stream := sb.streams[id]
+				if stream == nil || stream.byOffset.size() == 0 {
+					continue
+				}
+				key, _, _ := stream.byOffset.first()
+				for range r.IntN(stream.byOffset.size()) {
+					key, _, _ = stream.byOffset.next(key)
+				}
+				if len(old) > 0 && r.IntN(6) == 0 {
+					key = old[r.IntN(len(old))]
+					repeated++
+				}
+				old = append(old, key)
+				a := &ack{streamId: id, offset: key.offset(), len: uint16(key), run: uint64(r.IntN(2) * r.IntN(4000))}
+
+				// What a walk over every packet finds: first the run, then,
+				// for an original, the older ones that it has overtaken
+				wantRetired, wantLost, wantGap := 0, 0, map[*sendPacket]uint8{}
+				gone := map[*sendPacket]bool{}
+				_, inFlight := stream.byOffset.get(key)
+				for k, p, ok := stream.byOffset.first(); ok; k, p, ok = stream.byOffset.next(k) {
+					end := k.offset() + uint64(uint16(k))
+					if inFlight && a.run > 0 && uint16(k) > 0 && end <= a.offset && k.offset()+a.run >= a.offset {
+						gone[p] = true
+						wantRetired++
+					}
+				}
+				if pkt, ok := stream.inFlight[0].get(key); ok {
+					for sid, s := range sb.streams {
+						for k, p, ok := s.inFlight[0].first(); ok; k, p, ok = s.inFlight[0].next(k) {
+							if sid == id && k == key || sid != id && p.sentTimeNano >= pkt.sentTimeNano {
+								break
+							}
+							if gone[p] {
+								continue
+							}
+							gap := p.ackGap
+							if p.needsReTx && gap < fastRetxThreshold && (gap < fastRetxThreshold-1 || pkt.sentTimeNano >= p.sentTimeNano+window) {
+								if gap++; gap == fastRetxThreshold && !p.mtuProbe && p.sentTimeNano > 0 {
+									wantLost++
+								}
+							}
+							wantGap[p] = gap
+						}
+					}
+				}
+
+				_, gotLost, gotRetired := sb.acknowledgeRange(a, 0, window, 0, now)
+				if gotLost != wantLost || len(gotRetired) != wantRetired {
+					t.Fatalf("seed %d: %d lost and %d retired, a full walk finds %d and %d", seed, gotLost, len(gotRetired), wantLost, wantRetired)
+				}
+				for p, gap := range wantGap {
+					if p.ackGap != gap {
+						t.Fatalf("seed %d: a packet was overtaken %d times, a full walk finds %d", seed, p.ackGap, gap)
+					}
+				}
+				lost, retired = lost+gotLost, retired+len(gotRetired)
+			}
+			checkInFlight(t, sb)
+		}
+	}
+	t.Logf("lost %d, retired by a run %d, split %d, refused %d, acknowledged again %d", lost, retired, splits, refused, repeated)
+	for _, n := range []int{lost, retired, splits, refused, repeated} {
+		assert.Greater(t, n, 50, "the test has to reach every case")
+	}
 }

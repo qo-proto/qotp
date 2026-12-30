@@ -31,22 +31,25 @@ type handshake struct {
 	// ctIdRcv and the hash of our signing key, sent in InitReqIdRcv and
 	// InitCtIdRcv
 	ctIdRcv []byte
+	ctSent  bool           // InitReqIdRcv has gone out with ctIdRcv: Rcv can confirm with its reply
 	idRcv   [hashSize]byte // Rcv's ID
 }
 
-// takeCt opens the ciphertext of a Ct reply and makes its part. Each Ct
-// reply brings the hash of Rcv's signing key, and each part binds it: one
-// that differs from the hash already taken is not Rcv's.
+// takeCt opens the ciphertext of a Ct reply and makes its part. InitCtIdSnd
+// brings the hash of Rcv's signing key behind the ciphertext, and its part
+// binds it: one that differs from the hash known at the dial is not Rcv's.
 func (h *handshake) takeCt(prvKey hpke.PrivateKey, pubKey, value []byte) ([]byte, error) {
-	hashSig := value[ctSize:]
-	if h.hashSigRcv != nil && !bytes.Equal(hashSig, h.hashSigRcv) {
-		return nil, errors.New("signing key hash differs from the one taken")
+	hashSig := value[ctSize:] // none in InitCtEp
+	if len(hashSig) > 0 && h.hashSigRcv != nil && !bytes.Equal(hashSig, h.hashSigRcv) {
+		return nil, errors.New("signing key hash differs from the one known")
 	}
 	secret, err := open(prvKey, value[:ctSize])
 	if err != nil {
 		return nil, err
 	}
-	h.hashSigRcv = bytes.Clone(hashSig)
+	if len(hashSig) > 0 {
+		h.hashSigRcv = bytes.Clone(hashSig)
+	}
 	return part(secret, pubKey, value), nil
 }
 
@@ -105,7 +108,7 @@ type connPhase int
 const (
 	phaseInit      connPhase = iota // the session key is not known yet
 	phaseKeyed                      // Snd: session key derived, Rcv has yet to prove that it holds it
-	phaseConfirmed                  // Snd: Rcv has proven it, and has yet to answer InitCtIdRcv
+	phaseConfirmed                  // Snd: Rcv has proven it with its confirmation, and has yet to answer a packet of Snd's
 	phaseReady                      // the peer has proven that it holds the session key
 )
 
@@ -157,8 +160,6 @@ type Conn struct {
 	// The congestion window has held back new data since the last data
 	// packet went out (see encodeAndWrite)
 	heldByWindow bool
-	// Whether to ask the peer to hold its ACKs
-	ackPath ackPath
 
 	// When the last receive-window probe went out; reset when the window
 	// opens so a fresh block probes at once
@@ -180,19 +181,25 @@ type Conn struct {
 	rcvSnHigh uint64
 
 	lastReadTimeNano uint64
+	// Since when the connection has had no streams, 0 while it has one (see
+	// flushFinished)
+	finishedNano uint64
 
 	// Acked payload bytes in any order; unlike the contiguous acked offset
 	// this does not freeze at head-of-line holes. Read by user goroutines.
 	deliveredBytes atomic.Uint64
 
 	mtu int // current max UDP payload
-	// True until the peer is known to have our maxPayload: it has
+	// The largest UDP payload the path takes, once the socket has refused a
+	// larger one (see limitMTU); 0 until then
+	pathMaxPU int
+	// True until the peer is known to have our maxPU: it has
 	// acknowledged a packet that carried it, or, for Snd, answered
-	// InitCtIdRcv. Until then every packet that can carry it does, as any
-	// of them may be the first to arrive: every packet with a stream header
-	// except a close (see streamMaxPayload). Those are also the packets
-	// that are acknowledged, so the answer is never left open.
-	maxPayloadDue bool
+	// InitCtIdRcv. Until then every packet carries it, an ACK alone too, as
+	// any of them may be the first to arrive. Only a packet with a stream
+	// header is acknowledged, so while the value is due an ACK goes out
+	// with one (see sendControlPacket), and the answer is never left open.
+	maxPUDue bool
 	// Largest wire size an ACK for a first transmission has proven; an ACK
 	// for a retransmit could answer either send
 	mtuConfirmed  int
@@ -245,6 +252,12 @@ func (c *Conn) closeError() error {
 		return *err
 	}
 	return nil
+}
+
+// wakeLoop ends the loop's wait for a packet, so that Flush sends what a user
+// goroutine has just queued. An error is a socket that is closed.
+func (c *Conn) wakeLoop() error {
+	return c.listener.localConn.TimeoutReadNow()
 }
 
 func (c *Conn) closeAllStreams() {
@@ -301,14 +314,29 @@ func (c *Conn) onProbeLost(overtaken bool) {
 	}
 }
 
-// negotiateMTU runs on every packet that carries the peer's maxPayload; a
+// negotiateMTU runs on every packet that carries the peer's maxPU; a
 // downgrade is permanent because the path, not the peer's advertisement,
 // decided it
-func (c *Conn) negotiateMTU(remoteMaxPayload uint16) {
+func (c *Conn) negotiateMTU(remoteMaxPU uint16) {
 	if c.mtuDowngraded {
 		return
 	}
-	c.mtu = max(min(c.listener.maxPayload, int(remoteMaxPayload)), conservativeMTU)
+	c.mtu = max(min(c.listener.maxPU, int(remoteMaxPU)), conservativeMTU)
+	if c.pathMaxPU != 0 {
+		c.mtu = min(c.mtu, c.pathMaxPU)
+	}
+}
+
+// limitMTU lowers the MTU to what the path takes: the socket has refused a
+// larger packet, which is certain, unlike a loss. maxPU is what the system
+// says fits, 0 if it cannot tell. It knows the path only as far as routers
+// have reported, so the size is probed like the negotiated one.
+func (c *Conn) limitMTU(maxPU int) {
+	c.pathMaxPU = max(maxPU, conservativeMTU)
+	slog.Info("packet too big for the path; MTU lowered", "was", c.mtu, "now", min(c.mtu, c.pathMaxPU))
+	c.mtu = min(c.mtu, c.pathMaxPU)
+	c.mtuConfirmed = min(c.mtuConfirmed, conservativeMTU)
+	c.mtuProbeFails = 0
 }
 
 // =============================================================================
@@ -384,21 +412,22 @@ func (l *Listener) answerRequest(encData []byte, rAddr netip.AddrPort, msgType c
 		}
 	} else {
 		// The key and the ciphertext are needed here and never again: what
-		// the session key takes of them is in the part. The ciphertext goes
-		// with the hash of our signing key, which Snd needs for our ID.
+		// the session key takes of them is in the part. The ciphertext for
+		// Snd's identity key goes with the hash of our signing key, which
+		// Snd needs for our ID.
 		ct, secret, err := seal(value)
 		if err != nil {
 			return nil, fmt.Errorf("handshake request %d: %w", msgType, err)
 		}
-		ctValue := append(ct, l.identity[pubKeySize:]...)
 		replyType := initCtEp
 		if msgType == initKeyEp {
-			h.partsEp = append(h.partsEp, part(secret, value, ctValue))
+			h.partsEp = append(h.partsEp, part(secret, value, ct))
 		} else {
-			h.partsIdSnd = append(h.partsIdSnd, idPart{part(secret, value, ctValue), sha3.Sum256(value)})
+			ct = append(ct, l.identity[pubKeySize:]...)
+			h.partsIdSnd = append(h.partsIdSnd, idPart{part(secret, value, ct), sha3.Sum256(value)})
 			replyType = initCtIdSnd
 		}
-		replies = append(replies, encodeInit(replyType, connId, ctValue))
+		replies = append(replies, encodeInit(replyType, connId, ct))
 	}
 	h.lastNano = nowNano
 	l.keepHalfOpen(connId, h)
@@ -419,11 +448,11 @@ func (l *Listener) answerRequest(encData []byte, rAddr netip.AddrPort, msgType c
 }
 
 // finishHandshake is Rcv's side of the third flight. InitCtIdRcv brings the
-// last ciphertext, unless InitReqIdRcv brought it already; then a Data packet
-// that overtook InitCtIdRcv does as well. Either is sealed under the session
-// key: if it opens, Snd holds both its private keys and received our
-// ciphertexts at the address the handshake belongs to. Its identity and its
-// address are real, and only now does it get a connection.
+// last ciphertext, unless InitReqIdRcv brought it already; then Snd, once it
+// has our confirmation, sends a Data packet instead. Either is sealed under
+// the session key: if it opens, Snd holds both its private keys and received
+// our ciphertexts at the address the handshake belongs to. Its identity and
+// its address are real, and only now does it get a connection.
 func (l *Listener) finishHandshake(encData []byte, rAddr netip.AddrPort, msgType cryptoMsgType, nowNano uint64) (*Conn, []byte, uint64, error) {
 	connId := binary.LittleEndian.Uint64(encData[headerSize:])
 	h, exists := l.halfOpen.get(connId)
@@ -548,6 +577,12 @@ func (c *Conn) decodeReply(encData []byte, msgType cryptoMsgType, nowNano uint64
 		c.setSessionKey(sessionKey(hs.partEp, hs.partIdSnd, hs.partIdRcv))
 		c.phase = phaseKeyed
 		c.initSendCount = 0 // the next flight is due now, with its own retries
+		if hs.ctSent {
+			// Rcv has the last ciphertext from InitReqIdRcv and confirms
+			// with its reply, so InitCtIdRcv would only bring it again. It
+			// waits as a retry does, for a confirmation that does not come.
+			c.initSendCount, c.initLastSentNano = 1, nowNano
+		}
 	}
 	return nil
 }
@@ -612,8 +647,13 @@ func (c *Conn) decode(encData []byte, msgType cryptoMsgType) ([]byte, uint64, er
 			return nil, 0, nil
 		}
 		if c.phase != phaseReady {
+			if c.phase == phaseKeyed {
+				// Rcv has opened InitCtIdRcv, which carried it and is not
+				// acknowledged. After a confirmation Snd sends Data
+				// packets, and their acknowledgement tells.
+				c.maxPUDue = false
+			}
 			c.ready(c.hs.idRcv)
-			c.maxPayloadDue = false // Rcv has opened a packet that carried it
 		}
 		return payload, sn + 1, nil
 	}
@@ -677,8 +717,8 @@ func (c *Conn) checkRetransmit(pkt *sendPacket, own bool, nowNano uint64) {
 // processIncomingPayload applies a decoded payload. userData is nil for an
 // ACK-only packet, empty for a ping, and the data otherwise.
 func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint64, nowNano uint64) *Stream {
-	if p.maxPayload > 0 {
-		c.negotiateMTU(p.maxPayload)
+	if p.maxPU > 0 {
+		c.negotiateMTU(p.maxPU)
 	}
 	// Only the newest packet's window: an older one is a stale snapshot
 	if sn >= c.rcvSnHigh {
@@ -695,9 +735,6 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 		// Packets the run shows received, whose own ACK was lost or is late:
 		// delivered, and growth, but no RTT and no rate sample
 		for _, pkt := range retired {
-			if !pkt.isClose {
-				c.maxPayloadDue = false
-			}
 			c.dataInFlight -= len(pkt.data)
 			c.deliveredBytes.Add(uint64(len(pkt.data)))
 			c.acked.bytes += uint64(pkt.wireLen)
@@ -705,15 +742,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 			c.observeMTU(pkt)
 			c.checkRetransmit(pkt, false, nowNano)
 		}
-		if len(retired) > 0 {
-			if ackStream := c.getOrCreateStream(p.ack.streamId); ackStream != nil && !ackStream.sndClosed.Load() && c.snd.checkStreamFullyAcked(p.ack.streamId) {
-				ackStream.sndClosed.Store(true)
-			}
-		}
 		if ackedPkt != nil {
-			if !ackedPkt.isClose { // a close does not carry it
-				c.maxPayloadDue = false
-			}
 			c.inFlight = uint64(max(c.dataInFlight, 0))
 			c.dataInFlight -= int(p.ack.len)
 			c.deliveredBytes.Add(uint64(p.ack.len))
@@ -730,11 +759,15 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 			// Karn: an ACK for retransmitted data is ambiguous, never measure it
 			if ackedPkt.sentCount == 0 && nowNano > ackedPkt.sentTimeNano {
 				c.updateMeasurements(nowNano-ackedPkt.sentTimeNano, ackedPkt, nowNano)
-				c.ackPath.observe(p.ack.time, nowNano-ackedPkt.sentTimeNano, c.rttMinNano, c.srtt, nowNano)
 			}
 			c.observeMTU(ackedPkt)
-			if ackStream := c.getOrCreateStream(p.ack.streamId); ackStream != nil && !ackStream.sndClosed.Load() && c.snd.checkStreamFullyAcked(p.ack.streamId) {
-				ackStream.sndClosed.Store(true)
+		}
+		if ackedPkt != nil || len(retired) > 0 {
+			// A packet of ours arrived: it has a stream header, and with it
+			// our maxPU for as long as that was due
+			c.maxPUDue = false
+			if ackStream := c.getOrCreateStream(p.ack.streamId); ackStream != nil {
+				c.closeSndIfAcked(ackStream)
 			}
 		}
 	}
@@ -747,7 +780,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	if s == nil {
 		// Finished stream, peer still sending: ACK so it stops
 		if c.rcv.isFinished(p.streamId) {
-			c.rcv.queueAck(p.streamId, p.streamOffset, uint16(len(userData)))
+			c.rcv.queueAck(p.streamId, p.streamOffset, uint16(len(userData)), p.isClose)
 		}
 		return nil
 	}
@@ -757,13 +790,12 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	}
 
 	if len(userData) > 0 {
-		c.rcv.holdWanted.Store(p.holdAcks)
-		if c.rcv.insert(s.streamID, p.streamOffset, nowNano, userData) == rcvInsertBufferFull {
+		if !c.rcv.insert(s.streamID, p.streamOffset, userData, p.isClose) {
 			c.rwndAnnounceDue = true
 		}
 		c.rcv.checkGap(s.streamID, nowNano, s.gapTimeoutNano.Load())
 	} else { // ping or close: still ACKed
-		c.rcv.queueAck(s.streamID, p.streamOffset, 0)
+		c.rcv.queueAck(s.streamID, p.streamOffset, 0, p.isClose)
 	}
 
 	if p.isClose {
@@ -774,11 +806,16 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	if !s.rcvClosed.Load() && c.rcv.isReadyToClose(s.streamID) {
 		s.rcvClosed.Store(true)
 	}
+	c.closeSndIfAcked(s)
+	return s
+}
+
+// closeSndIfAcked marks the send direction done once the close and
+// everything before it are acknowledged
+func (c *Conn) closeSndIfAcked(s *Stream) {
 	if !s.sndClosed.Load() && c.snd.checkStreamFullyAcked(s.streamID) {
 		s.sndClosed.Store(true)
 	}
-
-	return s
 }
 
 // =============================================================================
@@ -796,26 +833,18 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	// by its confirmation or its answer to InitCtIdRcv: the replies are
 	// unsealed, so until then the key may be shared with an attacker who
 	// replaced them, and data sealed under it would be read by whoever later
-	// steals Rcv's identity key.
+	// steals Rcv's identity key. After the confirmation Snd's Data packets
+	// are its part of the handshake (see below).
 	idleNano := minDeadline // how long to wait when there is nothing to send
-	if c.phase != phaseReady {
+	if c.phase < phaseConfirmed {
 		dueNano, err := c.flushHandshake(s, nowNano)
 		if err != nil {
 			return 0, 0, err
 		}
-		if c.phase != phaseConfirmed {
-			return 0, min(idleNano, dueNano), nil
-		}
-		if dueNano == 0 {
-			return 0, 0, nil // sent: come back at once for the data behind it
-		}
-		idleNano = min(idleNano, dueNano)
+		return 0, min(idleNano, dueNano), nil
 	}
 
-	ack := c.rcv.getSndAck(nowNano)
-	if w := c.rcv.heldWait(nowNano); w > 0 {
-		idleNano = min(idleNano, w)
-	}
+	ack := c.rcv.getSndAck()
 
 	// Expired best-effort packets are dropped, not retransmitted
 	c.dataInFlight -= c.snd.drainExpiredBestEffort(s.streamID, c.rtoNano(), nowNano)
@@ -836,9 +865,9 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 			sendMtu = c.mtu
 		}
 	}
-	// A packet that still carries our maxPayload has that much less room
-	if c.maxPayloadDue {
-		mtu, sendMtu, probeMtu = mtu-maxPayloadSize, sendMtu-maxPayloadSize, probeMtu-maxPayloadSize
+	// A packet that still carries our maxPU has that much less room
+	if c.maxPUDue {
+		mtu, sendMtu, probeMtu = mtu-maxPUSize, sendMtu-maxPUSize, probeMtu-maxPUSize
 	}
 	if !isBlockedByRwnd {
 		c.rwndProbeNano = 0
@@ -918,8 +947,7 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 	isBlockedByCwnd := c.dataInFlight+c.mtu > int(c.cwnd) && c.dataInFlight > 0
 	if isBlockedByCwnd {
 		c.heldByWindow = true // see encodeAndWrite
-	}
-	if !isBlockedByCwnd {
+	} else {
 		splitData, offset, isClose := c.snd.readyToSend(s.streamID, ack, sendMtu, !s.unreliable.Load())
 		if splitData != nil {
 			n, waitNano, err := c.encodeAndWrite(s, ack, splitData, offset, isClose, nowNano, true)
@@ -934,6 +962,14 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		return c.sendControlPacket(s, ack, nowNano)
 	}
 
+	// Rcv has confirmed, so it holds the last ciphertext, and any packet
+	// with a stream header proves Snd and finishes the handshake there, as
+	// InitCtIdRcv would (see finishHandshake). With no data in flight a
+	// probe does it, retransmitted like data until Rcv answers.
+	if c.phase == phaseConfirmed && c.dataInFlight == 0 && c.snd.trackProbe(s.streamID) {
+		return c.encodeAndWrite(s, nil, []byte{}, c.snd.getSendOffset(s.streamID), false, nowNano, false)
+	}
+
 	// The peer's view of our window is stale: it is blocked on a value that
 	// has since opened, or still sending into a buffer that is full. Any
 	// packet carries the current window, so send one now.
@@ -945,6 +981,28 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 		idleNano = min(idleNano, due-nowNano)
 	}
 	return 0, idleNano, nil
+}
+
+// flushFinished is flushStream for a connection whose streams have all
+// finished. The last ACK may have been lost: the peer then sends its close
+// again, and without an answer it would wait for its read deadline and report
+// a failure. Nothing else is left to send. It returns how long until the next
+// send is due, and false once this has lasted readDeadline: a peer that is
+// still sending by then does not keep the connection.
+func (c *Conn) flushFinished(nowNano uint64) (uint64, bool, error) {
+	if c.finishedNano == 0 {
+		c.finishedNano = nowNano
+	}
+	if nowNano > c.finishedNano+readDeadline {
+		return 0, false, nil
+	}
+	ack := c.rcv.getSndAck()
+	if ack == nil {
+		return minDeadline, true, nil
+	}
+	// An ACK alone names its stream itself: the packet belongs to none
+	_, pacingNano, err := c.encodeAndWrite(&Stream{conn: c}, ack, nil, 0, false, nowNano, false)
+	return pacingNano, true, err
 }
 
 // flushHandshake sends Snd's handshake flight when it is due: at once the
@@ -979,6 +1037,7 @@ func (c *Conn) flushHandshake(s *Stream, nowNano uint64) (uint64, error) {
 		// Asks for Rcv's identity key or, once Snd has it, brings the
 		// ciphertext for it, and Rcv can prove itself a round trip sooner
 		flight = append(flight, encodeInit(initReqIdRcv, c.connId, hs.ctIdRcv))
+		hs.ctSent = hs.ctSent || hs.ctIdRcv != nil
 	} else {
 		// The last ciphertext, sealed under the session key. It carries no
 		// stream data, only the header of the stream the peer answers on:
@@ -1008,28 +1067,31 @@ func (c *Conn) payloadHeader(s *Stream, ack *ack, offset uint64, isClose bool) *
 		rcvWnd:       c.rcv.freeAdvertise(),
 		isClose:      isClose,
 		unreliable:   s.unreliable.Load(),
-		holdAcks:     c.ackPath.hold,
 		ack:          ack,
 		streamId:     s.streamID,
 		streamOffset: offset,
 	}
-	if c.maxPayloadDue {
-		p.maxPayload = uint16(c.listener.maxPayload)
+	if c.maxPUDue {
+		p.maxPU = uint16(c.listener.maxPU)
 	}
 	return p
 }
 
 func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint64, isClose bool, nowNano uint64, trackInFlight bool) (int, uint64, error) {
-	if ack != nil {
-		ack.time = uint16(nowNano >> ackTimeShift)
-	}
 	p := c.payloadHeader(s, ack, offset, isClose)
 	encData, err := c.encode(p, userData, data)
 	if err != nil {
 		return 0, 0, err
 	}
 	err = c.listener.localConn.WriteToUDPAddrPort(encData, c.remoteAddr, c.localAddr, nowNano)
-	if err != nil {
+	// A packet too big for the path is sent again in smaller ones (see
+	// markRefused). One of conservativeMTU cannot be: QOTP needs a path that
+	// carries that much.
+	var tooBig *tooBigError
+	refused := errors.As(err, &tooBig) && len(encData) > conservativeMTU
+	if refused {
+		c.limitMTU(tooBig.maxPU)
+	} else if err != nil {
 		return 0, 0, err
 	}
 
@@ -1041,6 +1103,9 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint6
 	if userData != nil {
 		c.snd.markSent(s.streamID, offset, uint16(len(userData)), uint16(len(encData)), nowNano, c.acked)
 	}
+	if refused {
+		c.snd.markRefused(s.streamID, offset, uint16(len(userData)))
+	}
 
 	c.rwndAnnounceDue = false // every packet carries the window
 
@@ -1051,33 +1116,28 @@ func (c *Conn) encodeAndWrite(s *Stream, ack *ack, userData []byte, offset uint6
 	// wakeup. Credit and debt are both capped at the bucket depth (see
 	// maxBurstLen). A sender held by its window was not late: it is owed
 	// the packet count only, or the window opening sends a burst that a
-	// small shared buffer drops. A packet without stream data, an ACK, takes
-	// its own time and leaves the credit alone: an ACK sent while the window
-	// holds the data back must not spend what the data is owed.
+	// small shared buffer drops.
+	//
+	// A packet without stream data does not move the schedule or spend the
+	// credit: ACKs go at the peer's data rate, and a side that mostly
+	// receives has a send rate estimate from its own few packets, so
+	// charging them would hold its data back for as long as the peer keeps
+	// sending.
 	pacingNano := c.calcPacing(uint64(len(encData)))
-	burst := max(maxBurstLen*pacingNano, maxBurstNano)
-	owed := burst
-	if c.heldByWindow && len(userData) > 0 {
-		owed = maxBurstLen * pacingNano
-		c.heldByWindow = false
-	}
-	floor := uint64(0)
-	if nowNano > owed && len(userData) > 0 {
-		floor = nowNano - owed
-	}
-	// A packet without stream data does not move the schedule: ACKs go at
-	// the peer's data rate, and a side that mostly receives has a send rate
-	// estimate from its own few packets, so charging them would hold its
-	// data back for as long as the peer keeps sending
-	if len(userData) > 0 {
-		c.nextWriteTime = min(max(c.nextWriteTime, floor)+pacingNano, nowNano+burst)
-	}
-
 	dataLen := len(userData)
-	if trackInFlight && dataLen > 0 {
-		c.dataInFlight += dataLen
+	if dataLen > 0 {
+		burst := max(maxBurstLen*pacingNano, maxBurstNano)
+		owed := burst
+		if c.heldByWindow {
+			owed = maxBurstLen * pacingNano
+			c.heldByWindow = false
+		}
+		floor := nowNano - min(owed, nowNano)
+		c.nextWriteTime = min(max(c.nextWriteTime, floor)+pacingNano, nowNano+burst)
+		if trackInFlight {
+			c.dataInFlight += dataLen
+		}
 	}
-
 	return dataLen, pacingNano, nil
 }
 
@@ -1091,9 +1151,10 @@ func (c *Conn) sendControlPacket(s *Stream, ack *ack, nowNano uint64) (int, uint
 	// A receive-only connection never gets an RTT sample, so until the first
 	// one, carry a stream header and track the packet: the peer ACKs any
 	// packet with a stream header. Rides the ACK path because ACKs bypass
-	// the pacing gate. The same while our maxPayload is still due: only a
-	// packet with a stream header can carry it, and tell us that it arrived.
-	if (c.srtt == 0 || c.maxPayloadDue) && c.snd.trackProbe(s.streamID) {
+	// the pacing gate. The same while our maxPU is still due: only a
+	// packet with a stream header is acknowledged, and so tells us that the
+	// value arrived. An ACK that goes alone meanwhile carries it too.
+	if (c.srtt == 0 || c.maxPUDue) && c.snd.trackProbe(s.streamID) {
 		return c.encodeAndWrite(s, ack, []byte{}, offset, false, nowNano, false)
 	}
 	return c.encodeAndWrite(s, ack, nil, offset, false, nowNano, false)

@@ -8,11 +8,13 @@ import (
 // =============================================================================
 // Send buffer - queued data and in-flight packets, with retransmission
 //
-// In-flight packets live in one map per retransmission generation (index =
-// sentCount), each in send order. All packets of a generation share the same
-// backoff, so every map is ordered by expiry and only the heads need
-// checking: a loss burst retransmits one packet per loop iteration instead
-// of stalling behind the just-retransmitted head.
+// An in-flight packet is in two lists of its stream. One is in send order,
+// with a list for each retransmission generation (index = sentCount): all
+// packets of a generation share the same backoff, so each list is ordered by
+// expiry and only the heads need checking. A loss burst then retransmits one
+// packet per loop iteration instead of stalling behind the just-retransmitted
+// head. The other is in offset order, over all generations: its head is where
+// the acknowledged data ends, and what an ACK covers lies together in it.
 // =============================================================================
 
 const sndBufferCapacity = 16 * 1024 * 1024
@@ -89,7 +91,8 @@ func (sb *sender) getOrCreateStream(streamID uint32) *transmitBuffer {
 }
 
 type transmitBuffer struct {
-	inFlight        []*linkedMap[packetKey, *sendPacket] // per generation, index = sentCount
+	inFlight        []*linkedMap[packetKey, *sendPacket] // in send order, per generation, index = sentCount
+	byOffset        *linkedMap[packetKey, *sendPacket]   // the same packets in offset order: a key is offset, then length
 	queuedData      []byte
 	bytesSentOffset uint64
 	pingRequested   bool
@@ -102,27 +105,29 @@ func newStreamSendBuffer() *transmitBuffer {
 	for i := range inFlight {
 		inFlight[i] = newLinkedMap[packetKey, *sendPacket]()
 	}
-	return &transmitBuffer{inFlight: inFlight}
+	return &transmitBuffer{inFlight: inFlight, byOffset: newLinkedMap[packetKey, *sendPacket]()}
 }
 
-// An ACK does not say which generation, so lookups probe all maps
+// generation is the send-order list the packet is in; it stays in the last
+func (p *sendPacket) generation() int { return int(min(p.sentCount, maxRetry)) }
+
+// inFlightAdd appends to both lists: new data has the highest offset. A
+// retransmit moves a packet in the first only, as its offset stays.
+func (t *transmitBuffer) inFlightAdd(key packetKey, pkt *sendPacket) {
+	t.inFlight[pkt.generation()].put(key, pkt)
+	t.byOffset.putOrdered(key, pkt)
+}
 
 func (t *transmitBuffer) inFlightGet(key packetKey) (*sendPacket, bool) {
-	for _, m := range t.inFlight {
-		if pkt, ok := m.get(key); ok {
-			return pkt, true
-		}
-	}
-	return nil, false
+	return t.byOffset.get(key)
 }
 
 func (t *transmitBuffer) inFlightRemove(key packetKey) (*sendPacket, bool) {
-	for _, m := range t.inFlight {
-		if pkt, ok := m.remove(key); ok {
-			return pkt, true
-		}
+	pkt, ok := t.byOffset.remove(key)
+	if ok {
+		t.inFlight[pkt.generation()].remove(key)
 	}
-	return nil, false
+	return pkt, ok
 }
 
 // reserveZeroPayloadKey claims the slot for a zero-payload packet (ping or
@@ -136,18 +141,11 @@ func (t *transmitBuffer) reserveZeroPayloadKey() (packetKey, bool) {
 	if _, exists := t.inFlightGet(key); exists {
 		return 0, false
 	}
-	t.inFlight[0].put(key, &sendPacket{needsReTx: false})
+	t.inFlightAdd(key, &sendPacket{})
 	return key, true
 }
 
-func (t *transmitBuffer) inFlightAny() bool {
-	for _, m := range t.inFlight {
-		if m.size() > 0 {
-			return true
-		}
-	}
-	return false
-}
+func (t *transmitBuffer) inFlightAny() bool { return t.byOffset.size() > 0 }
 
 // =============================================================================
 // Queueing
@@ -228,7 +226,7 @@ func (sb *sender) readyToSend(streamID uint32, ack *ack, mtu int, reliable bool)
 		}
 
 		stream.closeSent = true
-		stream.inFlight[0].put(closeKey, &sendPacket{data: []byte{}, isClose: true, needsReTx: true})
+		stream.inFlightAdd(closeKey, &sendPacket{data: []byte{}, isClose: true, needsReTx: true})
 		return []byte{}, closeKey.offset(), true
 	}
 
@@ -258,7 +256,7 @@ func (sb *sender) sendQueuedData(stream *transmitBuffer, ack *ack, mtu int, reli
 
 	// Close always retransmits
 	needsReTx := isClose || (len(data) > 0 && reliable)
-	stream.inFlight[0].put(key, &sendPacket{data: data, isClose: isClose, needsReTx: needsReTx})
+	stream.inFlightAdd(key, &sendPacket{data: data, isClose: isClose, needsReTx: needsReTx})
 	stream.queuedData = stream.queuedData[length:]
 	stream.bytesSentOffset += length
 
@@ -418,7 +416,7 @@ func (sb *sender) splitAndRetransmit(
 
 	// Left part goes out now; the right part keeps its stamp and generation
 	leftKey := createPacketKey(key.offset(), uint16(maxData))
-	stream.inFlight[next].put(leftKey, &sendPacket{
+	left := &sendPacket{
 		data:         leftData,
 		sentTimeNano: nowNano,
 		sentCount:    pkt.sentCount + 1,
@@ -426,12 +424,16 @@ func (sb *sender) splitAndRetransmit(
 		needsReTx:    pkt.needsReTx,
 		shrunk:       true,
 		mtuProbe:     pkt.mtuProbe,
-	})
+	}
+	stream.inFlight[next].put(leftKey, left)
 
 	rightKey := createPacketKey(key.offset()+uint64(maxData), uint16(len(rightData)))
 	pkt.data = rightData
 	pkt.shrunk = true
 	stream.inFlight[gen].replace(key, rightKey, pkt)
+	// In offset order the two take the place of the one
+	stream.byOffset.replace(key, leftKey, left)
+	stream.byOffset.insertAfter(stream.byOffset.items[leftKey], rightKey, pkt)
 
 	return leftData
 }
@@ -454,11 +456,9 @@ func (sb *sender) drainExpiredBestEffort(streamID uint32, baseRTO uint64, nowNan
 			nowNano-pkt.sentTimeNano <= baseRTO {
 			return droppedBytes
 		}
-		stream.inFlight[0].remove(key)
-		if len(pkt.data) > 0 {
-			droppedBytes += len(pkt.data)
-			sb.size -= len(pkt.data)
-		}
+		stream.inFlightRemove(key)
+		droppedBytes += len(pkt.data)
+		sb.size -= len(pkt.data)
 	}
 }
 
@@ -493,9 +493,16 @@ func (sb *sender) acknowledgeRange(ack *ack, lossEpochNano, reorderWindowNano, r
 	retired = sb.retireRun(stream, ack, nowNano)
 
 	key := createPacketKey(ack.offset, ack.len)
+	// An empty close has the offset and length of a ping, a probe or a window
+	// announcement sent before it. The late ACK of one of those must not pass
+	// for the close's, which may be lost: only a FIN_ACK acknowledges a close
+	if pkt, ok := stream.inFlightGet(key); ok && pkt.isClose != ack.isClose {
+		return nil, 0, retired
+	}
 
 	if pkt, ok := stream.inFlight[0].get(key); ok {
-		for k, p, more := stream.inFlight[0].first(); more && k != key; k, p, more = stream.inFlight[0].next(k) {
+		// An original that pkt, sent after it, has overtaken
+		overtake := func(p *sendPacket) {
 			if p.needsReTx && p.ackGap < fastRetxThreshold &&
 				(p.ackGap < fastRetxThreshold-1 || pkt.sentTimeNano >= p.sentTimeNano+reorderWindowNano) {
 				p.ackGap++
@@ -503,6 +510,16 @@ func (sb *sender) acknowledgeRange(ack *ack, lossEpochNano, reorderWindowNano, r
 					lostCount++
 				}
 			}
+		}
+		// Backwards from it, to the first packet that is counted lost already:
+		// whatever overtook that one has overtaken every older one too, so all
+		// of them are. Not so one that never left (see markRefused): it has no
+		// send time, and is counted sooner than those before it.
+		for k, p, more := stream.inFlight[0].prev(key); more; k, p, more = stream.inFlight[0].prev(k) {
+			if p.ackGap >= fastRetxThreshold && p.sentTimeNano != 0 {
+				break
+			}
+			overtake(p)
 		}
 		// The other streams' originals sent before it were overtaken too:
 		// with several streams sending in turn, a stream sees only its share
@@ -513,16 +530,10 @@ func (sb *sender) acknowledgeRange(ack *ack, lossEpochNano, reorderWindowNano, r
 				continue
 			}
 			for k, p, more := other.inFlight[0].first(); more && p.sentTimeNano < pkt.sentTimeNano; k, p, more = other.inFlight[0].next(k) {
-				if p.needsReTx && p.ackGap < fastRetxThreshold &&
-					(p.ackGap < fastRetxThreshold-1 || pkt.sentTimeNano >= p.sentTimeNano+reorderWindowNano) {
-					p.ackGap++
-					if p.ackGap == fastRetxThreshold && p.sentTimeNano > lossEpochNano && !p.mtuProbe {
-						lostCount++
-					}
-				}
+				overtake(p)
 			}
 		}
-		stream.inFlight[0].remove(key)
+		stream.inFlightRemove(key)
 		sb.size -= len(pkt.data)
 		sb.lastAckNano = nowNano
 		sb.ackedSentNano = max(sb.ackedSentNano, pkt.sentTimeNano)
@@ -546,31 +557,31 @@ func (sb *sender) acknowledgeRange(ack *ack, lossEpochNano, reorderWindowNano, r
 }
 
 // retireRun removes the in-flight packets with payload that the ACK's run
-// shows received in full: their own ACKs were lost or are late. What is still
-// in flight below the ACKed packet is few packets, and generation 0 is in
-// offset order, so its walk stops at the ACK's offset.
+// shows received in full: their own ACKs were lost or are late. In offset
+// order they lie right below the ACKed packet, so the walk goes backwards
+// from it and ends with the run: what is missing below costs nothing. When
+// the packet is acknowledged already, the ACK is a late or a repeated one and
+// its run is taken as known: it hardly ever holds more than the ACK before.
 func (sb *sender) retireRun(stream *transmitBuffer, ack *ack, nowNano uint64) []*sendPacket {
-	if ack.run == 0 {
+	acked := stream.byOffset.items[createPacketKey(ack.offset, ack.len)]
+	if ack.run == 0 || acked == nil {
 		return nil
 	}
 	low := ack.offset - min(ack.run, ack.offset)
 	var out []*sendPacket
-	for g, m := range stream.inFlight {
-		for k, p, ok := m.first(); ok; {
-			if g == 0 && k.offset() >= ack.offset {
-				break
-			}
-			nk, np, nok := m.next(k)
-			if uint16(k) > 0 && k.offset() >= low && k.offset()+uint64(uint16(k)) <= ack.offset {
-				m.remove(k)
-				sb.size -= len(p.data)
-				if g == 0 {
-					sb.ackedSentNano = max(sb.ackedSentNano, p.sentTimeNano)
-				}
-				out = append(out, p)
-			}
-			k, p, ok = nk, np, nok
+	for n := acked.prev; n != stream.byOffset.head && n.key.offset() >= low; {
+		key, pkt := n.key, n.value
+		n = n.prev
+		length := uint64(uint16(key))
+		if length == 0 || key.offset()+length > ack.offset {
+			continue
 		}
+		stream.inFlightRemove(key)
+		sb.size -= len(pkt.data)
+		if pkt.sentCount == 0 {
+			sb.ackedSentNano = max(sb.ackedSentNano, pkt.sentTimeNano)
+		}
+		out = append(out, pkt)
 	}
 	if len(out) > 0 {
 		sb.lastAckNano = nowNano
@@ -590,6 +601,20 @@ func (sb *sender) markProbe(streamID uint32, offset uint64, length uint16, prove
 		}
 	}
 	return false
+}
+
+// markRefused marks the packet just sent as one that never left, as it is too
+// big for the path: it is due again as soon as it is the oldest original,
+// split to the MTU as it is now, and like a lost probe it is no sign of
+// congestion
+func (sb *sender) markRefused(streamID uint32, offset uint64, length uint16) {
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	if stream := sb.streams[streamID]; stream != nil {
+		if pkt, ok := stream.inFlightGet(createPacketKey(offset, length)); ok {
+			pkt.sentTimeNano, pkt.mtuProbe = 0, true
+		}
+	}
 }
 
 // markSent stamps the packet once it is built and written
@@ -665,16 +690,12 @@ func (sb *sender) getOffsetAcked(streamID uint32) uint64 {
 	return stream.lowestInFlightOffset()
 }
 
-// lowestInFlightOffset is the send offset when nothing is in flight. Each
-// generation is in ascending offset order, so its head is its lowest.
+// lowestInFlightOffset is the send offset when nothing is in flight
 func (t *transmitBuffer) lowestInFlightOffset() uint64 {
-	lowest := t.bytesSentOffset
-	for _, m := range t.inFlight {
-		if firstKey, _, ok := m.first(); ok && firstKey.offset() < lowest {
-			lowest = firstKey.offset()
-		}
+	if k, _, ok := t.byOffset.first(); ok {
+		return k.offset()
 	}
-	return lowest
+	return t.bytesSentOffset
 }
 
 func (sb *sender) getSendOffset(streamID uint32) uint64 {

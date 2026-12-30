@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-const testMaxPayload = 1400 // fixed test value for maxPayload
+const testMaxPU = 1400 // fixed test value for maxPU
 
 // =============================================================================
 // TEST HELPERS
@@ -52,7 +52,7 @@ func testIdKey(seed [64]byte) hpke.PrivateKey {
 }
 
 func testSigKey(seed [64]byte) *mldsa.PrivateKey {
-	prvKeySig, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), kdf("qotp1 sig seed", seed[:]))
+	prvKeySig, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), kdf("qotp0 sig seed", seed[:]))
 	if err != nil {
 		panic(err)
 	}
@@ -86,12 +86,12 @@ func (w *testSocket) LocalAddrString() string { return "test" }
 
 func newTestListener(prvKeyId hpke.PrivateKey, prvKeySig *mldsa.PrivateKey) *Listener {
 	return &Listener{
-		connMap:    newSharedLinkedMap[uint64, *Conn](),
-		localConn:  &testSocket{},
-		prvKeyId:   prvKeyId,
-		prvKeySig:  prvKeySig,
-		identity:   testIdentity(prvKeyId, prvKeySig),
-		maxPayload: testMaxPayload,
+		connMap:   newSharedLinkedMap[uint64, *Conn](),
+		localConn: &testSocket{},
+		prvKeyId:  prvKeyId,
+		prvKeySig: prvKeySig,
+		identity:  testIdentity(prvKeyId, prvKeySig),
+		maxPU:     testMaxPU,
 
 		halfOpen:    newLinkedMap[uint64, *halfOpen](),
 		maxHalfOpen: defaultMaxHalfOpen,
@@ -518,8 +518,8 @@ func TestConnHandshake_WrongIdentityKeyRejected(t *testing.T) {
 	lAlice, _ := createTestListeners()
 	connAlice, err := lAlice.dial(getTestRemoteAddr(), idBob[:])
 	assert.NoError(t, err)
-	// The hash of Bob's signing key comes with a Ct reply
-	receive(t, lAlice, testCtEp(t, connAlice, identityBob))
+	// The hash of Bob's signing key comes with InitCtIdSnd
+	receive(t, lAlice, testCtIdSnd(t, connAlice, identityBob))
 
 	mallory := encodeInit(initKeyIdRcv, connAlice.connId, identityCarol[:pubKeySize])
 	_, err = lAlice.receive(mallory, getTestRemoteAddr(), netip.Addr{}, 0)
@@ -545,37 +545,43 @@ func TestConnHandshake_WrongIdentityKeyRejected(t *testing.T) {
 	assert.NoError(t, err)
 	receive(t, lAlice, encodeInit(initKeyIdRcv, connAny.connId, identityCarol[:pubKeySize]))
 	assert.Nil(t, connAny.hs.partIdRcv, "no ID without the hash of the signing key")
-	receive(t, lAlice, testCtEp(t, connAny, identityCarol))
+	receive(t, lAlice, testCtIdSnd(t, connAny, identityCarol))
 	assert.Equal(t, idOf(identityCarol), connAny.hs.idRcv)
 }
 
-// testCtEp is an InitCtEp for a dialing peer's ephemeral key, from the peer
-// with this identity
-func testCtEp(t *testing.T, c *Conn, identity []byte) []byte {
+// testCtIdSnd is an InitCtIdSnd for a dialing peer's identity key, from the
+// peer with this identity: the reply that brings the hash of its signing key
+func testCtIdSnd(t *testing.T, c *Conn, identity []byte) []byte {
 	t.Helper()
-	ct, _, err := seal(c.hs.pubKeyEp)
+	ct, _, err := seal(c.listener.identity[:pubKeySize])
 	assert.NoError(t, err)
-	return encodeInit(initCtEp, c.connId, append(ct, identity[pubKeySize:]...))
+	return encodeInit(initCtIdSnd, c.connId, append(ct, identity[pubKeySize:]...))
 }
 
-// Both Ct replies bring the hash of Rcv's signing key, and both must bring
-// the same: one that differs is dropped
-func TestConnHandshake_CtRepliesAgreeOnTheHash(t *testing.T) {
+// Only InitCtIdSnd brings the hash of Rcv's signing key; InitCtEp is the
+// ciphertext alone. A Snd that knew the hash at the dial drops a reply that
+// brings another.
+func TestConnHandshake_HashOfTheSigningKeyOnce(t *testing.T) {
 	lAlice, lBob := createTestListeners()
-	connAlice, _ := lAlice.dial(getTestRemoteAddr(), nil)
+	_, err := lAlice.AddPeerIdentity(identityBob)
+	assert.NoError(t, err)
+	connAlice, _ := lAlice.dial(getTestRemoteAddr(), idBob[:])
 	connAlice.flushStream(connAlice.Stream(0), secondNano)
 	receive(t, lBob, sent(lAlice)...)
 	replies := sent(lBob)
-	assert.Equal(t, []cryptoMsgType{initCtEp, initCtIdSnd, initKeyIdRcv}, msgTypes(replies))
+	assert.Equal(t, []cryptoMsgType{initCtEp, initCtIdSnd, data}, msgTypes(replies))
+	assert.Len(t, replies[0], minDataSizeHdr+ctSize)
+	assert.Len(t, replies[1], minDataSizeHdr+ctSize+hashSize)
+	assert.Equal(t, identityBob[pubKeySize:], replies[1][minDataSizeHdr+ctSize:])
 
 	receive(t, lAlice, replies[0])
 	other := bytes.Clone(replies[1])
 	other[len(other)-1] ^= 1
-	_, err := lAlice.receive(other, getTestRemoteAddr(), netip.Addr{}, 0)
+	_, err = lAlice.receive(other, getTestRemoteAddr(), netip.Addr{}, 0)
 	assert.ErrorContains(t, err, "signing key hash differs")
 	assert.Nil(t, connAlice.hs.partIdSnd)
 
-	receive(t, lAlice, replies[1], replies[2])
+	receive(t, lAlice, replies[1])
 	assert.Equal(t, phaseKeyed, connAlice.phase)
 	assert.Equal(t, idBob, connAlice.hs.idRcv)
 }
@@ -593,7 +599,7 @@ func TestConnHandshake_ForgedReplyFailsTheHandshake(t *testing.T) {
 
 	forgedCt, _, err := seal(connAlice.hs.pubKeyEp)
 	assert.NoError(t, err)
-	receive(t, lAlice, encodeInit(initCtEp, connAlice.connId, append(forgedCt, identityBob[pubKeySize:]...)))
+	receive(t, lAlice, encodeInit(initCtEp, connAlice.connId, forgedCt))
 	receive(t, lAlice, replies...)
 	assert.Equal(t, phaseKeyed, connAlice.phase)
 
@@ -950,7 +956,7 @@ func TestIdentity_ID(t *testing.T) {
 	assert.Equal(t, pubKeyId, identityAlice[:pubKeySize])
 	assert.Equal(t, hashSig[:], identityAlice[pubKeySize:])
 
-	assert.Equal(t, [hashSize]byte(kdf("qotp1 id", hashId[:], hashSig[:])), idAlice)
+	assert.Equal(t, [hashSize]byte(kdf("qotp0 id", hashId[:], hashSig[:])), idAlice)
 	assert.Equal(t, idAlice, PubKeyHash(hashId, pubKeySig), "what anyone can compute who has the two")
 
 	assert.NotEqual(t, idAlice, idOf(testIdentity(prvIdAlice, prvSigBob)), "another signing key")
@@ -971,14 +977,14 @@ func TestConnHandshake_SigningKeyHashIsBound(t *testing.T) {
 	}
 	now := uint64(secondNano)
 
-	// Bob's, in both Ct replies: Alice takes it, and her InitCtIdRcv opens
-	// under no key of Bob's
+	// Bob's, in InitCtIdSnd: Alice takes it, and her InitCtIdRcv opens under
+	// no key of Bob's
 	lAlice, lBob := createTestListeners()
 	connAlice, _ := lAlice.dial(getTestRemoteAddr(), nil)
 	connAlice.flushStream(connAlice.Stream(0), now)
 	receive(t, lBob, sent(lAlice)...)
 	replies := sent(lBob)
-	replies[0], replies[1] = changeHash(replies[0]), changeHash(replies[1])
+	replies[1] = changeHash(replies[1])
 	receive(t, lAlice, replies...)
 	assert.Equal(t, phaseKeyed, connAlice.phase)
 	assert.NotEqual(t, idBob, connAlice.hs.idRcv)
@@ -1014,7 +1020,7 @@ func TestConnHandshake_WrongSigningKeyRejected(t *testing.T) {
 	connAlice, err := lAlice.dial(getTestRemoteAddr(), idBob[:])
 	assert.NoError(t, err)
 
-	receive(t, lAlice, testCtEp(t, connAlice, testIdentity(prvIdBob, prvSigCarol)))
+	receive(t, lAlice, testCtIdSnd(t, connAlice, testIdentity(prvIdBob, prvSigCarol)))
 	_, err = lAlice.receive(encodeInit(initKeyIdRcv, connAlice.connId, identityBob[:pubKeySize]), getTestRemoteAddr(), netip.Addr{}, 0)
 	assert.ErrorContains(t, err, "expected hash")
 	assert.Nil(t, connAlice.hs.partIdRcv)
@@ -1325,9 +1331,6 @@ func TestConnCloseAllStreams(t *testing.T) {
 
 func TestConnCleanupStream(t *testing.T) {
 	c := createTestConn(true, true)
-	c.listener.currentStreamID = new(uint32)
-	*c.listener.currentStreamID = 1
-
 	c.Stream(1)
 	c.Stream(2)
 
@@ -1372,7 +1375,7 @@ func TestConnDecode_Data_TooSmall(t *testing.T) {
 }
 
 // =============================================================================
-// MAXPAYLOAD: SENT UNTIL THE PEER HAS IT
+// MAXPU: SENT UNTIL THE PEER HAS IT
 // =============================================================================
 
 // headerOf opens a Data packet and returns its payload header
@@ -1385,36 +1388,36 @@ func headerOf(t *testing.T, from *Conn, pkt []byte) *payloadHeader {
 	return p
 }
 
-// The dialed peer puts its maxPayload on every packet until one of them has
+// The dialed peer puts its maxPU on every packet until one of them has
 // been acknowledged: any of them may be the first to arrive. After that the
 // two bytes carry stream data. Either way a full packet is exactly the MTU.
 // The dialing peer is done sooner: the answer to its InitCtIdRcv tells it.
-func TestConn_MaxPayload_UntilAcknowledged(t *testing.T) {
+func TestConn_MaxPU_UntilAcknowledged(t *testing.T) {
 	lAlice, lBob, connAlice, connBob := testHandshake(t)
 	s := connBob.Stream(0)
 	now := uint64(secondNano)
 	sent(lAlice)
 	sent(lBob)
-	assert.Equal(t, testMaxPayload, connBob.mtu, "InitCtIdRcv carried Alice's")
-	assert.Equal(t, testMaxPayload, connAlice.mtu, "and Bob's answer his")
-	assert.False(t, connAlice.maxPayloadDue, "Bob answered, so he has Alice's")
-	assert.True(t, connBob.maxPayloadDue, "nothing of Bob's has been acknowledged")
+	assert.Equal(t, testMaxPU, connBob.mtu, "InitCtIdRcv carried Alice's")
+	assert.Equal(t, testMaxPU, connAlice.mtu, "and Bob's answer his")
+	assert.False(t, connAlice.maxPUDue, "Bob answered, so he has Alice's")
+	assert.True(t, connBob.maxPUDue, "nothing of Bob's has been acknowledged")
 
-	// Bob's first packet is lost; the retransmission carries maxPayload too
-	_, err := s.Write(createTestData(3 * testMaxPayload))
+	// Bob's first packet is lost; the retransmission carries maxPU too
+	_, err := s.Write(createTestData(3 * testMaxPU))
 	assert.NoError(t, err)
 	connBob.flushStream(s, now)
 	lost := sent(lBob)[0]
-	assert.Len(t, lost, testMaxPayload)
-	assert.Equal(t, uint16(testMaxPayload), headerOf(t, connBob, lost).maxPayload)
+	assert.Len(t, lost, testMaxPU)
+	assert.Equal(t, uint16(testMaxPU), headerOf(t, connBob, lost).maxPU)
 
 	now += connBob.rtoNano() + 1
 	connBob.flushStream(s, now)
 	again := sent(lBob)[0]
-	assert.LessOrEqual(t, len(again), testMaxPayload)
-	assert.Equal(t, uint16(testMaxPayload), headerOf(t, connBob, again).maxPayload)
+	assert.LessOrEqual(t, len(again), testMaxPU)
+	assert.Equal(t, uint16(testMaxPU), headerOf(t, connBob, again).maxPU)
 
-	// Alice acknowledges it, without her own maxPayload. (Her first
+	// Alice acknowledges it, without her own maxPU. (Her first
 	// acknowledgement is for Bob's handshake answer, which he no longer
 	// tracks; the second is for the data.)
 	receive(t, lAlice, again)
@@ -1424,10 +1427,10 @@ func TestConn_MaxPayload_UntilAcknowledged(t *testing.T) {
 	acks := sent(lAlice)
 	assert.Len(t, acks, 2)
 	for _, ackPkt := range acks {
-		assert.Equal(t, uint16(0), headerOf(t, connAlice, ackPkt).maxPayload)
+		assert.Equal(t, uint16(0), headerOf(t, connAlice, ackPkt).maxPU)
 	}
 	receive(t, lBob, acks...)
-	assert.False(t, connBob.maxPayloadDue)
+	assert.False(t, connBob.maxPUDue)
 
 	// From here Bob's packets are without it. What the retransmit left of
 	// the lost packet goes first; then new data, as large as before: the
@@ -1436,25 +1439,24 @@ func TestConn_MaxPayload_UntilAcknowledged(t *testing.T) {
 	connBob.nextWriteTime = 0
 	connBob.flushStream(s, now)
 	rest := sent(lBob)[0]
-	assert.Less(t, len(rest), testMaxPayload)
-	assert.Equal(t, uint16(0), headerOf(t, connBob, rest).maxPayload)
+	assert.Less(t, len(rest), testMaxPU)
+	assert.Equal(t, uint16(0), headerOf(t, connBob, rest).maxPU)
 	connBob.nextWriteTime = 0
 	connBob.flushStream(s, now)
 	next := sent(lBob)[0]
-	assert.Len(t, next, testMaxPayload)
-	assert.Equal(t, uint16(0), headerOf(t, connBob, next).maxPayload)
+	assert.Len(t, next, testMaxPU)
+	assert.Equal(t, uint16(0), headerOf(t, connBob, next).maxPU)
 	assert.True(t, connBob.mtuProbeOut)
 	receive(t, lAlice, next)
-	assert.Equal(t, testMaxPayload, connAlice.mtu)
+	assert.Equal(t, testMaxPU, connAlice.mtu)
 }
 
-// A close does not carry maxPayload, so its acknowledgement does not tell
-// Bob that Alice has his. If the close is the first thing he sends, the
-// value goes out with his next packet that has a stream header: while it is
-// due, his acknowledgements are probes, which Alice acknowledges in turn. A
-// stream whose sending side is closed cannot carry a probe, so until another
-// stream is used Alice stays at the floor.
-func TestConn_MaxPayload_NotOnAClose(t *testing.T) {
+// A close carries maxPU like any packet with a stream header. If the
+// close is the first thing Bob sends, Alice has his value with it, and its
+// acknowledgement tells him so. A peer that closes its only stream and then
+// only receives does not leave the connection at the floor: nothing more is
+// owed, and his acknowledgements are plain ACKs on every stream.
+func TestConn_MaxPU_OnAClose(t *testing.T) {
 	lAlice, lBob := createTestListeners()
 	connAlice, _ := lAlice.dial(getTestRemoteAddr(), nil)
 	now := uint64(secondNano)
@@ -1493,33 +1495,28 @@ func TestConn_MaxPayload_NotOnAClose(t *testing.T) {
 
 	// Bob has nothing to say: his first packet closes his side of stream 0
 	connBob.Stream(0).Close()
-	p, _ := exchange(0, "")
+	p, hasStream := exchange(0, "")
+	assert.True(t, hasStream)
 	assert.True(t, p.isClose)
-	assert.Equal(t, uint16(0), p.maxPayload)
+	assert.Equal(t, uint16(testMaxPU), p.maxPU)
 	assert.Equal(t, phaseReady, connAlice.phase)
-	assert.Equal(t, conservativeMTU, connAlice.mtu, "Alice does not have Bob's maxPayload yet")
-	assert.True(t, connBob.maxPayloadDue, "the close is acknowledged, the value is still owed")
+	assert.Equal(t, testMaxPU, connAlice.mtu, "Alice has Bob's maxPU from the close")
+	assert.False(t, connBob.maxPUDue, "Alice acknowledged the close")
 	connBob.srtt = 10 * msNano // as the acknowledgement of the close gives him: no probes for that reason
 
-	// Alice sends on stream 0. Bob can only answer with an ACK there
-	p, hasStream := exchange(0, "upload")
+	// Alice sends on stream 0, whose sending side Bob has closed: he
+	// answers with an ACK, and no longer has a value to bring
+	p, hasStream = exchange(0, "upload")
 	assert.False(t, hasStream)
-	assert.Equal(t, uint16(0), p.maxPayload)
-	assert.Equal(t, conservativeMTU, connAlice.mtu)
-	assert.True(t, connBob.maxPayloadDue)
+	assert.Equal(t, uint16(0), p.maxPU)
+	assert.Equal(t, testMaxPU, connAlice.mtu)
 
-	// On another stream his acknowledgement is a probe with his maxPayload
+	// On another stream too his acknowledgement is a plain ACK, not a probe
 	p, hasStream = exchange(1, "upload")
-	assert.True(t, hasStream)
-	assert.NotNil(t, p.ack)
-	assert.Equal(t, uint16(testMaxPayload), p.maxPayload)
-	assert.Equal(t, testMaxPayload, connAlice.mtu)
-	assert.False(t, connBob.maxPayloadDue, "Alice acknowledged the probe")
-
-	// And from here plain ACKs again
-	p, hasStream = exchange(1, "more")
 	assert.False(t, hasStream)
-	assert.Equal(t, uint16(0), p.maxPayload)
+	assert.NotNil(t, p.ack)
+	assert.Equal(t, uint16(0), p.maxPU)
+	assert.False(t, connBob.maxPUDue)
 }
 
 // =============================================================================
@@ -1530,14 +1527,14 @@ func TestConn_NegotiateMTU_Symmetric(t *testing.T) {
 	c := createTestConn(true, false)
 	c.mtu = conservativeMTU // starts conservative
 
-	c.negotiateMTU(uint16(testMaxPayload))
+	c.negotiateMTU(uint16(testMaxPU))
 
-	assert.Equal(t, testMaxPayload, c.mtu)
+	assert.Equal(t, testMaxPU, c.mtu)
 }
 
 func TestConn_NegotiateMTU_RemoteSmaller(t *testing.T) {
 	c := createTestConn(true, false)
-	c.listener.maxPayload = 1400
+	c.listener.maxPU = 1400
 
 	c.negotiateMTU(1300)
 
@@ -1546,7 +1543,7 @@ func TestConn_NegotiateMTU_RemoteSmaller(t *testing.T) {
 
 func TestConn_NegotiateMTU_LocalSmaller(t *testing.T) {
 	c := createTestConn(true, false)
-	c.listener.maxPayload = 1300
+	c.listener.maxPU = 1300
 
 	c.negotiateMTU(1400)
 
@@ -1555,7 +1552,7 @@ func TestConn_NegotiateMTU_LocalSmaller(t *testing.T) {
 
 func TestConn_NegotiateMTU_BelowFloor(t *testing.T) {
 	c := createTestConn(true, false)
-	c.listener.maxPayload = 1400
+	c.listener.maxPU = 1400
 
 	c.negotiateMTU(500) // below conservativeMTU
 
@@ -1564,7 +1561,7 @@ func TestConn_NegotiateMTU_BelowFloor(t *testing.T) {
 
 func TestConn_NegotiateMTU_JumboFrames(t *testing.T) {
 	c := createTestConn(true, false)
-	c.listener.maxPayload = 8952 // jumbo frame: 9000 - 48
+	c.listener.maxPU = 8952 // jumbo frame: 9000 - 48
 
 	c.negotiateMTU(8952)
 
@@ -1611,10 +1608,10 @@ func TestConn_MTU_ProbeOneAtATime(t *testing.T) {
 	now := uint64(secondNano)
 	sent(lAlice)
 	sent(lBob)
-	assert.Equal(t, testMaxPayload, connBob.mtu)
+	assert.Equal(t, testMaxPU, connBob.mtu)
 	assert.Less(t, connBob.mtuConfirmed, connBob.mtu, "the handshake proves no size")
 
-	_, err := s.Write(createTestData(4 * testMaxPayload))
+	_, err := s.Write(createTestData(4 * testMaxPU))
 	assert.NoError(t, err)
 	var pkts [][]byte
 	for range 3 {
@@ -1623,7 +1620,7 @@ func TestConn_MTU_ProbeOneAtATime(t *testing.T) {
 		pkts = append(pkts, sent(lBob)...)
 	}
 	assert.Len(t, pkts, 3)
-	assert.Len(t, pkts[0], testMaxPayload, "the probe")
+	assert.Len(t, pkts[0], testMaxPU, "the probe")
 	assert.True(t, connBob.mtuProbeOut)
 	assert.Len(t, pkts[1], conservativeMTU, "the rest at the size proven, the floor")
 	assert.Len(t, pkts[2], conservativeMTU)
@@ -1635,11 +1632,11 @@ func TestConn_MTU_ProbeOneAtATime(t *testing.T) {
 		connAlice.flushStream(connAlice.Stream(0), now)
 	}
 	receive(t, lBob, sent(lAlice)...)
-	assert.Equal(t, testMaxPayload, connBob.mtuConfirmed)
+	assert.Equal(t, testMaxPU, connBob.mtuConfirmed)
 	assert.False(t, connBob.mtuProbeOut)
 	connBob.nextWriteTime = 0
 	connBob.flushStream(s, now)
-	assert.Len(t, sent(lBob)[0], testMaxPayload)
+	assert.Len(t, sent(lBob)[0], testMaxPU)
 }
 
 // A connection that times out with data Bob has not read yet: Listen hands
@@ -1688,7 +1685,7 @@ func TestConn_MTU_UnreliableIsNoProbe(t *testing.T) {
 	sent(lAlice)
 	sent(lBob)
 
-	_, err := s.Write(createTestData(2 * testMaxPayload))
+	_, err := s.Write(createTestData(2 * testMaxPU))
 	assert.NoError(t, err)
 	connBob.flushStream(s, uint64(secondNano))
 	pkts := sent(lBob)
@@ -1775,7 +1772,7 @@ func TestConn_MTU_ShrunkLastAttemptUnconfirms(t *testing.T) {
 // its interface MTU on every packet says nothing about the path in between.
 func TestConn_MTU_DowngradeIsSticky(t *testing.T) {
 	c := createTestConn(true, true)
-	c.listener.maxPayload = 1400
+	c.listener.maxPU = 1400
 	c.mtu = 1400
 	for range maxRetry {
 		c.onProbeLost(true)
@@ -1791,11 +1788,11 @@ func TestConn_MTU_DowngradeIsSticky(t *testing.T) {
 func TestConn_MtuUpdate_ViaPayload(t *testing.T) {
 	c := createTestConn(true, true)
 	c.mtu = 1400
-	c.listener.maxPayload = 1400
+	c.listener.maxPU = 1400
 
 	// Simulate receiving a the MTU update field with a smaller value
 	p := &payloadHeader{
-		maxPayload:   1300,
+		maxPU:        1300,
 		streamId:     1,
 		streamOffset: 0,
 	}
@@ -1816,12 +1813,12 @@ func TestConn_MtuUpdate_ViaPayload(t *testing.T) {
 
 // A local interface change now reaches the peer, because every packet carries
 // the current value instead of a once-only announcement.
-func TestConn_MaxPayload_ChangePropagates(t *testing.T) {
+func TestConn_MaxPU_ChangePropagates(t *testing.T) {
 	c := createTestConn(true, true)
 	connPair := NewConnPair("a", "b")
 	c.listener.localConn = connPair.Conn1
 	c.remoteAddr = getTestRemoteAddr()
-	c.mtu = testMaxPayload
+	c.mtu = testMaxPU
 	c.measurements = newMeasurements()
 	c.rcvWndSize = rcvBufferCapacity
 
@@ -1829,9 +1826,9 @@ func TestConn_MaxPayload_ChangePropagates(t *testing.T) {
 	_, _, err := c.encodeAndWrite(s, nil, []byte("one"), 0, false, 1000, false)
 	assert.NoError(t, err)
 
-	// A changed maxPayload is advertised on the very next packet; there is
+	// A changed maxPU is advertised on the very next packet; there is
 	// no latch to reset.
-	c.listener.maxPayload = 1300
+	c.listener.maxPU = 1300
 	_, _, err = c.encodeAndWrite(s, nil, []byte("two"), 3, false, 2000, false)
 	assert.NoError(t, err)
 	assert.Equal(t, 2, connPair.nrOutgoingPacketsSender())
@@ -1858,12 +1855,12 @@ func TestConn_ProcessIncomingPayload_AckOnlyNoPhantomStream(t *testing.T) {
 	_ = s
 }
 
-// The handshake runs at the floor. Each side learns the other's maxPayload
+// The handshake runs at the floor. Each side learns the other's maxPU
 // from the first sealed packet: Bob from InitCtIdRcv, Alice from his answer.
 func TestConn_MtuNegotiation_Handshake(t *testing.T) {
 	lAlice, lBob := createTestListeners()
-	lAlice.maxPayload = 8952 // jumbo frames
-	lBob.maxPayload = 1452   // standard Ethernet
+	lAlice.maxPU = 8952 // jumbo frames
+	lBob.maxPU = 1452   // standard Ethernet
 	connAlice, err := lAlice.dial(getTestRemoteAddr(), nil)
 	assert.NoError(t, err)
 	now := uint64(secondNano)
@@ -1871,7 +1868,7 @@ func TestConn_MtuNegotiation_Handshake(t *testing.T) {
 	connAlice.flushStream(connAlice.Stream(0), now)
 	receive(t, lBob, sent(lAlice)...)
 	receive(t, lAlice, sent(lBob)...)
-	assert.Equal(t, conservativeMTU, connAlice.mtu, "the replies carry no maxPayload")
+	assert.Equal(t, conservativeMTU, connAlice.mtu, "the replies carry no maxPU")
 
 	connAlice.flushStream(connAlice.Stream(0), now)
 	receive(t, lBob, sent(lAlice)...)
@@ -1891,7 +1888,7 @@ func TestConn_MtuNegotiation_Handshake(t *testing.T) {
 func wireTestConn(c *Conn, connPair *ConnPair) *Stream {
 	c.listener.localConn = connPair.Conn1
 	c.remoteAddr = getTestRemoteAddr()
-	c.mtu = testMaxPayload
+	c.mtu = testMaxPU
 	c.measurements = newMeasurements()
 	c.rcvWndSize = rcvBufferCapacity
 	return c.Stream(0)
@@ -2020,7 +2017,7 @@ func TestConn_FlushStream_Keyed_NoDataBeforeTheAnswer(t *testing.T) {
 	}
 	flight := sent(lAlice)
 	assert.Equal(t, []cryptoMsgType{initCtIdRcv}, msgTypes(flight))
-	assert.Len(t, flight[0], minSize(initCtIdRcv)+maxPayloadSize, "no stream data in the handshake packet, only its header with maxPayload")
+	assert.Len(t, flight[0], minSize(initCtIdRcv)+maxPUSize, "no stream data in the handshake packet, only its header with maxPU")
 	assert.Equal(t, phaseKeyed, c.phase)
 
 	// Bob takes it, and his answer ends the handshake for Alice
@@ -2135,7 +2132,7 @@ func TestConn_PacingDebtIsBounded(t *testing.T) {
 	connPair := NewConnPair("a", "b")
 	c.listener.localConn = connPair.Conn1
 	c.remoteAddr = getTestRemoteAddr()
-	c.mtu = testMaxPayload
+	c.mtu = testMaxPU
 	c.measurements = newMeasurements()
 	c.rcvWndSize = rcvBufferCapacity
 	s := c.Stream(0)
@@ -2165,7 +2162,7 @@ func TestConn_AckProbe_YieldsRttSample(t *testing.T) {
 	connPair := NewConnPair("a", "b")
 	c.listener.localConn = connPair.Conn1
 	c.remoteAddr = getTestRemoteAddr()
-	c.mtu = testMaxPayload
+	c.mtu = testMaxPU
 	c.measurements = newMeasurements()
 	c.rcvWndSize = rcvBufferCapacity
 	s := c.Stream(0)
@@ -2186,7 +2183,7 @@ func TestConn_AckProbe_YieldsRttSample(t *testing.T) {
 
 	// Once a sample exists the probe stops: no more stream headers on ACKs.
 	c.snd.mu.Lock()
-	c.snd.streams[0].inFlight[0].remove(createPacketKey(0, 0))
+	c.snd.streams[0].inFlightRemove(createPacketKey(0, 0))
 	c.snd.mu.Unlock()
 	_, _, err = c.sendControlPacket(s, &ack{streamId: 0, offset: 1, len: 1}, 2000)
 	assert.NoError(t, err)
@@ -2212,7 +2209,7 @@ func TestConn_AckProbe_StandsDownOnKeyCollision(t *testing.T) {
 			connPair := NewConnPair("a", "b")
 			c.listener.localConn = connPair.Conn1
 			c.remoteAddr = getTestRemoteAddr()
-			c.mtu = testMaxPayload
+			c.mtu = testMaxPU
 			c.measurements = newMeasurements()
 			c.rcvWndSize = rcvBufferCapacity
 			s := c.Stream(0)
@@ -2286,7 +2283,7 @@ func TestConn_FlushStream_RwndBlocked_ProbesForWindowUpdate(t *testing.T) {
 // our own carries a stream header, and a stream header with no data is
 // acknowledged like any other packet -- that ACK is what reopens the window.
 func TestConn_RwndProbe_IsAcknowledgedByPeer(t *testing.T) {
-	enc := encodeProto(&payloadHeader{maxPayload: 1452, streamId: 7}, nil)
+	enc := encodeProto(&payloadHeader{maxPU: 1452, streamId: 7}, nil)
 	ph, userData, err := decodeProto(enc)
 	assert.NoError(t, err)
 	assert.NotNil(t, userData, "probe must carry a stream header")
@@ -2298,13 +2295,13 @@ func TestConn_RwndProbe_IsAcknowledgedByPeer(t *testing.T) {
 	assert.True(t, peer.rcv.hasPendingAcks(), "peer must acknowledge the probe")
 
 	// And that ACK carries the window, which is what the sender was missing.
-	queued := peer.rcv.getSndAck(0)
+	queued := peer.rcv.getSndAck()
 	assert.NotNil(t, queued)
 	assert.Equal(t, uint32(7), queued.streamId)
 
 	// An ACK-only packet, by contrast, is not acknowledged back -- which is why
 	// a blocked uploader cannot rely on one to learn the window.
-	encAck := encodeProto(&payloadHeader{maxPayload: 1452, ack: &ack{streamId: 7}}, nil)
+	encAck := encodeProto(&payloadHeader{maxPU: 1452, ack: &ack{streamId: 7}}, nil)
 	phAck, dataAck, err := decodeProto(encAck)
 	assert.NoError(t, err)
 	assert.Nil(t, dataAck, "ack-only packet carries no stream header")
@@ -2318,7 +2315,7 @@ func TestConn_RcvWnd_TravelsOnEveryPacket(t *testing.T) {
 	c.rcvWndSize = 1234
 
 	// No ACK block at all, yet the window arrives.
-	p, userData, err := decodeProto(mustEncode(&payloadHeader{maxPayload: 1452, rcvWnd: 1 << 20, streamId: 1}, nil))
+	p, userData, err := decodeProto(mustEncode(&payloadHeader{maxPU: 1452, rcvWnd: 1 << 20, streamId: 1}, nil))
 	assert.NoError(t, err)
 	assert.Nil(t, p.ack)
 	c.processIncomingPayload(p, userData, 0, 1)
@@ -2343,7 +2340,7 @@ func TestConn_WindowReopened_PushesUpdate(t *testing.T) {
 	s := c.getOrCreateStream(1)
 
 	// Buffer nearly full, and that is what the peer was told.
-	c.rcv.insert(1, 0, 1, make([]byte, 63*1024))
+	c.rcv.insert(1, 0, make([]byte, 63*1024), false)
 	assert.Equal(t, uint64(1024), c.rcv.freeAdvertise())
 	assert.False(t, c.rcv.windowReopened(c.mtu), "no change yet, nothing to announce")
 
@@ -2383,7 +2380,7 @@ func TestConn_WindowClosed_PushesUpdate(t *testing.T) {
 	// Out-of-order data that does not fit is dropped, and the peer must hear
 	// about the window now rather than after its RTO.
 	p, u, err := decodeProto(mustEncode(&payloadHeader{
-		maxPayload: 1452, rcvWnd: 1 << 20, streamId: 1, streamOffset: 100,
+		maxPU: 1452, rcvWnd: 1 << 20, streamId: 1, streamOffset: 100,
 	}, make([]byte, 5*1024)))
 	assert.NoError(t, err)
 	c.processIncomingPayload(p, u, 1, nowNano)
@@ -2403,7 +2400,7 @@ func TestConn_WindowClosed_PushesUpdate(t *testing.T) {
 func TestConn_RcvWnd_StalePacketDoesNotShrinkWindow(t *testing.T) {
 	c := createTestConn(true, true)
 	hdr := func(wnd uint64) (*payloadHeader, []byte) {
-		p, u, err := decodeProto(mustEncode(&payloadHeader{maxPayload: 1452, rcvWnd: wnd, streamId: 1}, nil))
+		p, u, err := decodeProto(mustEncode(&payloadHeader{maxPU: 1452, rcvWnd: wnd, streamId: 1}, nil))
 		assert.NoError(t, err)
 		return p, u
 	}
@@ -2445,7 +2442,7 @@ func TestConn_RcvWnd_StalePacketDoesNotShrinkWindow(t *testing.T) {
 func TestConn_EmptyPacket_AckedOnEveryArrival(t *testing.T) {
 	c := createTestConn(false, true)
 	c.rcv = newReceiveBuffer(1000)
-	p, u, err := decodeProto(mustEncode(&payloadHeader{maxPayload: 1452, streamId: 1}, nil))
+	p, u, err := decodeProto(mustEncode(&payloadHeader{maxPU: 1452, streamId: 1}, nil))
 	assert.NoError(t, err)
 
 	for i := range 3 {
@@ -2453,7 +2450,7 @@ func TestConn_EmptyPacket_AckedOnEveryArrival(t *testing.T) {
 	}
 
 	acked := 0
-	for c.rcv.getSndAck(0) != nil {
+	for c.rcv.getSndAck() != nil {
 		acked++
 	}
 	assert.Equal(t, 3, acked, "one acknowledgement per arrival")
@@ -2473,7 +2470,7 @@ func TestConn_DuplicateAck_CountedOnce_StillCarriesWindow(t *testing.T) {
 
 	mk := func(wnd uint64) (*payloadHeader, []byte) {
 		p, u, err := decodeProto(mustEncode(&payloadHeader{
-			maxPayload: 1452, rcvWnd: wnd, streamId: 1,
+			maxPU: 1452, rcvWnd: wnd, streamId: 1,
 			ack: &ack{streamId: 1, offset: offset, len: 5},
 		}, nil))
 		assert.NoError(t, err)
@@ -2573,7 +2570,7 @@ func TestConn_PacingBucket_ScalesWithRate(t *testing.T) {
 	connPair := NewConnPair("a", "b")
 	c.listener.localConn = connPair.Conn1
 	c.remoteAddr = getTestRemoteAddr()
-	c.mtu = testMaxPayload
+	c.mtu = testMaxPU
 	c.measurements = newMeasurements()
 	c.rcvWndSize = rcvBufferCapacity
 	c.state = ccAvoidance
@@ -2606,7 +2603,7 @@ func TestConn_PacingBucket_AckKeepsTheCredit(t *testing.T) {
 	connPair := NewConnPair("a", "b")
 	c.listener.localConn = connPair.Conn1
 	c.remoteAddr = getTestRemoteAddr()
-	c.mtu = testMaxPayload
+	c.mtu = testMaxPU
 	c.measurements = newMeasurements()
 	c.rcvWndSize = rcvBufferCapacity
 	s := c.Stream(0)
@@ -2637,7 +2634,7 @@ func TestConn_FlushStream_CwndBlocksNewData(t *testing.T) {
 	connPair := NewConnPair("a", "b")
 	c.listener.localConn = connPair.Conn1
 	c.remoteAddr = getTestRemoteAddr()
-	c.mtu = testMaxPayload
+	c.mtu = testMaxPU
 	c.measurements = newMeasurements()
 	c.rcvWndSize = rcvBufferCapacity
 	c.cwnd = uint64(2 * c.mtu)
@@ -2669,7 +2666,7 @@ func TestConn_FlushStream_HeldByWindowIsNotLate(t *testing.T) {
 		connPair := NewConnPair("a", "b")
 		c.listener.localConn = connPair.Conn1
 		c.remoteAddr = getTestRemoteAddr()
-		c.mtu = testMaxPayload
+		c.mtu = testMaxPU
 		c.measurements = newMeasurements()
 		c.rcvWndSize = rcvBufferCapacity
 		c.updateRTT(10 * msNano)
@@ -2721,7 +2718,7 @@ func TestConn_FlushStream_TimeoutWithoutQueueKeepsWindow(t *testing.T) {
 	connPair := NewConnPair("a", "b")
 	c.listener.localConn = connPair.Conn1
 	c.remoteAddr = getTestRemoteAddr()
-	c.mtu, c.mtuConfirmed = testMaxPayload, testMaxPayload
+	c.mtu, c.mtuConfirmed = testMaxPU, testMaxPU
 	c.measurements = newMeasurements()
 	c.floorCur, c.srtt = 10*msNano, 10*msNano
 	c.rcvWndSize = rcvBufferCapacity
@@ -2750,7 +2747,7 @@ func TestConn_FlushStream_TimeoutIsALossEpisode(t *testing.T) {
 	connPair := NewConnPair("a", "b")
 	c.listener.localConn = connPair.Conn1
 	c.remoteAddr = getTestRemoteAddr()
-	c.mtu, c.mtuConfirmed = testMaxPayload, testMaxPayload
+	c.mtu, c.mtuConfirmed = testMaxPU, testMaxPU
 	c.measurements = newMeasurements()
 	// Half of the round trip is queue
 	c.floorCur, c.srtt = 10*msNano, 20*msNano
@@ -2790,4 +2787,57 @@ func TestConn_FlushStream_TimeoutIsALossEpisode(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Positive(t, n)
 	assert.Equal(t, uint64(9*c.mtu)*inflightBetaPct/100*headroomPct/100, c.cwnd, "sent before the reduction: the same episode")
+}
+
+// =============================================================================
+// WHAT A PACKET FROM ANYONE CAN CHANGE
+// =============================================================================
+
+// Only the peer's newest packet says that it is alive and which of our
+// addresses it uses. An attacker who has seen the connection can forge a
+// handshake reply, which is not sealed, and send a packet of the peer again.
+func TestReceive_OnlyTheNewestPacketMovesTheConnection(t *testing.T) {
+	lAlice, lBob, connAlice, connBob := testHandshake(t)
+	ours, other := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.99")
+	attacker := netip.MustParseAddrPort("203.0.113.66:666")
+	streamAlice := connAlice.Stream(0)
+	packet := func(text string) []byte {
+		_, err := streamAlice.Write([]byte(text))
+		assert.NoError(t, err)
+		connAlice.nextWriteTime = 0
+		_, _, err = connAlice.flushStream(streamAlice, 2*secondNano)
+		assert.NoError(t, err)
+		pkts := sent(lAlice)
+		assert.Len(t, pkts, 1)
+		return pkts[0]
+	}
+	state := func() (netip.Addr, uint64) { return connBob.localAddr, connBob.lastReadTimeNano }
+
+	first, second := packet("one"), packet("two")
+	_, err := lBob.receive(second, getTestRemoteAddr(), ours, 100)
+	assert.NoError(t, err)
+	addr, last := state()
+	assert.Equal(t, ours, addr)
+	assert.Equal(t, uint64(100), last)
+
+	for name, pkt := range map[string][]byte{
+		"forged InitCtEp":     encodeInit(initCtEp, connAlice.connId, make([]byte, ctSize)),
+		"forged InitCtIdSnd":  encodeInit(initCtIdSnd, connAlice.connId, make([]byte, ctValueSize)),
+		"forged InitKeyIdRcv": encodeInit(initKeyIdRcv, connAlice.connId, make([]byte, pubKeySize)),
+		"sent again":          second,
+		"held back":           first,
+	} {
+		_, err := lBob.receive(pkt, attacker, other, 200)
+		assert.NoError(t, err, name)
+		addr, last = state()
+		assert.Equal(t, ours, addr, name)
+		assert.Equal(t, uint64(100), last, name)
+	}
+
+	// The peer itself may come in by another of our addresses
+	_, err = lBob.receive(packet("three"), getTestRemoteAddr(), other, 300)
+	assert.NoError(t, err)
+	addr, last = state()
+	assert.Equal(t, other, addr)
+	assert.Equal(t, uint64(300), last)
 }

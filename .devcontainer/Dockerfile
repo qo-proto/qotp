@@ -8,7 +8,9 @@ RUN pacman -Syu --noconfirm --needed \
         openssh \
         firefox \
         typst \
+        go \
         ttf-jetbrains-mono-nerd \
+        noto-fonts \
     && rm -rf /var/cache/pacman/pkg/*
 
 RUN groupadd --gid 1000 dev \

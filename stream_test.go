@@ -129,7 +129,7 @@ func TestStream_WriteEmptyData(t *testing.T) {
 	assert.Equal(t, 0, n)
 }
 
-// wakeCounter counts how often Write asked the event loop to run.
+// wakeCounter counts how often a stream asked the event loop to run.
 type wakeCounter struct {
 	NetworkConn
 	wakes int
@@ -154,6 +154,12 @@ func TestStream_Write_PartialFillWakesLoop(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, 0, n)
 	assert.Equal(t, 1, wc.wakes)
+
+	// A ping and a close are something to send too
+	s.Ping()
+	assert.Equal(t, 2, wc.wakes)
+	s.Close()
+	assert.Equal(t, 3, wc.wakes)
 }
 
 // =============================================================================
@@ -191,7 +197,7 @@ func TestStream_MultipleStreams_SendReceive(t *testing.T) {
 	listenerB.Flush(connPair.Conn2.localTime)
 	connPair.recipientToSender(0)
 
-	// Process ACK. A pure ACK now yields no stream: maxPayload lives in the
+	// Process ACK. A pure ACK now yields no stream: maxPU lives in the
 	// fixed header, so an ACK-only packet no longer drags a stream header
 	// along (see TestConn_ProcessIncomingPayload_AckOnlyNoPhantomStream).
 	_, err = connA.listener.Listen(minDeadline, connPair.Conn1.localTime)

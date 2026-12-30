@@ -1,23 +1,12 @@
 package qotp
 
-import (
-	"sync"
-	"sync/atomic"
-)
+import "sync"
 
 // =============================================================================
 // Receive buffer - reorders incoming segments and delivers them in order
 // =============================================================================
 
 const rcvBufferCapacity = 16 * 1024 * 1024 // 16MB
-
-type rcvInsertStatus int
-
-const (
-	rcvInsertOk rcvInsertStatus = iota
-	rcvInsertDuplicate
-	rcvInsertBufferFull
-)
 
 // =============================================================================
 // Connection-level receive buffer (manages all streams)
@@ -29,16 +18,11 @@ type receiver struct {
 	capacity        int
 	len             int
 	ackList         []*ack
-	held            *ack // see ackHoldNano
-	heldDueNano     uint64
-	heldStart       uint64 // offset of the first packet the held ACK answers
-	heldCount       int    // packets it answers
 	advertised      uint64 // free space the peer was last told about
 	// Payload admitted, counted on arrival so it does not freeze behind a
 	// head-of-line hole like the delivered offset does
-	received   uint64
-	mu         sync.Mutex
-	holdWanted atomic.Bool // the peer asks for held ACKs (see flagHold)
+	received uint64
+	mu       sync.Mutex
 }
 
 func newReceiveBuffer(capacity int) *receiver {
@@ -76,29 +60,12 @@ type reassemblyBuffer struct {
 	droppedPackets uint64 // dropped for lack of buffer space
 	droppedBytes   uint64
 
-	// For holding an ACK (see ackHoldNano): when the last packet came, the
-	// gap before it, the end of what was received, and the end of what the
-	// ACKs sent so far cover without a gap
-	lastArriveNano, arriveGapNano uint64
-	maxEnd, ackedEnd              uint64
-
 	// The last run receivedBelow found: [runLow, runEnd) was received
 	// without a gap. Received bytes stay received, so a later walk that
 	// reaches it can stop there instead of walking every segment down to
 	// the hole, which after one loss made each ACK cost the whole run
 	runLow, runEnd uint64
 }
-
-// While the peer asks (flagHold, see ackPath), an in-order packet's ACK-only
-// answer is held for the next packet when packets come less than
-// ackHoldNano/2 apart: the next ACK's run covers it. Up to ackHoldPackets
-// ACKs are held in a row, so one ACK answers up to three packets, and it goes
-// out at most ackHoldNano after the first. On a path whose ACK direction is
-// slow this cuts the ACKs to a third.
-const ackHoldNano = uint64(1 * msNano)
-
-// ACKs held in a row at most (see ackHoldNano)
-const ackHoldPackets = 2
 
 // countIfLate counts data below nextInOrder on an unreliable stream. The
 // sender never retransmits such data, so it cannot be a duplicate of what
@@ -116,8 +83,9 @@ func (s *reassemblyBuffer) countIfLate(dataLen uint64) {
 
 // insert stores a segment. Overlaps with neighbouring segments are left in
 // place and resolved on delivery: overlapping bytes from an honest peer are
-// identical, and the peer is authenticated.
-func (rb *receiver) insert(streamID uint32, offset uint64, nowNano uint64, userData []byte) rcvInsertStatus {
+// identical, and the peer is authenticated. It returns false for a segment
+// dropped for lack of space, which is not acknowledged; a duplicate is taken.
+func (rb *receiver) insert(streamID uint32, offset uint64, userData []byte, isClose bool) bool {
 	dataLen := len(userData)
 
 	rb.mu.Lock()
@@ -127,8 +95,8 @@ func (rb *receiver) insert(streamID uint32, offset uint64, nowNano uint64, userD
 
 	// Past the close offset: ACK so the peer stops, but drop
 	if stream.closeAtOffset != nil && offset >= *stream.closeAtOffset {
-		rb.ackList = append(rb.ackList, &ack{streamId: streamID, offset: offset, len: uint16(dataLen)})
-		return rcvInsertDuplicate
+		rb.ackList = append(rb.ackList, &ack{streamId: streamID, offset: offset, len: uint16(dataLen), isClose: isClose})
+		return true
 	}
 
 	// In-order data is accepted even when full: it is drainable at once, and
@@ -137,22 +105,15 @@ func (rb *receiver) insert(streamID uint32, offset uint64, nowNano uint64, userD
 	if !advancesDelivery && rb.len+dataLen > rb.capacity {
 		stream.droppedPackets++
 		stream.droppedBytes += uint64(dataLen)
-		return rcvInsertBufferFull
+		return false
 	}
 
 	// Always ACK: a retransmit means the first ACK was lost
-	rb.ackList = append(rb.ackList, &ack{streamId: streamID, offset: offset, len: uint16(dataLen)})
-	if nowNano > stream.lastArriveNano {
-		if stream.lastArriveNano > 0 {
-			stream.arriveGapNano = nowNano - stream.lastArriveNano
-		}
-		stream.lastArriveNano = nowNano
-	}
-	stream.maxEnd = max(stream.maxEnd, offset+uint64(dataLen))
+	rb.ackList = append(rb.ackList, &ack{streamId: streamID, offset: offset, len: uint16(dataLen), isClose: isClose})
 
 	if offset+uint64(dataLen) <= stream.nextInOrder {
 		stream.countIfLate(uint64(dataLen))
-		return rcvInsertDuplicate
+		return true
 	}
 
 	// Trim what was already delivered or skipped
@@ -168,7 +129,7 @@ func (rb *receiver) insert(streamID uint32, offset uint64, nowNano uint64, userD
 	newBytes := dataLen
 	if existing, exists := stream.segments.get(offset); exists {
 		if dataLen <= len(existing) {
-			return rcvInsertDuplicate
+			return true
 		}
 		rb.len -= len(existing)
 		newBytes -= len(existing)
@@ -177,7 +138,7 @@ func (rb *receiver) insert(streamID uint32, offset uint64, nowNano uint64, userD
 	stream.segments.putOrdered(offset, userData)
 	rb.len += dataLen
 	rb.received += uint64(newBytes)
-	return rcvInsertOk
+	return true
 }
 
 // =============================================================================
@@ -323,78 +284,26 @@ func (rb *receiver) isFinished(streamID uint32) bool {
 // ACK management
 // =============================================================================
 
-func (rb *receiver) queueAck(streamID uint32, offset uint64, length uint16) {
+func (rb *receiver) queueAck(streamID uint32, offset uint64, length uint16, isClose bool) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
-	rb.ackList = append(rb.ackList, &ack{streamId: streamID, offset: offset, len: length})
+	rb.ackList = append(rb.ackList, &ack{streamId: streamID, offset: offset, len: length, isClose: isClose})
 }
 
-func (rb *receiver) getSndAck(nowNano uint64) *ack {
+// getSndAck takes the next ACK to send, nil if none. Its run is measured
+// now, so it holds what came since the ACK was queued.
+func (rb *receiver) getSndAck() *ack {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 	if len(rb.ackList) == 0 {
-		if h := rb.held; h != nil && nowNano >= rb.heldDueNano {
-			rb.held = nil
-			return rb.finishAck(h)
-		}
 		return nil
 	}
 	a := rb.ackList[0]
 	rb.ackList = rb.ackList[1:]
-	if h := rb.held; h != nil {
-		rb.held = nil
-		if h.streamId != a.streamId || a.offset != h.offset+uint64(h.len) {
-			// Not right behind it: the held one goes first
-			rb.ackList = append([]*ack{a}, rb.ackList...)
-			return rb.finishAck(h)
-		}
-		// Its run covers the held one: held in its place, still due when
-		// the first was
-		if rb.heldCount < ackHoldPackets && rb.holdable(a, rb.heldStart) {
-			rb.held = a
-			rb.heldCount++
-			return nil
-		}
-		return rb.finishAck(a)
+	if s := rb.streams[a.streamId]; s != nil && !s.unreliable {
+		a.run = s.receivedBelow(a.offset)
 	}
-	if rb.holdable(a, a.offset) {
-		rb.held, rb.heldDueNano, rb.heldStart, rb.heldCount = a, nowNano+ackHoldNano, a.offset, 1
-		return nil
-	}
-	return rb.finishAck(a)
-}
-
-// holdable: a is the only ACK pending, for in-order reliable data from
-// start on, the end of what came, and packets come close together; caller
-// holds the lock
-func (rb *receiver) holdable(a *ack, start uint64) bool {
-	s := rb.streams[a.streamId]
-	return rb.holdWanted.Load() && len(rb.ackList) == 0 && s != nil && !s.unreliable && a.len > 0 &&
-		start == s.ackedEnd && a.offset+uint64(a.len) == s.maxEnd &&
-		s.arriveGapNano > 0 && s.arriveGapNano < ackHoldNano/2 &&
-		(s.closeAtOffset == nil || s.maxEnd < *s.closeAtOffset)
-}
-
-// finishAck measures the run when the ACK goes out, so it holds what came
-// since it was queued; caller holds the lock
-func (rb *receiver) finishAck(ack *ack) *ack {
-	if s := rb.streams[ack.streamId]; s != nil && !s.unreliable {
-		ack.run = s.receivedBelow(ack.offset)
-		if end := ack.offset + uint64(ack.len); end > s.ackedEnd && ack.offset-min(ack.run, ack.offset) <= s.ackedEnd {
-			s.ackedEnd = end
-		}
-	}
-	return ack
-}
-
-// heldWait is how long until a held ACK is due, 0 if none is held
-func (rb *receiver) heldWait(nowNano uint64) uint64 {
-	rb.mu.Lock()
-	defer rb.mu.Unlock()
-	if rb.held == nil {
-		return 0
-	}
-	return max(rb.heldDueNano, nowNano+1) - nowNano
+	return a
 }
 
 // receivedBelow is how many bytes right below offset were received without
@@ -432,7 +341,7 @@ func (s *reassemblyBuffer) receivedBelow(offset uint64) uint64 {
 func (rb *receiver) hasPendingAcks() bool {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
-	return len(rb.ackList) > 0 || rb.held != nil
+	return len(rb.ackList) > 0
 }
 
 func (rb *receiver) hasPendingAckForStream(streamID uint32) bool {
@@ -443,7 +352,7 @@ func (rb *receiver) hasPendingAckForStream(streamID uint32) bool {
 			return true
 		}
 	}
-	return rb.held != nil && rb.held.streamId == streamID
+	return false
 }
 
 // =============================================================================

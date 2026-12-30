@@ -1,18 +1,24 @@
 #set document(title: "QOTP -- Why", author: "QOTP")
 #set page(paper: "a4", margin: 1.05cm, columns: 2)
-#set text(
-  font: ("JetBrainsMonoNL NF", "Source Code Pro", "DejaVu Sans Mono"),
-  size: 7.2pt,
-)
-#set par(justify: false, leading: 0.72em, spacing: 1.15em)
-#show heading: set text(size: 8.4pt)
+#set text(font: "Noto Sans", size: 8.5pt, lang: "en", hyphenate: true)
+#set par(justify: true, leading: 0.72em, spacing: 1.15em)
+#set table(stroke: 0.3pt + luma(170), inset: 4.5pt)
+
+// Mono, flush left, wherever alignment carries meaning: code and tables.
+#let mono(it) = {
+  set text(size: 6.5pt, font: "JetBrainsMonoNL NF")
+  it
+}
+#show heading: set text(size: 10pt)
 #show heading: set block(above: 1.5em, below: 0.7em)
-#show raw: set text(size: 6.5pt)
+#show raw: mono
+#show raw.where(block: true): set par(justify: false)
+#show table: set text(size: 6.5pt, font: "JetBrainsMonoNL NF")
+#show table: set par(justify: false)
 #show raw.where(block: true): b => block(
   fill: luma(243), inset: 7pt, radius: 2pt, width: 100%, above: 1.1em, below: 1.1em,
   breakable: false, b,
 )
-#set table(stroke: 0.3pt + luma(170), inset: 4.5pt)
 
 #place(top + center, scope: "parent", float: true, clearance: 1.4em)[
   #text(size: 15pt, weight: "bold")[
@@ -31,16 +37,17 @@ defaults.
 = A.1 One suite, two layers
 
 There is no cipher negotiation because negotiation is
-where downgrade attacks live. Version 0 exchanged keys
-with X25519; version 1 uses X-Wing, ML-KEM-768 and
-X25519 together. ML-KEM is believed to hold against a
+where downgrade attacks live. An earlier design
+exchanged keys with X25519; this one uses X-Wing,
+ML-KEM-768 and X25519 together. ML-KEM is believed to hold against a
 quantum computer, including one that opens today's
 recorded traffic later; X25519 has held against every
 other attack for twenty years, while ML-KEM and its
 implementations are young. X-Wing hashes both secrets
 into one, so it holds as long as either does. The
-version bits selected the successor, which is what they
-are for.
+earlier design was never released, so this one is
+version 0; the version bits are there to select a
+successor.
 
 *Why X25519.* It adds 32 bytes to a key and to a
 ciphertext, which leaves both in one packet beside the
@@ -65,9 +72,15 @@ adds a label, so the secret is QOTP's alone.
 The sequence number is encrypted separately, under a
 nonce taken from the sealed payload, so that a passive
 observer cannot count packets or correlate flows by
-their counters. QUIC solves the same problem with
-header protection; this is the same idea with fewer
-moving parts.
+their counters. Encrypting a packet twice this way is
+not new. QUIC's header protection (RFC 9001, section
+5.4) and the record number encryption of DTLS 1.3
+(RFC 9147, section 4.2.3) seal the packet first and
+then mask its number with a second cipher, keyed for
+that alone and fed a sample of the ciphertext. This is
+the same idea with fewer moving parts: the packet's own
+key, and XChaCha20, whose 24-byte nonce takes the
+sample whole.
 
 = A.2 The handshake
 
@@ -84,8 +97,8 @@ which: `Key` or `Ct`, and the pair it belongs to.
 *Three pairs.* The ephemeral pair gives forward
 secrecy. The two identity pairs prove the two peers:
 whoever opens the ciphertext made for a key holds that
-key. Version 0 sent the dialing peer's identity key
-too, but never used it, so it was a claim. Here it is
+key. The earlier design sent the dialing peer's
+identity key too, but never used it, so it was a claim. Here it is
 proven, by the same exchange as the other two, and a
 peer that wants to stay unknown uses a new identity key
 for every connection: there is no anonymous variant of
@@ -117,10 +130,12 @@ signatures, and an ML-DSA-87 key and signature are 2592
 and 4627 bytes, too much for a handshake packet. So the
 handshake carries only the 32-byte hash of the signing
 key, and the ID is a hash over it and the identity key.
-The hash goes with each ciphertext a peer sends: a key
-fills its packet, and a ciphertext leaves room. The
-session key binds it, as each part is taken over the
-ciphertext with the hash beside it. The handshake does not prove that the peer
+The hash goes with the ciphertext a peer makes for the
+other's identity key: a key fills its packet, and a
+ciphertext leaves room. Once is enough, so the
+ciphertext for the ephemeral key travels alone. The
+session key binds the hash, as the part is taken over
+the ciphertext with the hash beside it. The handshake does not prove that the peer
 holds the signing key, only which one its ID names;
 what is signed should therefore include the ID.
 The signing key is ML-DSA-87, the strongest of the
@@ -191,17 +206,25 @@ stale, as a peer with a new key has a new ID, and no
 one can plant a wrong one. One from out of band, DNS
 included, is checked the same way.
 
-The rest stays as it was, so nothing depends on the
-shortcut. Rcv opens a ciphertext only for a handshake
-under way from that address, and sends the
-confirmation only with a reply: 40 bytes, while the
-key it replaces would have been 1225. Snd still sends
-InitCtIdRcv until Rcv answers, as the proof of Snd; a
-Data packet behind it opens under the same parts and
-does as well, so a lost InitCtIdRcv costs no data.
-When the confirmation is lost, or Rcv sealed it with a
-newer reply than the one Snd took, the handshake takes
-two round trips as without the key. The confirmation
+Nothing depends on the shortcut. Rcv opens a
+ciphertext only for a handshake under way from that
+address, and sends the confirmation only with a reply:
+40 bytes, while the key it replaces would have been
+1225. After the confirmation the proof of Snd is its
+first Data packet, which opens under the same parts:
+Rcv holds the ciphertext, so InitCtIdRcv would bring
+1152 bytes it has and make it open them a second time.
+With nothing to send, that packet is a probe, tracked
+and sent again like data; one that is not tracked
+would be acknowledged like a close without data at the
+same offset. Snd waits one RTO for the confirmation,
+as for any packet: it arrives right behind the
+replies, and a Snd that did not wait would send
+InitCtIdRcv before it has read it. When the
+confirmation is lost, or Rcv sealed it with a newer
+reply than the one Snd took, InitCtIdRcv goes out
+after that wait, and the handshake takes two round
+trips as without the key. The confirmation
 takes sequence number 0, which no connection uses:
 that tells it from Rcv's packets without a message
 type of its own, and makes every confirmation under a
@@ -311,8 +334,8 @@ a passive observer, but it sends Snd's identity key
 only in the third message and the ciphertext for it in
 a fourth, so Rcv would know Snd half a round trip
 later and hold state for an unproven address longer.
-The ciphertexts also carry `hashSig`, which has no
-counterpart in Noise. The primitives are X-Wing for
+The ciphertexts for the identity keys also carry
+`hashSig`, which has no counterpart in Noise. The primitives are X-Wing for
 every key, SHA3-256 and ChaCha20-Poly1305; SHA3 is
 not one of Noise's hash functions, and there is no
 HKDF chain. So QOTP takes the pattern, not the
@@ -356,11 +379,11 @@ resolver library handles it; a record type of our own
 would need the generic syntax of RFC 3597 in the zone
 file, which many providers refuse, and Go's resolver
 cannot ask for it. Inside TXT both forms cost a client
-a few lines. Text, `v=qotp1; id=` and 43 characters of
+a few lines. Text, `v=qotp0; id=` and 43 characters of
 base64url, survives every web form and is readable in
 `dig`; base64url and not standard base64, so that an
 ID can go into a URL or a file name as it is. Binary,
-`qotp1` and the 32 bytes, is 16 bytes shorter and
+`qotp0` and the 32 bytes, is 16 bytes shorter and
 needs no decoding, but a zone file writes it as
 escapes, and not every provider takes those.
 
@@ -436,7 +459,7 @@ it cannot live inside a per-stream ACK block: a sender
 blocked on a stale window has nothing to acknowledge,
 and would never receive the update.
 
-`maxPayload` is different: it changes rarely, if ever.
+`maxPU` is different: it changes rarely, if ever.
 A sender puts it on every packet only until the peer
 has acknowledged one of them. Any of those packets may
 be the first to arrive, so none can be the one that
@@ -446,23 +469,57 @@ answer to InitCtIdRcv is as good as an acknowledgement.
 Until the peer's value is known a connection stays at
 1232.
 
-*What goes together.* Only a packet with a stream
-header is acknowledged, and a close and `maxPayload`
-both have to be. So the flags start with a kind: an
-ACK alone, a stream header, a stream header that
-closes, a stream header with `maxPayload`. All four
-values are used, and a close without a stream header,
-or `maxPayload` on a packet nobody acknowledges,
-cannot be written. A close does not carry
-`maxPayload`. Three more flags, an ACK block, the
-best-effort marker and the request to hold ACKs (A.6),
-go with any stream header and mean nothing on an ACK
-packet, where they are ignored: no flags byte has to
-be refused. The cost of the kind is
-a peer that closes its only stream before sending
-anything else and then only receives: it has no packet
-left to put `maxPayload` on, and the connection stays
-at 1232.
+*What goes together.* The flags are one bit for each
+thing a packet may have: an ACK block, a stream
+header, and what describes the two. Only a packet with
+a stream header is acknowledged, and a close has to
+be. So its bit needs the stream header's, as do the
+best-effort marker and the bit for a 48-bit stream
+offset; the bits for a 48-bit ACK offset and for the
+ACK of a close need the ACK block's. A packet has at
+least one of the two blocks.
+That leaves 88 of the 256 values, and a receiver drops
+a packet with any other: no bit is ever set and
+ignored. With both blocks everything goes with
+everything.
+
+*The ACK of a close says so.* An ACK names a packet by
+stream, offset and length. That is enough for data,
+but a close without data has a length of 0, as have a
+ping, a probe and a window announcement, and one of
+those sent just before it has the same offset too. If
+the close was lost, the ACK of the other would pass
+for its own: the sender would stop, and the peer would
+wait for an end that never comes. So an ACK has a bit
+that says it is for a close. It is not a message type:
+those are outside the encryption, where anyone on the
+path could see a stream end. It takes the last free
+bit of the flags, so a further one needs a new version.
+
+`maxPU` goes on any packet. A close carries it,
+so a peer that closes its only stream before sending
+anything else, and then only receives, does not leave
+the connection at 1232. An ACK alone carries it as
+well. It is never acknowledged, so it cannot end the
+sending: while the value is due an ACK goes out with a
+stream header, and that packet's acknowledgement ends
+it. But when that packet is lost, the ACKs alone that
+follow until its timeout bring the value, and the peer
+is not held at 1232 for that long.
+
+Each block has its own offset width, as the two
+offsets belong to opposite directions. In a large
+transfer one way with small requests the other, one is
+beyond 16 MB and the other is not; a shared bit would
+cost every packet with both blocks 3 bytes, and widen
+an ACK packet for a stream offset that is not in it.
+
+An earlier layout put four cases into a two-bit kind:
+an ACK alone, a stream header, one that closes, one
+with `maxPU`. It saved two bits, could not put a
+close and `maxPU` on one packet, and left bits
+that meant nothing on an ACK packet, where they were
+ignored.
 
 A window is a snapshot of free space, valid at the
 moment it was built. Packets reorder, so an older
@@ -616,52 +673,79 @@ packets right above a hole whose own ACKs were lost
 fall out of it, and with 10% loss each way the slowest
 tenth took 23% longer.
 
-The run also lets one ACK answer several packets. When
-the sender asks, the ACK for in-order data is held
-while packets come less than 0.5 ms apart, up to two in
-a row and 1 ms, so the next one's run covers it. Where
-the ACK direction is the bottleneck, as on ADSL or a
-cable upload, a third of the ACKs doubles the rate: 35
-instead of 16 Mbit/s with a 1 Mbit/s return.
+Every packet with a stream header is answered by its
+own ACK, at once. An ACK-only packet is 72 bytes on the
+wire against 1480 for a full data packet, so the ACKs
+need about 1:20 of the forward rate on the way back.
+The protocol assumes a return path of 1:15 or better,
+a little headroom over what they need, so a path that
+meets it never needs a thinner ACK. The assumption is
+what keeps this part of the code small: one ACK per
+packet, sent at once, needs no hold timer, no bundling
+field, no request flag, and no logic to distrust the
+peer's clock. A path worse than 1:15 pays throughput
+instead, which is the whole cost it takes on. On one
+that is more asymmetric, as some cable gigabit
+tiers and ADSL are, the ACKs fill the return direction
+and the forward rate is what they let through: 16
+Mbit/s on a 50 Mbit/s path with a 1 Mbit/s return.
 
-Held always, they cost elsewhere. The ACKs come in
-bunches, and the sender's packets with them: next to
-TCP and QUIC on a 21-packet buffer those bursts
-overflowed it by themselves, the loss test took the
-loss for the path's, and QOTP's share of three flows
-rose from a third to a half. On a short path the hold
-is many round trips: on localhost it read as a queue,
-the window fell to two packets, every ACK then waited
-out the hold, and bulk transfers of 1452-byte packets
-stuck at 17 Mbit/s in 6 of 10 runs.
+*Cable is closing the gap.* The ratio a subscriber sees
+is download to upload, and US cable has moved inside
+1:15 in the past two years as operators widened the
+upstream band. Median uploads, from Ookla's
+#link("https://www.ookla.com/articles/cable-providers-improving-uplink-speeds")[study of cable uplink upgrades] (Q2 2024 against Q2 2025),
+against the downloads of Ookla's
+#link("https://www.ookla.com/research/reports/united-states-converged-report-h1-2026")[US converged report, H1 2026], 376.6 Mbit/s
+for Xfinity and 368.66 Mbit/s for Spectrum:
 
-So the sender asks only when its ACKs queue on the way
-back. Every ACK carries the receiver's clock when it
-left. The sender's clock at its arrival minus that
-stamp is the offset between the clocks plus the ACK's
-one-way delay, and its rise over the minimum of the
-last 5 to 10 s is the queue. The sender asks when the
-queue exceeds 2 ms and a quarter of the minimum round
-trip for every ACK of a round trip, on a path whose
-minimum round trip is 4 ms or more, and the request
-lasts 10 s after the queue last showed. Asking on lost
-ACKs instead missed a slow return with a deep buffer,
-where an ACK-clocked sender's ACKs queue rather than
-drop: 16 instead of 34 Mbit/s.
+#table(
+  columns: (1.3fr, 1fr, 1fr, 1fr),
+  [*operator, split*], [*up 2024*], [*up 2025*], [*down : up*],
+  [Xfinity, sub-split], [23.7], [—], [16:1],
+  [Xfinity, mid-split], [—], [41.0], [9:1],
+  [Xfinity, DOCSIS 4.0], [36.42], [63.86], [6:1],
+  [Spectrum, sub-split], [20.5], [—], [18:1],
+  [Spectrum, high-split], [20.5], [162.8], [2:1],
+)
 
-The stamp is the peer's word, so it decides nothing
-else, and only within what the sender measured itself:
-the queue it shows is capped at the rise of the
-sender's own round trip, and when more than a quarter
-of the readings are longer than the whole round trip,
-which no queue on the way back can be, the requests
-stop. A peer whose clock jumps, stops, drifts or lies
-can at worst have ACKs held where they need not be, or
-not held where they should be. Two bytes are enough:
-the unit, 65.5 µs, is below what two clocks drift apart
-in the window (up to 1 ms), and the stamp, which wraps
-every 4.3 s, is read right while the delay changes by
-less than 2.1 s from one ACK to the next.
+All but the first row are Mbit/s, each one the mean of
+the markets the study lists. Xfinity's nationwide
+mid-split took its markets from a ~23-24 baseline to a
+~40-42 one (Chicago 23.54 to 40.06, Denver 23.83 to
+42.03, Seattle 23.98 to 43.56); Colorado Springs, where
+DOCSIS 4.0 is live, went 36.42 to 63.86. Charter's
+high-split markets went from ~17-23 to ~108-202
+(Dallas 17.27 to 158.42, Plano 21.38 to 107.81, Frisco
+23.43 to 200.35, Lexington 21.33 to 148.78), about 15%
+of its footprint at the time. DOCSIS 4.0 is specified
+for symmetric multi-gigabit service, up to 10 Gbit/s
+down and 6 Gbit/s up of capacity
+(#link("https://www.cablelabs.com/technologies/docsis-4-0-technology")[CableLabs]),
+so the trend runs toward 1:1.
+
+The assumption is about one node, which a median does
+not promise, and an ADSL line or a cable node not yet
+upgraded sits outside it. Those pay throughput, not
+correctness, and 18:1 today is 9:1 after one band
+change, with nothing in the protocol different. The
+trend is not a guarantee either: the same report notes
+that a typical customer's upstream use is about 10% of
+the downstream, which is where 1:15 came from.
+
+An earlier version let one ACK answer up to three
+packets there, held for up to 1 ms, when the sender
+asked for it; it asked when a clock stamp on every ACK
+showed them queueing on the way back. That doubled the
+rate on such paths, at the cost of two bytes on every
+ACK, a flag, and the logic to distrust the peer's
+clock. Held always, without the request, the bunched
+ACKs made bursts that overflowed small buffers, and on
+localhost the hold read as a queue. It was removed for
+the assumption above: that version paid code for the
+rate, two bytes on every ACK, a flag, a hold timer and
+the clock-trust logic, where the assumption makes an
+asymmetric path pay throughput instead.
 
 A packet's timer runs from its send, or from the
 latest ACK while no packet sent after it has been
@@ -705,7 +789,8 @@ to read, so that one read per call meets the cause.
 Each peer takes its first RTT sample from the
 handshake: Snd from its requests to the first reply,
 none if it re-sent them; Rcv from the later of its
-replies to InitKeyEp and InitKeyIdSnd to InitCtIdRcv,
+replies to InitKeyEp and InitKeyIdSnd to the packet
+that finishes the handshake,
 none if either request came twice. Without it a peer on a path
 slower than the default RTO would retransmit every
 packet before its acknowledgement arrives, and a
@@ -1041,7 +1126,7 @@ tries the next key only when the others have failed,
 and never before it has a session key at all, since
 the hash of nothing is something anybody can compute.
 
-Version 0 exchanged fresh keys here instead. With
+The earlier design exchanged fresh keys here instead. With
 a KEM that would put a 1216-byte key into a data
 packet, which leaves no room beside it, to guard
 against a wrap that a sender reaches after `2^47`
@@ -1049,6 +1134,17 @@ packets. The ratchet is one-way, so an old key cannot
 be recovered from a newer one; what it does not do is
 recover from a stolen current key, which a fresh
 exchange would.
+
+QUIC ratchets too. Its key update (RFC 9001, section 6)
+hashes the current secret into the next one, with HKDF
+and the label `quic ku`, and exchanges nothing; TLS 1.3
+updates its traffic secrets the same way. So QUIC
+accepts the same limit: a stolen current key gives away
+the later ones. The difference is the announcement.
+QUIC flips a Key Phase bit in the packet header, and
+the peer has to follow with its own keys. QOTP spends
+no bit: each direction ratchets on its own, at a
+sequence number both sides know.
 
 = A.14 One loop
 

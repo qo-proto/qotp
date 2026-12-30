@@ -61,8 +61,8 @@ func (s *Stream) Write(userData []byte) (int, error) {
 	}
 
 	n := s.conn.snd.queueData(s.streamID, userData)
-	if n > 0 { // wake the loop so Flush can send it
-		if err := s.conn.listener.localConn.TimeoutReadNow(); err != nil {
+	if n > 0 {
+		if err := s.conn.wakeLoop(); err != nil {
 			return 0, err
 		}
 	}
@@ -76,6 +76,7 @@ func (s *Stream) Write(userData []byte) (int, error) {
 // Close closes the send direction; receiving continues until the peer's FIN
 func (s *Stream) Close() {
 	s.conn.snd.close(s.streamID)
+	s.conn.wakeLoop()
 }
 
 // IsClosing reports that Close has been called: Write returns io.EOF, and
@@ -188,4 +189,5 @@ func (s *Stream) PeerPubKeyHash() ([hashSize]byte, bool) {
 // Ping queues a best-effort ping, e.g. for an RTT sample
 func (s *Stream) Ping() {
 	s.conn.snd.queuePing(s.streamID)
+	s.conn.wakeLoop()
 }

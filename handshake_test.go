@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/mldsa"
 	"encoding/binary"
+	"math"
 	"net/netip"
 	"testing"
 
@@ -152,7 +153,7 @@ func TestHandshake_Flow(t *testing.T) {
 	for _, encData := range n.sentA {
 		assert.Equal(t, conservativeMTU, len(encData), "requests are padded")
 	}
-	for i, size := range []int{1161, 1161, 1225} {
+	for i, size := range []int{1129, 1161, 1225} {
 		assert.Equal(t, size, len(n.sentB[i]))
 	}
 	assert.Empty(t, n.gotB)
@@ -231,12 +232,12 @@ func TestHandshake_SignatureTracedToID(t *testing.T) {
 	}
 }
 
-// A peer sends its maxPayload until it knows the other side has it, and not
+// A peer sends its maxPU until it knows the other side has it, and not
 // longer, also when it only receives: its ACK-only packets are never
 // acknowledged, so they can never be what ends it. The dialing peer knows
 // from the answer to InitCtIdRcv, the dialed peer from the acknowledgement
 // of its first packet.
-func TestHandshake_MaxPayload_StopsWhenThePeerHasIt(t *testing.T) {
+func TestHandshake_MaxPU_StopsWhenThePeerHasIt(t *testing.T) {
 	for _, receiver := range []string{"the dialing peer", "the dialed peer"} {
 		n := newHsNet(t)
 		connA, err := n.a.dial(netip.AddrPort{}, nil)
@@ -257,10 +258,10 @@ func TestHandshake_MaxPayload_StopsWhenThePeerHasIt(t *testing.T) {
 			n.step(nil, nil)
 		}
 
-		assert.False(t, rcv.maxPayloadDue, receiver)
-		assert.False(t, sender.maxPayloadDue, receiver)
-		assert.Equal(t, n.a.maxPayload, rcv.mtu, "and both have the other's")
-		assert.Equal(t, n.a.maxPayload, sender.mtu)
+		assert.False(t, rcv.maxPUDue, receiver)
+		assert.False(t, sender.maxPUDue, receiver)
+		assert.Equal(t, n.a.maxPU, rcv.mtu, "and both have the other's")
+		assert.Equal(t, n.a.maxPU, sender.mtu)
 
 		ackOnly := 0
 		last := (*sentRcv)[len(*sentRcv)-6:]
@@ -269,12 +270,81 @@ func TestHandshake_MaxPayload_StopsWhenThePeerHasIt(t *testing.T) {
 			assert.NoError(t, err)
 			p, userData, err := decodeProto(payload)
 			assert.NoError(t, err)
-			assert.Equal(t, uint16(0), p.maxPayload, receiver)
+			assert.Equal(t, uint16(0), p.maxPU, receiver)
 			if userData == nil {
 				ackOnly++
 			}
 		}
 		assert.Greater(t, ackOnly, 0, "packets that are never acknowledged themselves")
+	}
+}
+
+// A lost packet does not hold maxPU back. After a handshake of one round
+// trip Bob's first packet is his ACK, with a stream header so that it is
+// acknowledged. When it is lost his next ACKs go alone, until that one has
+// timed out: they carry the value too, and Alice has it with the first of
+// them. It stays due, as an ACK alone is never acknowledged, until Bob's next
+// packet with a stream header is.
+func TestHandshake_MaxPU_OnAnAckAlone(t *testing.T) {
+	n := newHsNet(t)
+	idB, err := n.a.AddPeerIdentity(n.b.Identity())
+	assert.NoError(t, err)
+	connA, err := n.a.dial(netip.AddrPort{}, idB[:])
+	assert.NoError(t, err)
+	_, err = connA.Stream(0).Write(createTestData(20000))
+	assert.NoError(t, err)
+
+	// fromBob opens Bob's Data packets from the given one on
+	var connB *Conn
+	fromBob := func(from int) (headers []*payloadHeader, hasStream []bool) {
+		for _, encData := range n.sentB[from:] {
+			payload, _, err := decryptPacket(data, encData, !connB.initiator, connB.sndKey)
+			assert.NoError(t, err)
+			p, userData, err := decodeProto(payload)
+			assert.NoError(t, err)
+			headers, hasStream = append(headers, p), append(hasStream, userData != nil)
+		}
+		return headers, hasStream
+	}
+
+	// Two replies and the confirmation, then Bob's first packet, which is lost
+	lost := nthOf(data, 1)
+	n.step(nil, lost)
+	n.step(nil, lost)
+	connB, _ = n.b.connMap.get(connA.connId)
+	assert.Equal(t, []cryptoMsgType{initCtEp, initCtIdSnd, data}, n.types(n.sentB[:3]))
+	headers, hasStream := fromBob(3)
+	assert.Greater(t, len(headers), 1)
+	assert.True(t, hasStream[0], "the lost packet: an ACK with a stream header")
+	assert.Equal(t, uint16(n.b.maxPU), headers[0].maxPU)
+	for i, p := range headers[1:] {
+		assert.False(t, hasStream[i+1], "then ACKs alone")
+		assert.NotNil(t, p.ack)
+		assert.Equal(t, uint16(n.b.maxPU), p.maxPU, "which carry it too")
+	}
+
+	n.step(nil, lost)
+	assert.Equal(t, n.b.maxPU, connA.mtu, "Alice has Bob's maxPU from an ACK alone")
+	assert.True(t, connB.maxPUDue, "which is never acknowledged")
+
+	// Once the lost packet has timed out, Bob's next ACK has a stream header
+	// again; Alice acknowledges it, and his ACKs are plain from then on
+	n.run(20000, nil, lost)
+	for range 30 {
+		n.step(nil, lost)
+	}
+	for _, wantStream := range []bool{true, false} {
+		before := len(n.sentB)
+		_, err = connA.Stream(0).Write(createTestData(100))
+		assert.NoError(t, err)
+		for range 3 {
+			n.step(nil, lost)
+		}
+		headers, hasStream = fromBob(before)
+		assert.Len(t, headers, 1)
+		assert.Equal(t, wantStream, hasStream[0])
+		assert.Equal(t, wantStream, headers[0].maxPU != 0)
+		assert.False(t, connB.maxPUDue)
 	}
 }
 
@@ -505,7 +575,8 @@ func TestHandshake_CloseWithoutData_Lost(t *testing.T) {
 
 // Alice knows Bob's identity: InitReqIdRcv brings the ciphertext for his key,
 // Bob confirms along with his replies, and the first stream data leaves one
-// round trip after the dial, behind InitCtIdRcv
+// round trip after the dial. Bob holds the ciphertext already, so there is no
+// InitCtIdRcv: the Data packet gives him the connection.
 func TestHandshake_KnownKey_OneRoundTrip(t *testing.T) {
 	n := newHsNet(t)
 	idB, err := n.a.AddPeerIdentity(n.b.Identity())
@@ -524,16 +595,20 @@ func TestHandshake_KnownKey_OneRoundTrip(t *testing.T) {
 	assert.Equal(t, []cryptoMsgType{initCtEp, initCtIdSnd, data}, n.types(n.sentB))
 	assert.Equal(t, minPacketSize, len(n.sentB[2]), "the confirmation carries nothing")
 
-	// Flight 3: stream data behind InitCtIdRcv
+	// Flight 3: stream data, and nothing else
 	n.step(nil, nil)
-	assert.Equal(t, initCtIdRcv, msgTypeOf(n.sentA[3]))
-	assert.Equal(t, data, msgTypeOf(n.sentA[4]))
+	assert.Equal(t, data, msgTypeOf(n.sentA[3]))
 	assert.NotEmpty(t, n.gotB, "data one round trip after the dial")
-	assert.Equal(t, phaseConfirmed, connA.phase, "Bob's answer to InitCtIdRcv is on its way")
+	assert.Equal(t, phaseConfirmed, connA.phase, "Bob's answer is on its way")
+	connB, _ := n.b.connMap.get(connA.connId)
+	assert.Equal(t, phaseReady, connB.phase, "the Data packet proves Alice to Bob")
 
 	n.run(len(testData), nil, nil)
 	assert.Equal(t, testData, n.gotB)
 	assert.Equal(t, phaseReady, connA.phase)
+	for _, encData := range n.sentA[3:] {
+		assert.Equal(t, data, msgTypeOf(encData), "InitCtIdRcv is never sent")
+	}
 	peer, ok := connA.PeerPubKeyHash()
 	assert.True(t, ok)
 	assert.Equal(t, idB, peer)
@@ -561,8 +636,107 @@ func TestHandshake_KnownKey_LearnedFromAHandshake(t *testing.T) {
 	assert.Nil(t, anyone.hs.ctIdRcv)
 }
 
-// Without the confirmation the handshake goes on as for an unknown key:
-// InitCtIdRcv alone, data after Bob's answer
+// With nothing to send Alice still proves herself after the confirmation:
+// with a probe, a Data packet that has a stream header and no data. It is
+// retransmitted like data, and Bob may then speak first.
+func TestHandshake_KnownKey_NothingToSend(t *testing.T) {
+	for _, lost := range []func([]byte) bool{nil, nthOf(data, 0)} {
+		n := newHsNet(t)
+		idB, err := n.a.AddPeerIdentity(n.b.Identity())
+		assert.NoError(t, err)
+		connA, err := n.a.dial(netip.AddrPort{}, idB[:])
+		assert.NoError(t, err)
+		streamA := connA.Stream(0)
+
+		n.step(lost, nil)
+		n.step(lost, nil)
+		assert.Equal(t, []cryptoMsgType{data}, n.types(n.sentA[3:]), "one probe")
+		assert.Equal(t, minPacketSize+maxPUSize, len(n.sentA[3]), "which carries Alice's maxPU")
+		for range 100 {
+			n.step(lost, nil)
+		}
+		assert.Equal(t, phaseReady, connA.phase)
+		assert.False(t, connA.maxPUDue, "Bob acknowledged the probe")
+		for _, encData := range n.sentA[3:] {
+			assert.Equal(t, data, msgTypeOf(encData), "InitCtIdRcv is never sent")
+		}
+
+		// Bob speaks first
+		connB, exists := n.b.connMap.get(connA.connId)
+		assert.True(t, exists)
+		_, err = connB.Stream(0).Write([]byte("welcome"))
+		assert.NoError(t, err)
+		n.step(nil, nil)
+		n.step(nil, nil)
+		got, err := streamA.Read()
+		assert.NoError(t, err)
+		assert.Equal(t, []byte("welcome"), got)
+	}
+}
+
+// A close without data right after the dial is Alice's first Data packet.
+// When it is lost, it is sent again: no probe takes its place, whose
+// acknowledgement would pass for that of the close.
+func TestHandshake_KnownKey_CloseWithoutData_Lost(t *testing.T) {
+	n := newHsNet(t)
+	idB, err := n.a.AddPeerIdentity(n.b.Identity())
+	assert.NoError(t, err)
+	connA, err := n.a.dial(netip.AddrPort{}, idB[:])
+	assert.NoError(t, err)
+	connA.Stream(0).Close()
+
+	lost := nthOf(data, 0)
+	for range 200 {
+		n.step(lost, nil)
+	}
+	connB, exists := n.b.connMap.get(connA.connId)
+	assert.True(t, exists)
+	streamB, exists := connB.streams.get(0)
+	assert.True(t, exists)
+	assert.True(t, streamB.rcvClosed.Load(), "the close arrived")
+}
+
+// Any one packet of the short handshake may be lost
+func TestHandshake_KnownKey_AnyPacketLost(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fromBob bool
+		msgType cryptoMsgType
+	}{
+		{"InitKeyEp", false, initKeyEp},
+		{"InitKeyIdSnd", false, initKeyIdSnd},
+		{"InitReqIdRcv", false, initReqIdRcv},
+		{"InitCtEp", true, initCtEp},
+		{"InitCtIdSnd", true, initCtIdSnd},
+		{"confirmation", true, data},
+		{"first Data from Alice", false, data},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := newHsNet(t)
+			idB, err := n.a.AddPeerIdentity(n.b.Identity())
+			assert.NoError(t, err)
+			connA, err := n.a.dial(netip.AddrPort{}, idB[:])
+			assert.NoError(t, err)
+			testData := createTestData(5000)
+			_, err = connA.Stream(0).Write(testData)
+			assert.NoError(t, err)
+
+			var lostAB, lostBA func([]byte) bool
+			if tc.fromBob {
+				lostBA = nthOf(tc.msgType, 0)
+			} else {
+				lostAB = nthOf(tc.msgType, 0)
+			}
+			n.run(len(testData), lostAB, lostBA)
+			assert.Equal(t, testData, n.gotB)
+			assert.Equal(t, 1, n.b.connMap.size())
+			assert.Equal(t, 1, n.a.connMap.size())
+		})
+	}
+}
+
+// Without the confirmation the handshake goes on as for an unknown key, an
+// RTO later: InitCtIdRcv alone, data after Bob's answer
 func TestHandshake_KnownKey_ConfirmationLost(t *testing.T) {
 	n := newHsNet(t)
 	idB, err := n.a.AddPeerIdentity(n.b.Identity())
@@ -576,16 +750,24 @@ func TestHandshake_KnownKey_ConfirmationLost(t *testing.T) {
 	lost := nthOf(data, 0)
 	n.step(nil, lost)
 	n.step(nil, lost)
-	assert.Equal(t, []cryptoMsgType{initCtIdRcv}, n.types(n.sentA[3:]), "no data without the confirmation")
+	assert.Empty(t, n.sentA[3:], "Alice waits for the confirmation")
+	assert.Equal(t, phaseKeyed, connA.phase)
+
+	for len(n.sentA) == 3 {
+		n.step(nil, lost)
+	}
+	assert.Equal(t, initCtIdRcv, msgTypeOf(n.sentA[3]), "no data without the confirmation")
+	assert.GreaterOrEqual(t, n.pair.Conn1.localTime-secondNano, minRTO, "an RTO after the replies")
 	assert.Empty(t, n.gotB)
 
 	n.run(len(testData), nil, lost)
 	assert.Equal(t, testData, n.gotB)
+	assert.Equal(t, phaseReady, connA.phase)
 }
 
-// InitCtIdRcv lost: Alice's first Data packet, sealed under the same key,
-// gives Bob the connection, and the data is not lost with it
-func TestHandshake_KnownKey_InitCtIdRcvLost(t *testing.T) {
+// Alice's first Data packet lost: the next one, sealed under the same key,
+// gives Bob the connection, and the lost data is sent again
+func TestHandshake_KnownKey_FirstDataLost(t *testing.T) {
 	n := newHsNet(t)
 	idB, err := n.a.AddPeerIdentity(n.b.Identity())
 	assert.NoError(t, err)
@@ -595,11 +777,14 @@ func TestHandshake_KnownKey_InitCtIdRcvLost(t *testing.T) {
 	_, err = connA.Stream(0).Write(testData)
 	assert.NoError(t, err)
 
-	lost := nthOf(initCtIdRcv, 0)
+	lost := nthOf(data, 0)
 	n.step(lost, nil)
 	n.step(lost, nil)
-	assert.Equal(t, initCtIdRcv, msgTypeOf(n.sentA[3]))
-	assert.NotEmpty(t, n.gotB, "the Data packet made Bob's connection")
+	assert.Greater(t, len(n.sentA), 4, "more than one Data packet")
+	connB, exists := n.b.connMap.get(connA.connId)
+	assert.True(t, exists, "the second Data packet made Bob's connection")
+	assert.Equal(t, phaseReady, connB.phase)
+	assert.Empty(t, n.gotB, "what it carried waits for the first")
 
 	n.run(len(testData), lost, nil)
 	assert.Equal(t, testData, n.gotB)
@@ -699,7 +884,7 @@ func TestHandshake_Reflection_WholeFlight(t *testing.T) {
 	n := newHsNet(t)
 	requests := forged()
 	connId := binary.LittleEndian.Uint64(requests[0][headerSize:])
-	p := encodeProto(&payloadHeader{maxPayload: 9000, rcvWnd: 1 << 30}, []byte("GET /big"))
+	p := encodeProto(&payloadHeader{maxPU: 9000, rcvWnd: 1 << 30}, []byte("GET /big"))
 	guess, _ := encryptPacket(initCtIdRcv, connId, randomBytes(ctValueSize), randomBytes(32), 0, true, p)
 	early, _ := encryptPacket(data, connId, nil, randomBytes(32), 1, true, p)
 
@@ -751,4 +936,203 @@ func TestHandshake_Reflection_Replayed(t *testing.T) {
 	assert.Equal(t, replays*len(requests), len(sent))
 	assert.Less(t, size(sent), size(packets))
 	assertNothingKept(t, n.b)
+}
+
+// =============================================================================
+// A path that takes less than the negotiated size
+// =============================================================================
+
+// narrowConn refuses a packet larger than limit, as a socket does that must
+// not fragment
+type narrowConn struct {
+	*PairedConn
+	limit   int
+	known   bool // it can tell the limit
+	refused int
+}
+
+func (n *narrowConn) WriteToUDPAddrPort(b []byte, remoteAddr netip.AddrPort, localAddr netip.Addr, nowNano uint64) error {
+	if len(b) <= n.limit {
+		return n.PairedConn.WriteToUDPAddrPort(b, remoteAddr, localAddr, nowNano)
+	}
+	n.refused++
+	e := &tooBigError{err: errMsgSize}
+	if n.known {
+		e.maxPU = n.limit
+	}
+	return e
+}
+
+// The interface or a router takes less than both peers' maxPU (a VPN, PPPoE):
+// one packet is refused, and the connection goes on at the size that fits
+func TestPacketTooBig(t *testing.T) {
+	const size = 200_000
+	for _, tt := range []struct {
+		name      string
+		limit     int
+		known     bool
+		narrowsAt int // bytes received when the path narrows
+		want      int
+	}{
+		{"from the start", 1392, true, 0, 1392},
+		{"from the start, size unknown", 1392, false, 0, conservativeMTU},
+		{"later", 1300, true, size / 2, 1300},
+		{"later, size unknown", 1300, false, size / 2, conservativeMTU},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newHsNet(t)
+			socket := &narrowConn{PairedConn: n.pair.Conn1, limit: maxUDPPayload, known: tt.known}
+			n.a.localConn = socket
+			connA, err := n.a.dial(netip.AddrPort{}, nil)
+			assert.NoError(t, err)
+			message := createTestData(size)
+			_, err = connA.Stream(0).Write(message)
+			assert.NoError(t, err)
+
+			if tt.narrowsAt > 0 {
+				for i := 0; i < 2000 && len(n.gotB) < tt.narrowsAt; i++ {
+					n.step(nil, nil)
+				}
+				assert.Equal(t, n.a.maxPU, connA.mtuConfirmed, "the full size was in use")
+			}
+			socket.limit = tt.limit
+			n.run(size, nil, nil)
+
+			assert.Equal(t, message, n.gotB)
+			assert.Equal(t, 1, socket.refused, "one packet is enough to learn it")
+			assert.Equal(t, tt.want, connA.mtu)
+			assert.Equal(t, tt.want, connA.mtuConfirmed)
+			assert.Equal(t, uint64(math.MaxUint64), connA.inflightHi, "no sign of congestion")
+			assert.NoError(t, connA.closeError())
+		})
+	}
+}
+
+// A path that does not even take conservativeMTU is no path for QOTP
+func TestPacketTooBig_BelowMinimum(t *testing.T) {
+	n := newHsNet(t)
+	n.a.localConn = &narrowConn{PairedConn: n.pair.Conn1, limit: 1000, known: true}
+	connA, err := n.a.dial(netip.AddrPort{}, nil)
+	assert.NoError(t, err)
+	streamA := connA.Stream(0)
+	n.step(nil, nil)
+	_, err = streamA.Read()
+	assert.ErrorIs(t, err, ErrConnectionClosed)
+	assert.ErrorIs(t, err, errMsgSize)
+	assert.ErrorContains(t, err, "1000", "it says what the path takes")
+}
+
+func TestSmallerMaxPU(t *testing.T) {
+	v4, v6 := netip.MustParseAddrPort("192.0.2.1:1"), netip.MustParseAddrPort("[2001:db8::1]:1")
+	mapped := netip.MustParseAddrPort("[::ffff:192.0.2.1]:1")
+	assert.Equal(t, 1392, smallerMaxPU(1420, v4, 1452))
+	assert.Equal(t, 1392, smallerMaxPU(1420, mapped, 1452))
+	assert.Equal(t, 1372, smallerMaxPU(1420, v6, 1452))
+	assert.Equal(t, 0, smallerMaxPU(0, v4, 1452), "unknown")
+	assert.Equal(t, 0, smallerMaxPU(1500, v4, 1452), "does not explain the refusal")
+}
+
+// =============================================================================
+// A connection whose streams have all finished
+// =============================================================================
+
+// finishedPair has Bob done with the only stream, and his last ACK lost
+func finishedPair(t *testing.T) (n *hsNet, streamA *Stream, connB *Conn) {
+	n = newHsNet(t)
+	connA, err := n.a.dial(netip.AddrPort{}, nil)
+	assert.NoError(t, err)
+	streamA = connA.Stream(0)
+	_, err = streamA.Write([]byte("hi"))
+	assert.NoError(t, err)
+	n.run(2, nil, nil)
+	connB, _ = n.b.connMap.get(connA.connId)
+	connB.Stream(0).Close()
+	for range 20 {
+		n.step(nil, nil)
+	}
+	streamA.Close()
+	lost := false
+	for i := 0; i < 100 && !connB.rcv.isFinished(0); i++ {
+		n.step(nil, func([]byte) bool { lost = true; return true })
+	}
+	assert.True(t, lost)
+	assert.True(t, connB.rcv.isFinished(0))
+	assert.Equal(t, 0, connB.streams.size())
+	assert.False(t, streamA.sndClosed.Load())
+	return n, streamA, connB
+}
+
+// The peer sends its close again, and is answered although no stream is left
+func TestFinishedConnection_LastAckLost(t *testing.T) {
+	n, streamA, _ := finishedPair(t)
+	for range 100 { // one second
+		n.step(nil, nil)
+	}
+	assert.True(t, streamA.sndClosed.Load(), "Alice's close is acknowledged")
+	assert.NoError(t, streamA.conn.closeError())
+	assert.False(t, n.b.HasActiveStreams(), "and Bob owes no ACK")
+}
+
+// Whatever a peer goes on sending, it does not keep the connection for longer
+// than readDeadline after its last stream
+func TestFinishedConnection_EndsAfterReadDeadline(t *testing.T) {
+	n, _, connB := finishedPair(t)
+	start := n.pair.Conn2.localTime
+	answers := 0
+	now := start
+	for ; now < start+2*readDeadline && n.b.connMap.size() > 0; now += secondNano {
+		connB.lastReadTimeNano = now // a packet has just arrived
+		connB.rcv.queueAck(0, 2, 0, false)
+		n.pair.Conn2.writeQueue = nil
+		n.b.Flush(now)
+		answers += len(n.pair.Conn2.writeQueue)
+	}
+	assert.InDelta(t, readDeadline/secondNano, (now-start)/secondNano, 2)
+	assert.InDelta(t, readDeadline/secondNano, answers, 2, "each was answered until then")
+}
+
+// =============================================================================
+// FIN_ACK
+// =============================================================================
+
+// Alice announces her window, which is answered, and then closes at the same
+// offset. The close is lost: the answer to the announcement is not for it, and
+// she sends it again.
+func TestClose_LostBehindWindowAnnouncement(t *testing.T) {
+	n := newHsNet(t)
+	connA, err := n.a.dial(netip.AddrPort{}, nil)
+	assert.NoError(t, err)
+	streamA := connA.Stream(0)
+	_, err = streamA.Write([]byte("hi"))
+	assert.NoError(t, err)
+	n.run(2, nil, nil)
+	for range 20 {
+		n.step(nil, nil)
+	}
+	connB, _ := n.b.connMap.get(connA.connId)
+	_, err = connB.Stream(0).Write(make([]byte, 8000))
+	assert.NoError(t, err)
+	for range 50 {
+		n.step(nil, nil)
+	}
+
+	d, err := streamA.Read() // her buffer drains
+	assert.NoError(t, err)
+	assert.Len(t, d, 8000)
+	n.a.Flush(n.pair.Conn1.localTime)
+	assert.Len(t, n.pair.Conn1.writeQueue, 1, "the announcement")
+	streamA.Close()
+	n.a.Flush(n.pair.Conn1.localTime + 1)
+	assert.Len(t, n.pair.Conn1.writeQueue, 2, "and the close")
+	assert.NoError(t, n.pair.Conn1.dropData(1))
+
+	closedAt := func() *uint64 { return connB.rcv.getOffsetClosedAt(0) }
+	for i := 0; i < 500 && !streamA.sndClosed.Load(); i++ {
+		n.step(nil, nil)
+		if closedAt() == nil {
+			assert.False(t, streamA.sndClosed.Load(), "Bob has not seen the close")
+		}
+	}
+	assert.True(t, streamA.sndClosed.Load())
+	assert.NotNil(t, closedAt(), "the close arrived")
 }

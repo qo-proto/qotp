@@ -200,6 +200,31 @@ func (s *sharedLinkedMap[K, V]) remove(key K) (V, bool) {
 	return s.m.remove(key)
 }
 
+// ring appends every value once to buf: those after startKey, then, wrapping
+// around, those up to and including it; all in order when startKey is nil
+func (s *sharedLinkedMap[K, V]) ring(startKey *K, buf []V) []V {
+	var first K
+	n := len(buf)
+	for k, v := range s.iterator(startKey) {
+		if len(buf) == n {
+			first = k
+		}
+		buf = append(buf, v)
+	}
+	if startKey != nil {
+		for k, v := range s.iterator(nil) {
+			if len(buf) > n && k == first {
+				break
+			}
+			buf = append(buf, v)
+			if k == *startKey {
+				break
+			}
+		}
+	}
+	return buf
+}
+
 // iterator starts after startKey, or from the beginning when startKey is
 // nil, missing, or the last element
 func (s *sharedLinkedMap[K, V]) iterator(startKey *K) iter.Seq2[K, V] {

@@ -98,9 +98,12 @@ only mentions 9 primary RFCs and 48 extensions and informational RFCs, totalling
 
 * Max RTT: Up to 30 seconds connection timeout (no hard RTT limit; an RTT sample above 30s is logged and discarded)
 * Packet identification: Stream offset (24 or 48-bit) + length (16-bit)
-* Max Payload: `interfaceMTU - 48` (typically 1452 for Ethernet; configurable via `WithMaxPayload`)
-  * Connections start at `conservativeMTU` (1232) and negotiate up via the `maxPayload` field, which a peer sends until it has been acknowledged; data goes out at the negotiated size once the path has carried a packet of it (see Path MTU)
+* maxPU (maximum payload unit, the largest UDP payload a peer accepts): `interfaceMTU - 48` (typically 1452 for Ethernet; configurable via `WithMaxPU`)
+  * Connections start at `conservativeMTU` (1232) and negotiate up via the `maxPU` field, which a peer sends until it has been acknowledged; data goes out at the negotiated size once the path has carried a packet of it (see Path MTU)
 * Buffer capacity: 16MB send + 16MB receive (configurable constants)
+* Path asymmetry: the return direction carries at least 1:15 of the forward rate
+  * Every data packet is answered by its own ACK packet, 72 bytes on the wire (IPv4) against 1480: about 1:20 of the forward rate goes back as ACKs
+  * On a path more asymmetric than that (some cable gigabit tiers, ADSL) the ACKs fill the return direction, and the forward rate is limited to what they let through
 * Crypto sequence space: 48-bit sequence number per key
   * Separate from transport layer stream offsets
   * At 2^47 packets a sender ratchets its key; the sequence number then restarts at 1 under the new key (0 is the dialed peer's confirmation, see Completion)
@@ -128,8 +131,9 @@ everything fits the IPv6 minimum MTU.
 
 Names say what a value is (`pubKey`, `ct` for ciphertext, `secret`) and which
 pair it belongs to. A message is named for the value it carries. A key
-travels alone; a ciphertext travels with `hashSig`, the hash of its sender's
-signing key (see Identity), which is how each side learns the other's.
+travels alone, and so does `ctEp`; a ciphertext for an identity key travels
+with `hashSig`, the hash of its sender's signing key (see Identity), which is
+how each side learns the other's.
 
 ```
 Flight 1, Snd → Rcv (unencrypted, each padded to 1232 bytes)
@@ -138,12 +142,12 @@ Flight 1, Snd → Rcv (unencrypted, each padded to 1232 bytes)
   InitReqIdRcv   nothing: asks for Rcv's identity key
 
 Flight 2, Rcv → Snd (unencrypted, one reply per request)
-  InitCtEp       ctEp, hashSigRcv      1161 bytes
+  InitCtEp       ctEp                  1129 bytes
   InitCtIdSnd    ctIdSnd, hashSigRcv   1161 bytes
   InitKeyIdRcv   pubKeyIdRcv           1225 bytes, no state kept
 
 Flight 3, Snd → Rcv (sealed under the session key)
-  InitCtIdRcv    ctIdRcv, hashSigSnd   1194 bytes, no stream data (with Snd's maxPayload)
+  InitCtIdRcv    ctIdRcv, hashSigSnd   1194 bytes, no stream data (with Snd's maxPU)
 
 Flight 4, Rcv → Snd (sealed under the session key)
   Data           Rcv's answer; from here on both sides send normally
@@ -162,8 +166,7 @@ Flight 2, Rcv → Snd
   Data           Rcv's confirmation: sealed, sequence number 0, 40 bytes
 
 Flight 3, Snd → Rcv
-  InitCtIdRcv    as above
-  Data           from here on Snd sends normally
+  Data           from here on Snd sends normally; no InitCtIdRcv, Rcv has the ciphertext
 ```
 
 The requests are independent: they and their replies arrive in any order, and
@@ -176,11 +179,11 @@ or one when it knew Rcv's identity; Rcv's leaves after one and a half.
 
 A peer has two long-lived keys: the identity key (X-Wing), which the
 handshake proves it holds, and a signing key (ML-DSA-87), which the handshake
-does not use. Its ciphertexts travel with `hashSig`, the SHA3-256 of the
-signing key, and one ID names both keys:
+does not use. The ciphertext it makes for the other's identity key travels
+with `hashSig`, the SHA3-256 of the signing key, and one ID names both keys:
 
 ```
-ID = H("qotp1 id" | H(pubKeyId) | hashSig)        Listener.PubKeyHash()
+ID = H("qotp0 id" | H(pubKeyId) | hashSig)        Listener.PubKeyHash()
 ```
 
 `DialWithHash` accepts only the peer with the given ID; `Dial` accepts whoever
@@ -201,8 +204,8 @@ A peer publishes its ID in one TXT record under its host name (spec §10), as
 text or as binary; a client reads both:
 
 ```
-_qotp.example.com. 3600 IN TXT "v=qotp1; id=Tbcm5ybeqNzjCtGms6cLzEqDJLqZXNTAa-W6Z8w_M6Q"
-_qotp.example.com. 3600 IN TXT "qotp1M\183&\231&\222..."   (the 32 bytes, as escapes)
+_qotp.example.com. 3600 IN TXT "v=qotp0; id=Tbcm5ybeqNzjCtGms6cLzEqDJLqZXNTAa-W6Z8w_M6Q"
+_qotp.example.com. 3600 IN TXT "qotp0M\183&\231&\222..."   (the 32 bytes, as escapes)
 ```
 
 `DNSRecord(id)` and `DNSRecordBinary(id)` make the record, `LookupDNS` reads it.
@@ -240,20 +243,21 @@ should include the signer's ID.
 **Session key** (H = SHA3-256)
 
 ```
-part = H("qotp1 part" | secret | pubKey | ct | hashSig)   one for each key pair
-K    = H("qotp1 session" | partEp | partIdSnd | partIdRcv)
+part = H("qotp0 part" | secret | pubKey | ct | hashSig)   one for each key pair
+K    = H("qotp0 session" | partEp | partIdSnd | partIdRcv)
 ```
 
-The `hashSig` in a part is the one that came with its ciphertext: Rcv's in
-`partEp` and `partIdSnd`, Snd's in `partIdRcv`. So the session key binds both
-IDs, and a `hashSig` changed on the way leads to a key the peers do not share.
-Snd takes Rcv's from the first Ct reply and drops a second one that differs.
+The `hashSig` in a part is the one that came with its ciphertext: none in
+`partEp`, Rcv's in `partIdSnd`, Snd's in `partIdRcv`. So the session key binds
+both IDs, and a `hashSig` changed on the way leads to a key the peers do not
+share. Snd takes Rcv's from InitCtIdSnd; one that knew it at the dial drops a
+reply that brings another.
 
 A peer makes a part the moment it has the secret, and needs neither the key
 nor the ciphertext afterwards. So of a handshake that is not finished Rcv keeps
 no connection, only the parts it has made, one for each reply and one from
-InitReqIdRcv's ciphertext, with Snd's `hashSig`, about 300 bytes. When InitCtIdRcv arrives it tries
-them: normally there is one of each kind.
+InitReqIdRcv's ciphertext, with Snd's `hashSig`, about 300 bytes. When InitCtIdRcv arrives, or Snd's
+first Data packet after a confirmation, it tries them: normally there is one of each kind.
 
 The replies of flight 2 are not authenticated. A forged one leads to a key the
 peers do not share: the handshake fails, and the forger learns nothing.
@@ -281,13 +285,14 @@ When Snd knew Rcv's identity, Rcv makes the third part from InitReqIdRcv,
 and as soon as it has all three it seals a confirmation under the session
 key, from the newest reply of each kind, and sends it with its reply. It
 opens only under the key Snd derived, so it is the proof that otherwise comes
-with flight 4, and Snd sends data from one round trip after the dial. Snd
-still sends InitCtIdRcv, until Rcv answers it, as Rcv's proof of Snd; a Data
-packet that overtakes it, or follows a lost one, gives Rcv the connection as
-well, as it opens under the same parts. Without the confirmation (lost, or
-Snd took an older reply than Rcv's newest) the handshake goes on as above,
-and a Data packet for a handshake that is not finished is not Snd's: Rcv
-drops it.
+with flight 4, and Snd sends data from one round trip after the dial. Rcv
+holds `ctIdRcv` already, so Snd sends no InitCtIdRcv: its first Data packet
+opens under the same parts and gives Rcv the connection, as Rcv's proof of
+Snd. With nothing to send that packet is a probe, a stream header without
+data, sent again like data until Rcv answers. Snd waits one RTO for the
+confirmation. Without it (lost, or Snd took an older reply than Rcv's newest)
+the handshake goes on as above, with InitCtIdRcv, and a Data packet for a
+handshake that is not finished is not Snd's: Rcv drops it.
 
 Sequence number 0 is the confirmation's alone: a connection starts at 1, also
 after a ratchet. So Snd tells the confirmation from Rcv's packets, and every
@@ -298,10 +303,10 @@ confirmation under a key is the same packet, which repeats no nonce.
 A packet with a forged source address must not draw more traffic than it cost:
 
 - The three requests are padded to 1232 bytes; shorter ones are dropped
-- Each reply (1161 or 1225 bytes), with a confirmation (40 bytes), is smaller
+- Each reply (1129, 1161 or 1225 bytes), with a confirmation (40 bytes), is smaller
   than the request that draws it
-- Until InitCtIdRcv opens, Rcv only answers requests, never on a timer. Snd's
-  timers carry the handshake.
+- Until InitCtIdRcv opens, or Snd's Data packet after a confirmation, Rcv only
+  answers requests, never on a timer. Snd's timers carry the handshake.
 - A connection belongs to the source address of the request that created it.
   InitKeyEp and InitKeyIdSnd for it from another address are ignored, so the
   ciphertexts only ever go to that address, and so does the connection's data.
@@ -314,7 +319,7 @@ A packet with a forged source address must not draw more traffic than it cost:
 #### Header Format (1 byte)
 
 ```
-Bits 0-4: Version (5 bits, currently 1)
+Bits 0-4: Version (5 bits, currently 0)
 Bits 5-7: Message Type (3 bits)
 ```
 
@@ -331,7 +336,7 @@ Bits 5-7: Message Type (3 bits)
 #### Constants
 
 ```
-CryptoVersion       = 1
+CryptoVersion       = 0
 MacSize             = 16 bytes (Poly1305)
 SnSize              = 6 bytes (48-bit sequence number)
 MinProtoSize        = 9 bytes (minimum payload)
@@ -347,7 +352,7 @@ MinDataSizeHdr          = 9 bytes (header + connId)
 FooterDataSize          = 22 bytes (6 SN + 16 MAC)
 MinPacketSize           = 40 bytes (9 + 22 + 9)
 
-Max Payload             = interfaceMTU - 48 (typically 1452)
+maxPU                   = interfaceMTU - 48 (typically 1452)
 Conservative MTU        = 1232 (IPv6 min link MTU 1280 - 48)
 Send Buffer Capacity    = 16 MB
 Receive Buffer Capacity = 16 MB
@@ -363,19 +368,19 @@ Unencrypted. Padded with zeros to 1232 bytes to prevent amplification attacks.
 
 ```
 InitKeyEp
-Byte 0:          Header (version=1, type=000)
+Byte 0:          Header (version=0, type=000)
 Bytes 1-1216:    pubKeyEp (X-Wing)
                  First 8 bytes = Connection ID
 Bytes 1217+:     Padding
 
 InitKeyIdSnd
-Byte 0:          Header (version=1, type=001)
+Byte 0:          Header (version=0, type=001)
 Bytes 1-8:       Connection ID
 Bytes 9-1224:    pubKeyIdSnd (X-Wing)
 Bytes 1225+:     Padding
 
 InitReqIdRcv
-Byte 0:          Header (version=1, type=010)
+Byte 0:          Header (version=0, type=010)
 Bytes 1-8:       Connection ID
 Bytes 9-1160:    zeros: a request for Rcv's identity key; or, when Snd has
                  the key already, ctIdRcv (X-Wing, bytes 9-1128) and
@@ -390,10 +395,13 @@ Bytes 1161+:     Padding
 Unencrypted, not padded.
 
 ```
-Byte 0:          Header (version=1)
+Byte 0:          Header (version=0)
 Bytes 1-8:       Connection ID
-InitCtEp, InitCtIdSnd, 1161 bytes
-Bytes 9-1128:    ctEp or ctIdSnd (X-Wing)
+InitCtEp, 1129 bytes
+Bytes 9-1128:    ctEp (X-Wing)
+
+InitCtIdSnd, 1161 bytes
+Bytes 9-1128:    ctIdSnd (X-Wing)
 Bytes 1129-1160: hashSigRcv, the SHA3-256 of Rcv's signing key
 
 InitKeyIdRcv, 1225 bytes
@@ -403,10 +411,10 @@ Bytes 9-1224:    pubKeyIdRcv (X-Wing)
 #### InitCtIdRcv (Type 110, 1194 bytes)
 
 Sealed under the session key. Its payload is a stream header without data,
-with Snd's `maxPayload`.
+with Snd's `maxPU`.
 
 ```
-Byte 0:          Header (version=1, type=110)
+Byte 0:          Header (version=0, type=110)
 Bytes 1-8:       Connection ID
 Bytes 9-1128:    ctIdRcv (X-Wing)
 Bytes 1129-1160: hashSigSnd
@@ -420,7 +428,7 @@ Last 16:         MAC (Poly1305)
 All subsequent data messages after handshake.
 
 ```
-Byte 0:       Header (version=1, type=111)
+Byte 0:       Header (version=0, type=111)
 Bytes 1-8:    Connection ID
 Bytes 9-14:   Encrypted Sequence Number (48-bit)
 Bytes 15+:    Encrypted Payload (min 9 bytes)
@@ -469,7 +477,7 @@ A key must be replaced before its 48-bit sequence number wraps. Nothing is
 exchanged for that:
 
 ```
-next key = SHA3-256("qotp1 ratchet" | key)
+next key = SHA3-256("qotp0 ratchet" | key)
 ```
 
 - **Sender**: at sequence number 2^47 it switches to the next key and starts counting from 1
@@ -485,23 +493,25 @@ After decryption, payload contains transport header + data. Min 9 bytes total.
 
 **Byte 0 (Header byte)**:
 ```
-Bits 0-1: kind        0  an ACK block and nothing else
-                      1  stream header: streamId + streamOffset (+ userData)
-                      2  stream header, and the stream ends here (FIN)
-                      3  stream header, and maxPayload is on the packet
-Bit 2:    ack         an ACK block as well (kinds 1-3)
-Bit 3:    unreliable  the stream is best-effort (kinds 1-3)
-Bit 4:    extend      48-bit offsets instead of 24-bit
-Bit 5:    hold        the sender asks the receiver to hold its ACKs (kinds 1-3)
-Bits 6-7: reserved
+Bit 0: ack         an ACK block
+Bit 1: extendAck   the ACK offset is 48-bit instead of 24-bit (needs ack)
+Bit 2: stream      stream header: streamId + streamOffset (+ userData)
+Bit 3: extendData  the stream offset is 48-bit instead of 24-bit (needs stream)
+Bit 4: fin         the stream ends here (needs stream)
+Bit 5: unreliable  the stream is best-effort (needs stream)
+Bit 6: maxPU       maxPU is on the packet
+Bit 7: finAck      the acknowledged packet had fin (needs ack)
 ```
 
-Only a packet with a stream header is acknowledged, and a close and
-`maxPayload` both have to be. So each is a kind of its own: neither can be
-written without a stream header, nor with the other. All four kinds are in
-use. The `ack`, `unreliable` and `hold` bits go with any stream header; on an
-ACK packet they mean nothing and are ignored, so there is no flags byte a
-receiver has to refuse.
+One bit for each thing a packet may have. A packet has an ACK block, a stream
+header, or both. Only a packet with a stream header is acknowledged, and a
+close has to be: so its bit needs the `stream` bit, as do the other two that
+describe the stream header, and `extendAck` and `finAck` need `ack`. With both
+blocks everything goes with everything, and `maxPU` goes on any packet. That
+leaves 88 valid values of the flags byte, and a receiver drops a packet with
+any other: neither block, or a bit without its block. No bit is free: the next
+one needs a new version. Each block has its own offset width: an offset is 24-bit while it fits, whatever
+the other one needs.
 
 **Stream reliability** is the `unreliable` bit, on every packet that has a
 stream header. A best-effort stream never retransmits, so a once-announced
@@ -511,13 +521,12 @@ gap timeout (see Unreliable Streams). Whether the sender retransmits an
 individual packet — it always does for FIN, even on a best-effort stream — is
 local state and never appears on the wire. Stream IDs use all 32 bits.
 
-**MTU Negotiation (`maxPayload`):**
-- A 2-byte field behind the receive window, present on a packet of kind 3 (the unencrypted handshake messages carry no transport header)
-- A peer's `maxPayload` is fixed when its listener is created. It puts the field on every packet that can carry it, any with a stream header except a close, until the other side has acknowledged one of them (for the dialing peer, the answer to InitCtIdRcv counts): any of those packets may be the first to arrive. While the value is due, a peer's acknowledgements are probes, so that they can carry it. After that the two bytes carry stream data
-- A peer that closes its only stream before sending anything else, and then only receives, has no packet to put the value on: the connection stays at 1232
-- Both peers exchange their `maxPayload`; connection MTU = `min(local, remote)`, floored at `conservativeMTU` (1232), and 1232 until the peer's value has arrived
+**MTU Negotiation (`maxPU`):**
+- A 2-byte field behind the receive window, present on a packet with the `maxPU` bit (the unencrypted handshake messages carry no transport header)
+- A peer's `maxPU` is fixed when its listener is created. It puts the field on every packet, a close and an ACK alone included, until the other side has acknowledged one of them (for the dialing peer, the answer to InitCtIdRcv counts): any of those packets may be the first to arrive. Only a packet with a stream header is acknowledged, so while the value is due a peer's acknowledgements are probes. If such a probe is lost, the ACKs that go alone until it has timed out still bring the value. After that the two bytes carry stream data
+- Both peers exchange their `maxPU`; connection MTU = `min(local, remote)`, floored at `conservativeMTU` (1232), and 1232 until the peer's value has arrived
 
-**Path MTU.** `maxPayload` says what the peer's *interface* accepts; it says
+**Path MTU.** `maxPU` says what the peer's *interface* accepts; it says
 nothing about the path in between, which may black-hole larger packets while
 DF is set and the ICMP that would say so is filtered. The MTU therefore moves
 only on evidence, never on ordinary loss:
@@ -526,8 +535,22 @@ only on evidence, never on ordinary loss:
 - An ACK for a **first transmission** proves that its size traverses the path. Until the negotiated size is proven, data goes out at the largest size proven so far, at least `conservativeMTU`, and one packet at a time at the negotiated size: the probe. The probe is data — no separate probe traffic. Its ACK confirms the size, and from then on every packet is full size
 - A probe's loss is not congestion: it is no loss event and does not back off the RTO. The probe is retransmitted at the proven size, and the next new packet is the next probe
 - A best-effort packet is never the probe, since its loss would not be seen: until the size is confirmed, best-effort data goes out at the proven size
-- A probe lost while packets sent after it got through (by the count or the time threshold, not by a timeout) failed at its size. After `maxRetry` (4) such probes the connection downgrades to `conservativeMTU`, logs a warning, and stays there for its life. Later `maxPayload` advertisements cannot undo it. A probe lost to a timeout does not count, and loss alone never lowers a confirmed size
+- A probe lost while packets sent after it got through (by the count or the time threshold, not by a timeout) failed at its size. After `maxRetry` (4) such probes the connection downgrades to `conservativeMTU`, logs a warning, and stays there for its life. Later `maxPU` advertisements cannot undo it. A probe lost to a timeout does not count, and loss alone never lowers a confirmed size
 - A packet within `mtuProbeLastAttempts` (2) of giving up is retransmitted at `conservativeMTU`, so that data gets through if the path's MTU shrinks after it was confirmed. If that cut-down send is acknowledged after the confirmed size failed three times, the path may have changed: the size is unconfirmed, data goes out at the size that got through, and the negotiated size is probed again as at the start
+- A packet that the socket refuses as too big (`EMSGSIZE`) is certain, unlike a loss: it never left. The error does not say what would fit, so the kernel is asked for the path's MTU (`IP_MTU`, Linux): the interface's, or less once a router has reported a smaller link. The connection takes that size, probes it as at the start, and sends the refused data again at once in smaller packets. Where the system cannot tell, the size is `conservativeMTU`. A path that does not take 1232 bytes ends the connection, with an error that says so
+
+**Design decision: a path below 1500 bytes is normal, not a fault.** PPPoE,
+VPNs, tunnels and mobile networks all take some of the 1500 bytes of an
+Ethernet frame, often behind an interface that still says 1500. Of the TCP
+sessions that APNIC measured in 2019, only 23% over IPv4 and 21% over IPv6
+announced the segment size of a full 1500-byte packet
+([Huston, 2019](https://blog.apnic.net/2019/07/31/tcp-mss-values-whats-changed/)).
+Every protocol has to deal with it. For TCP the kernel does, by the routers'
+ICMP messages, and many routers lower the segment size in the SYN because those
+messages are often filtered. Protocols over UDP have to do it themselves: they
+stay small (DNS at 1232 bytes), let IP fragment, or probe, as QUIC does. QOTP
+probes, from 1232 bytes up, and does not rely on ICMP; where the kernel knows
+more, it uses that to get to the right size without trying.
 
 Inferring an MTU problem from loss instead, as an earlier version did, made the
 MTU oscillate many times a second on any lossy path and re-split in-flight data
@@ -536,12 +559,12 @@ as the previous version did, lost every full-size packet on a path with a
 smaller MTU (VPN, DS-Lite, PPPoE, 1280-byte links) until the downgrade: 1 MB
 over such a path took 2.34s, and takes 0.25s now.
 
-**Stream header** (streamId + offset, kinds 1-3) is included when:
+**Stream header** (streamId + offset, the `stream` bit) is included when:
 - The close flag is set, OR
 - Has user data, OR
 - No ACK (for minimum packet size)
 
-**ACK-only packets** (kind 0): omit stream header to save space; trailing bytes after the ACK block are rejected.
+**ACK-only packets** (the `ack` bit without the `stream` bit): omit stream header to save space; trailing bytes after the ACK block are rejected.
 
 **PING packets** (a stream header with zero remaining bytes): used for keepalive/RTT measurement. Pings are best-effort: never retransmitted, dropped from tracking one RTO after sending.
 
@@ -551,14 +574,13 @@ over such a path took 2.34s, and takes 0.25s now.
 ```
 Byte 0:           Header (flags)
 Byte 1:           Receive Window (8-bit, encoded, always present)
-Next 2:           maxPayload (16-bit) [kind 3]
-Next 4:           ACK Stream ID (32-bit) [kind 0, or ack]
-Next 3/6:         ACK Offset (24 or 48-bit) [kind 0, or ack]
-Next 2:           ACK Length (16-bit) [kind 0, or ack]
-Next 2:           ACK Run (16-bit, encoded) [kind 0, or ack]
-Next 2:           ACK Time (16-bit) [kind 0, or ack]
-Bytes A-A+3:      Stream ID (32-bit) [kinds 1-3]
-Bytes A+4-A+6/9:  Stream Offset (24 or 48-bit) [kinds 1-3]
+Next 2:           maxPU (16-bit) [maxPU]
+Next 4:           ACK Stream ID (32-bit) [ack]
+Next 3/6:         ACK Offset (24-bit, 48-bit with extendAck) [ack]
+Next 2:           ACK Length (16-bit) [ack]
+Next 2:           ACK Run (16-bit, encoded) [ack]
+Bytes A-A+3:      Stream ID (32-bit) [stream]
+Bytes A+4-A+6/9:  Stream Offset (24-bit, 48-bit with extendData) [stream]
 Bytes A+7/10+:    User Data
 ```
 
@@ -566,39 +588,11 @@ Bytes A+7/10+:    User Data
 receiver holds without a gap, measured when the ACK goes out (0 on a
 best-effort stream). The sender drops every packet in that span from its
 retransmit list as delivered, without an RTT or rate sample, so a lost ACK no
-longer costs a retransmit or a loss. It is encoded like the receive window, in
+longer costs a retransmit or a loss. The run of an ACK for a packet that is
+acknowledged already is not looked at: it hardly ever holds anything new. It is
+encoded like the receive window, in
 16 bits: exact below 4096, above that rounded down by less than 1/2048, up to
 about 4.4 TB. Rounded down, it never claims a byte that did not arrive.
-
-**ACK time.** Every ACK carries the receiver's clock when it was sent: bits
-16-31 of its nanosecond clock, a unit of 65.5 us that wraps every 4.3 s. The
-sender compares only stamps with each other: its own clock at arrival minus
-the stamp is the offset between the clocks plus the ACK's one-way delay, and
-how far that rises above its minimum of the last 5-10 s is the queue the ACKs
-meet on their way back. The clocks need not agree, and nothing but the hold
-request below uses the stamp.
-
-**Held ACKs.** While the sender asks (the `hold` bit on its data), the
-ACK-only answer to in-order reliable data is held when packets come less than
-0.5 ms apart: the next ACK's run covers it. Up to two are held in a row, so
-one ACK answers up to three packets, and a held ACK goes out at most 1 ms
-after the first packet it answers. Out-of-order data, best-effort streams, the
-end of a stream and packets further apart are answered at once. On a path
-whose ACK direction is slow this cuts the ACKs to a third: 35 instead of 16
-Mbit/s on a 50 Mbit/s path with a 1 Mbit/s return, 90 instead of 39 on 100
-with 2.
-
-The sender asks when, for every ACK of a round trip, the ACKs queue on their
-way back by more than 2 ms and a quarter of the minimum round trip, on a path
-whose minimum round trip is at least 4 ms; the request lasts 10 s after the
-queue last showed. Holding everywhere cost elsewhere: next to TCP and QUIC on
-a 21-packet buffer the bunched ACKs made bursts that overflowed it, and QOTP's
-share of three flows rose from a third to a half; on localhost a 1 ms hold
-against a round trip of 10 us read as a queue, and bulk transfers with
-1452-byte packets stuck at 17 Mbit/s. The queue the stamp shows is capped at
-how far the sender's own round trip rose, and readings longer than the whole
-round trip, more than a quarter of them, stop the requests: a peer whose
-clock jumps, stops or lies can at worst have ACKs held or not held.
 
 #### Receive Window Encoding
 
@@ -859,7 +853,7 @@ QOTP implements a clean bidirectional close mechanism similar to TCP FIN:
 
 **Key Properties**:
 - Both directions close independently (half-close supported)
-- CLOSE packets must be ACKed like regular data
+- CLOSE packets must be ACKed like regular data, by an ACK with the `finAck` bit. An empty CLOSE has the offset and length of a ping, a probe or a window announcement sent before it; without the bit the ACK of one of those would pass for the ACK of a CLOSE that was lost, and the peer would never learn of it
 - CLOSE can be combined with data (final data packet includes CLOSE flag)
 - Empty CLOSE packets allowed when no data pending
 - `Write()` returns `io.EOF` after `Close()` is called
@@ -873,7 +867,7 @@ A writes 100 bytes → calls Close()
 
 B receives CLOSE at offset 100
   B.closeAtOffset = 100
-  B sends ACK for [0-100]
+  B sends ACK for [0-100] with finAck
   B reads data, when nextInOrder reaches 100: B.rcvClosed = true
 
 A receives ACK for [0-100]
@@ -934,7 +928,9 @@ where retransmitting stale data is worse than dropping it.
 - Enables multi-homing (packets from different source addresses)
 
 **Connection Timeout**: 
-- 30 seconds of inactivity (no packets received), checked for every connection, also one whose streams have all finished
+- 30 seconds of inactivity, checked for every connection, also one whose streams have all finished
+- A connection without streams still acknowledges a close that the peer sends again, as the last ACK may have been lost. It does so for 30 seconds after its last stream at most, whatever the peer goes on sending
+- Only the peer's newest packet counts as activity, and only it says which of our addresses to reply from. A forged handshake reply, or a packet of the peer that an attacker sends again, changes neither
 - The connection is removed, and its streams report it (see Error Handling)
 - Configured via the `readDeadline` variable
 - Unanswered handshake: the dialing peer re-sends its flight after 1 second,
@@ -959,7 +955,8 @@ where retransmitting stale data is worse than dropping it.
 - Tracks: queued data, in-flight data, ACKed data
 - Per-stream accounting
 - `queuedData`: data waiting to be sent (not yet transmitted)
-- `inFlight`: sent but not ACKed, one LinkedMap per retransmission generation, keyed by offset+length
+- `inFlight`: sent but not ACKed, in send order, one LinkedMap per retransmission generation, keyed by offset+length: the first packet of each is the next one to expire
+- `byOffset`: the same packets in offset order, in one LinkedMap: the first one is where the ACKed data ends, and the packets an ACK run covers are next to each other. A retransmission changes only the send order
 - Retransmission: the oldest expired reliable packet (RTO, fast retransmit or time threshold); best-effort packets are dropped instead
 
 **Receive Buffer** (`receiver`):
@@ -983,22 +980,24 @@ Enables O(1) in-flight packet tracking and ACK processing.
 
 **Crypto Layer Overhead**:
 - Handshake requests: 3 × 1232 bytes (no data, padding)
-- Handshake replies: 1161 + 1161 + 1225 bytes (no data)
+- Handshake replies: 1129 + 1161 + 1225 bytes (no data)
 - InitCtIdRcv: 1194 bytes (1161 header + 6 SN + 16 MAC + 11 payload, no data)
 - Confirmation, with a known identity: 40 bytes, in place of InitKeyIdRcv
 - Data: 40+ bytes (9 header + 6 SN + 16 MAC + ≥9 payload)
 
 **Transport Layer Overhead** (variable; every packet includes the 1-byte
-receive window, and 2 bytes more while it still carries `maxPayload`):
+receive window, and 2 bytes more while it still carries `maxPU`):
 - No ACK, 24-bit offset: 9 bytes
 - No ACK, 48-bit offset: 12 bytes
-- With ACK, 24-bit offset: 22 bytes
-- With ACK, 48-bit offset: 28 bytes
-- ACK-only (no stream header), 24-bit offset: 15 bytes
+- With ACK, both offsets 24-bit: 20 bytes
+- With ACK, one offset 48-bit: 23 bytes
+- With ACK, both offsets 48-bit: 26 bytes
+- ACK-only (no stream header), 24-bit offset: 13 bytes
+- ACK-only (no stream header), 48-bit offset: 16 bytes
 
 **Total Minimum Overhead** (Data message with payload):
 - Best case: 40 bytes (9 + 6 + 16 + 9 transport header)
-- Typical: 40-53 bytes for data packets
+- Typical: 40-51 bytes for data packets
 - 1452-byte packet: ~2.8-3.5% overhead
 
 ## Implementation Details
@@ -1008,7 +1007,7 @@ receive window, and 2 bytes more while it still carries `maxPayload`):
 **LinkedMap**: O(1) insertion, deletion, lookup, and Next/Prev traversal. Used for:
 - Connection map (connId → conn)
 - Stream map per connection (streamID → Stream)
-- In-flight packets (packetKey → sendPacket)
+- In-flight packets (packetKey → sendPacket), once in send order and once in offset order
 - Receive segments (offset → data)
 
 ### Thread Safety
@@ -1016,7 +1015,8 @@ receive window, and 2 bytes more while it still carries `maxPayload`):
 The design is a single event-loop goroutine: `Loop` calls `Flush` (send) then
 `Listen` (receive) in sequence, so those two never overlap. User goroutines may
 concurrently call `Stream` methods (`Read`/`Write`/`Ping`/`Close`) and
-`Listener` methods; the boundary between them and the loop is guarded by
+`Listener` methods. `Write`, `Ping` and `Close` end the loop's wait, so what
+they queue goes out at once. The boundary between them and the loop is guarded by
 per-component locks:
 
 - `sender.mu` / `receiver.mu`: send and receive buffers (shared: user
@@ -1033,6 +1033,14 @@ number) — this is safe only because it shares the loop goroutine with the
 receive path. The measurement getters (`RTTNano`, `RTTVarNano`) read atomic
 copies and the `LatePackets`/`LateBytes` counters are guarded by
 `receiver.mu`, so both are safe from any goroutine.
+
+### Time
+
+`Loop` keeps time itself. Whoever calls `Flush` and `Listen` directly passes
+`qotp.Now()`: it starts at the wall clock's time and then runs on the monotonic
+clock, so that setting the system's clock neither stalls the pacing nor ends a
+connection. `time.Now().UnixNano()` is the wall clock alone and must not be
+mixed with it.
 
 ### Error Handling
 
@@ -1051,6 +1059,7 @@ copies and the `LatePackets`/`LateBytes` counters are guarded by
 - RTO exhausted (4 retransmit attempts) and nothing ever acknowledged by the peer
 - Handshake unanswered after 4 init re-sends (5 flights, 9s)
 - 30-second inactivity (nothing received)
+- The path does not take packets of 1232 bytes
 
 It stores an error that wraps the exported `ErrConnectionClosed` and the
 cause. On each of the connection's streams `Read` returns the data still
@@ -1189,8 +1198,8 @@ func (s *Stream) DroppedBytes() uint64
 // Address to listen on
 qotp.WithListenAddr("127.0.0.1:8888")
 
-// Custom max payload (default: interfaceMTU - 48, typically 1452; at least 1232)
-qotp.WithMaxPayload(1400)
+// Custom maxPU, the largest UDP payload (default: interfaceMTU - 48, typically 1452; at least 1232)
+qotp.WithMaxPU(1400)
 
 // Most unfinished handshakes kept (default 4096); above it the oldest goes
 qotp.WithMaxHalfOpen(1024)

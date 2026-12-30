@@ -826,7 +826,7 @@ func TestUDPNetworkConn_ElapsedIncludesTimeBeforeTheCall(t *testing.T) {
 	const gap = 20 * time.Millisecond
 	const timeout = 50 * time.Millisecond
 
-	nowNano := uint64(time.Now().UnixNano())
+	nowNano := Now()
 	time.Sleep(gap) // stands in for the work between the stamp and the call
 
 	buf := make([]byte, 100)
@@ -838,9 +838,9 @@ func TestUDPNetworkConn_ElapsedIncludesTimeBeforeTheCall(t *testing.T) {
 }
 
 func TestSinceNano_ClampsBackwardsClock(t *testing.T) {
-	future := uint64(time.Now().Add(time.Hour).UnixNano())
+	future := Now() + uint64(time.Hour)
 	assert.Equal(t, uint64(0), sinceNano(future))
-	assert.Greater(t, sinceNano(uint64(time.Now().Add(-time.Millisecond).UnixNano())), uint64(0))
+	assert.Greater(t, sinceNano(Now()-uint64(time.Millisecond)), uint64(0))
 }
 
 // =============================================================================
@@ -916,4 +916,43 @@ func TestMultiHomed_ReplyUsesContactedAddress(t *testing.T) {
 			}
 		})
 	}
+}
+
+// =============================================================================
+// CLOCK
+// =============================================================================
+
+// Setting the system's clock must not move what is due: stamps and deadlines
+// come from the monotonic clock, which a time.Time without "m=" has lost
+func TestNow_Monotonic(t *testing.T) {
+	before := time.Now()
+	now := Now()
+	assert.InDelta(t, before.UnixNano(), int64(now), float64(time.Second), "it starts at the wall clock's time")
+	assert.Contains(t, clockStart.String(), "m=")
+	assert.Contains(t, timeOf(now+secondNano).String(), "m=")
+	assert.InDelta(t, int64(time.Second), int64(timeOf(now+secondNano).Sub(before)), float64(100*time.Millisecond))
+	assert.GreaterOrEqual(t, Now(), now)
+}
+
+// =============================================================================
+// WAKE-UP
+// =============================================================================
+
+// A wake-up that comes after the loop has decided how long to wait, and before
+// it does wait, must not be lost: the read would set its own deadline over it
+func TestNet_WakeBeforeRead(t *testing.T) {
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	assert.NoError(t, err)
+	defer udp.Close()
+	c := NewUDPNetworkConn(udp)
+	buf := make([]byte, 100)
+
+	assert.NoError(t, c.TimeoutReadNow())
+	_, _, _, elapsed, err := c.ReadFromUDPAddrPort(buf, 2*secondNano, Now())
+	assert.True(t, isTimeout(err))
+	assert.Less(t, elapsed, uint64(secondNano), "the read ends at once")
+
+	_, _, _, elapsed, err = c.ReadFromUDPAddrPort(buf, 20*msNano, Now())
+	assert.True(t, isTimeout(err))
+	assert.GreaterOrEqual(t, elapsed, uint64(20*msNano), "one wake-up ends one read")
 }

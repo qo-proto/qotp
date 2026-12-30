@@ -9,6 +9,9 @@ import "net/netip"
 // net_linux.go
 const preciseWait = false
 
+// pathMTU is not known here: see net_linux.go
+func pathMTU(netip.AddrPort, netip.Addr) int { return 0 }
+
 func (c *udpNetworkConn) readPrecise(p []byte, timeoutNano, nowNano uint64) (int, netip.AddrPort, netip.Addr, uint64, error) {
 	return c.readUntil(p, timeoutNano, nowNano)
 }

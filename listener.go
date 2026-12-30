@@ -34,14 +34,14 @@ const defaultMaxHalfOpen = 4096
 const maxPeers = 1024
 
 type Listener struct {
-	localConn  NetworkConn
-	prvKeyId   hpke.PrivateKey   // X-Wing
-	prvKeySig  *mldsa.PrivateKey // not used here: a protocol on top signs with it
-	identity   []byte            // pubKeyId | hash of the signing key, as it goes on the wire
-	connMap    *sharedLinkedMap[uint64, *Conn]
-	connBuf    []*Conn   // Flush: the connections in walk order
-	walkBuf    []*Stream // Flush: the streams of one connection in walk order
-	maxPayload int
+	localConn NetworkConn
+	prvKeyId  hpke.PrivateKey   // X-Wing
+	prvKeySig *mldsa.PrivateKey // not used here: a protocol on top signs with it
+	identity  []byte            // pubKeyId | hash of the signing key, as it goes on the wire
+	connMap   *sharedLinkedMap[uint64, *Conn]
+	connBuf   []*Conn   // Flush: the connections in walk order
+	walkBuf   []*Stream // Flush: the streams of one connection in walk order
+	maxPU     int
 
 	// The unfinished handshakes of peers that dialed us, by connId, the one
 	// whose last request is the oldest first. Owned by the event loop.
@@ -53,9 +53,7 @@ type Listener struct {
 	peersMu sync.Mutex
 	peers   map[[hashSize]byte][]byte
 
-	// Round-robin cursors for Flush
-	currentConnID   *uint64
-	currentStreamID *uint32
+	currentConnID *uint64 // Flush: the connection that sent last
 
 	// Streams of connections Flush ended, for Listen to return (see
 	// dropConn). Owned by the event loop.
@@ -73,14 +71,24 @@ type listenOption struct {
 	prvKeySig   *mldsa.PrivateKey
 	localConn   NetworkConn
 	listenAddr  *net.UDPAddr
-	maxPayload  int
+	maxPU       int
 	maxHalfOpen int
 }
 
 type ListenFunc func(*listenOption) error
 
-func WithMaxPayload(maxPayload int) ListenFunc {
-	return func(o *listenOption) error { o.maxPayload = maxPayload; return nil }
+// WithMaxPU sets the maximum payload unit, the largest UDP payload this
+// listener accepts and announces to its peers (default: the interface MTU
+// less 48 bytes of IP and UDP header). Less than 1232 is taken as 1232, more
+// than 65535, the largest there is, is an error.
+func WithMaxPU(maxPU int) ListenFunc {
+	return func(o *listenOption) error {
+		if maxPU > maxUDPPayload {
+			return fmt.Errorf("the maximum payload unit is %d at most, not %d", maxUDPPayload, maxPU)
+		}
+		o.maxPU = maxPU
+		return nil
+	}
 }
 
 // WithMaxHalfOpen sets how many handshakes that peers have started and not
@@ -139,7 +147,7 @@ func WithSeed(seed [64]byte) ListenFunc {
 		if err != nil {
 			return err
 		}
-		prvKeySig, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), kdf("qotp1 sig seed", seed[:]))
+		prvKeySig, err := mldsa.NewPrivateKey(mldsa.MLDSA87(), kdf("qotp0 sig seed", seed[:]))
 		if err != nil {
 			return err
 		}
@@ -206,20 +214,20 @@ func Listen(options ...ListenFunc) (*Listener, error) {
 		interfaceMTU = 1500
 	}
 
-	maxPayload := o.maxPayload
-	if maxPayload == 0 {
-		maxPayload = interfaceMTU - ipOverhead
+	maxPU := o.maxPU
+	if maxPU == 0 {
+		maxPU = interfaceMTU - ipOverhead
 	}
-	maxPayload = max(maxPayload, conservativeMTU)
+	maxPU = max(maxPU, conservativeMTU)
 
 	l := &Listener{
-		localConn:  o.localConn,
-		prvKeyId:   o.prvKeyId,
-		prvKeySig:  o.prvKeySig,
-		identity:   identity,
-		maxPayload: maxPayload,
-		connMap:    newSharedLinkedMap[uint64, *Conn](),
-		readBuf:    make([]byte, maxUDPPayload),
+		localConn: o.localConn,
+		prvKeyId:  o.prvKeyId,
+		prvKeySig: o.prvKeySig,
+		identity:  identity,
+		maxPU:     maxPU,
+		connMap:   newSharedLinkedMap[uint64, *Conn](),
+		readBuf:   make([]byte, maxUDPPayload),
 
 		halfOpen:    newLinkedMap[uint64, *halfOpen](),
 		maxHalfOpen: o.maxHalfOpen,
@@ -237,10 +245,7 @@ func (l *Listener) Close() error {
 	for _, conn := range l.connMap.iterator(nil) {
 		conn.closeAllStreams()
 	}
-	if err := l.localConn.TimeoutReadNow(); err != nil {
-		return err
-	}
-	return l.localConn.Close()
+	return l.localConn.Close() // ends a read that is waiting
 }
 
 // PubKeyHash is the listener's ID: a hash over its identity key and its
@@ -339,7 +344,7 @@ func (l *Listener) newConn(connId uint64, remoteAddr netip.AddrPort, initiator b
 		rcvWndSize:   rcvBufferCapacity,
 		mtu:          conservativeMTU,
 
-		maxPayloadDue: true,
+		maxPUDue: true,
 		// Sequence number 0 is the dialed peer's confirmation, sealed
 		// before it has a connection (see answerRequest)
 		snCrypto: 1,

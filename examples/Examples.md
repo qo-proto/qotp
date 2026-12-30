@@ -300,8 +300,8 @@ listener.Loop(ctx, func(ctx context.Context, s *qotp.Stream) error {
 for listener.HasActiveStreams() {
     // Keep flushing to send FINs and pending ACKs, and listening (up to
     // 10ms) for the peer's: Flush alone never sees our FIN acknowledged
-    listener.Flush(uint64(time.Now().UnixNano()))
-    listener.Listen(10_000_000, uint64(time.Now().UnixNano()))
+    listener.Flush(qotp.Now())
+    listener.Listen(10_000_000, qotp.Now())
 }
 
 listener.Close()
@@ -330,17 +330,17 @@ ends (its streams then return `ErrConnectionClosed`). Call `Ping()`
 periodically (e.g. every 20-25s) to keep an idle connection and its NAT
 bindings alive; the peer's ACK keeps it alive on both sides.
 
-## Example 10: Custom Max Payload
+## Example 10: Custom maxPU
 
-Adjust max UDP payload size for your network. Default is `interfaceMTU - 48` (typically 1452 for Ethernet); a smaller value is raised to 1232.
+Adjust the maximum payload unit, the largest UDP payload, for your network. Default is `interfaceMTU - 48` (typically 1452 for Ethernet); a smaller value is raised to 1232.
 
 ```go
 listener, err := qotp.Listen(
-    qotp.WithMaxPayload(1372), // Smaller payload for tunnels/VPNs (1420 - 48)
+    qotp.WithMaxPU(1372), // Smaller payload for tunnels/VPNs (1420 - 48)
 )
 ```
 
-Connections start at a conservative 1232 bytes and negotiate up to `min(local, remote)` maxPayload. A peer sends its `maxPayload` on its packets until one of them has been acknowledged. The negotiated size is used once the path has carried it: until an ACK for a packet of that size comes back, data goes out at the largest size proven (at least 1232), and one packet at a time at the negotiated size, as a probe. A lost probe is not taken for congestion. If 4 probes are lost while later packets get through, the connection stays at 1232 bytes; a confirmed size is never lowered.
+Connections start at a conservative 1232 bytes and negotiate up to `min(local, remote)` maxPU. A peer sends its `maxPU` on its packets until one of them has been acknowledged. The negotiated size is used once the path has carried it: until an ACK for a packet of that size comes back, data goes out at the largest size proven (at least 1232), and one packet at a time at the negotiated size, as a probe. A lost probe is not taken for congestion. If 4 probes are lost while later packets get through, the connection stays at 1232 bytes; a confirmed size is never lowered.
 
 A listener holds at most 4096 handshakes that peers have started and not finished, about 300 bytes each; above that the oldest is dropped. To change the limit:
 
@@ -469,7 +469,7 @@ Close (FIN) is always reliable, even on unreliable streams.
 |----------|-------------|
 | `Listen(options...)` | Create a new listener |
 | `WithListenAddr(addr)` | Bind to specific address |
-| `WithMaxPayload(maxPayload)` | Set max UDP payload (default: interfaceMTU - 48, at least 1232) |
+| `WithMaxPU(maxPU)` | Set max UDP payload (default: interfaceMTU - 48, at least 1232) |
 | `WithSeed(seed)` | Both keys from 64 bytes: a stable ID |
 | `WithPrvKeyId(key)` | Use a specific identity key (X-Wing, `hpke.MLKEM768X25519()`) |
 | `WithPrvKeySig(key)` | Use a specific signing key (ML-DSA-87) |
@@ -534,7 +534,7 @@ Close (FIN) is always reliable, even on unreliable streams.
 |------|-------------|
 | `PubKeyHash(pubKeyIdHash, pubKeySig)` | The ID for a hash of an identity key and a signing key, to check a signature |
 | `DNSRecord(id)` | The TXT record that publishes an ID at `_qotp.<host>`, as text |
-| `DNSRecordBinary(id)` | The same record in binary: `qotp1` and the 32 bytes |
+| `DNSRecordBinary(id)` | The same record in binary: `qotp0` and the 32 bytes |
 | `LookupDNS(ctx, host)` | The ID a host publishes in DNS, in either form |
 | `ErrNoDNSRecord` | Returned by `LookupDNS` for a host that publishes no ID |
 | `ErrConnectionClosed` | Wrapped, with the cause, by Read and Write on the streams of a connection that ended |

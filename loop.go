@@ -12,7 +12,7 @@ import (
 // Event loop: Listen receives one packet, Flush sends one, Loop alternates
 // =============================================================================
 
-// Listen reads and processes one packet. Returns the stream that received
+// Listen reads and processes one packet; nowNano is Now(). Returns the stream that received
 // data, or nil on timeout or for a packet that carried none. A stream of a
 // connection that ended comes first, without a read (see dropConn). An
 // error is a failure of the socket, never of a packet.
@@ -70,11 +70,15 @@ func (l *Listener) receive(encData []byte, rAddr netip.AddrPort, lAddr netip.Add
 		return nil, err
 	}
 
-	if nowNano > c.lastReadTimeNano {
-		c.lastReadTimeNano = nowNano
-	}
-	if lAddr.IsValid() {
-		c.localAddr = lAddr
+	// Only the peer's newest packet says that it is alive and which of our
+	// addresses it uses. Anyone can forge a handshake reply, which is not
+	// sealed, or send a packet of the peer again. The replies count while we
+	// wait for them, and so does the packet that made the connection.
+	if sn > c.rcvSnHigh || c.hs != nil || c.lastReadTimeNano == 0 {
+		c.lastReadTimeNano = max(c.lastReadTimeNano, nowNano)
+		if lAddr.IsValid() {
+			c.localAddr = lAddr
+		}
 	}
 	if payload == nil { // a handshake message, or nothing to process
 		return nil, nil
@@ -86,9 +90,8 @@ func (l *Listener) receive(encData []byte, rAddr netip.AddrPort, lAddr netip.Add
 	}
 	if msgType == initCtIdRcv {
 		// Its stream header only names the stream the answer travels on:
-		// there is no data in it, and nothing to acknowledge. Acknowledging
-		// nothing could be taken for the acknowledgement of a close at the
-		// same offset. The answer is our window, which any packet carries.
+		// there is no data in it, and nothing to acknowledge. The answer is
+		// our window, which any packet carries.
 		c.processIncomingPayload(p, nil, sn, nowNano)
 		c.rwndAnnounceDue = true
 		return c.getOrCreateStream(p.streamId), nil
@@ -97,7 +100,7 @@ func (l *Listener) receive(encData []byte, rAddr netip.AddrPort, lAddr netip.Add
 }
 
 // Flush sends one packet, round-robin over connections and streams, and
-// returns how long until the next send is due
+// returns how long until the next send is due; nowNano is Now()
 func (l *Listener) Flush(nowNano uint64) uint64 {
 	l.expireHalfOpen(nowNano)
 
@@ -107,24 +110,8 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 	// wrapping around; in each, every stream once, starting after the one of
 	// that connection that sent last. The cursors stay when nothing is sent,
 	// so the next free slot goes to the next in turn, not to the first.
-	conns := l.connBuf[:0]
-	for _, c := range l.connMap.iterator(l.currentConnID) {
-		conns = append(conns, c)
-	}
-	if l.currentConnID != nil {
-		for _, c := range l.connMap.iterator(nil) {
-			if len(conns) > 0 && c == conns[0] {
-				break
-			}
-			conns = append(conns, c)
-			if c.connId == *l.currentConnID {
-				break
-			}
-		}
-	}
-	l.connBuf = conns
-
-	for _, c := range conns {
+	l.connBuf = l.connMap.ring(l.currentConnID, l.connBuf[:0])
+	for _, c := range l.connBuf {
 		// Checked for every connection, also one whose streams have all
 		// finished: nothing else would ever remove it
 		if c.lastReadTimeNano != 0 && nowNano > c.lastReadTimeNano+readDeadline {
@@ -135,24 +122,18 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 			return minPacing
 		}
 
-		streams := l.walkBuf[:0]
-		for _, s := range c.streams.iterator(c.streamCursor) {
-			streams = append(streams, s)
-		}
-		if c.streamCursor != nil {
-			for _, s := range c.streams.iterator(nil) {
-				if len(streams) > 0 && s == streams[0] {
-					break
-				}
-				streams = append(streams, s)
-				if s.streamID == *c.streamCursor {
-					break
-				}
+		l.walkBuf = c.streams.ring(c.streamCursor, l.walkBuf[:0])
+		if len(l.walkBuf) > 0 {
+			c.finishedNano = 0
+		} else if c.lastReadTimeNano != 0 { // not one just dialed, whose streams are to come
+			pacingNano, keep, err := c.flushFinished(nowNano)
+			if err != nil || !keep {
+				l.connMap.remove(c.connId) // no stream is left to be told why
+				return minPacing
 			}
+			minPacing = min(minPacing, pacingNano)
 		}
-		l.walkBuf = streams
-
-		for _, stream := range streams {
+		for _, stream := range l.walkBuf {
 			dataSent, pacingNano, err := c.flushStream(stream, nowNano)
 			if err != nil {
 				slog.Info("closing connection", slog.Any("err", err))
@@ -207,9 +188,9 @@ func (l *Listener) Loop(ctx context.Context, callback func(ctx context.Context, 
 		default:
 		}
 
-		waitNextNano := l.Flush(uint64(time.Now().UnixNano()))
+		waitNextNano := l.Flush(Now())
 
-		s, err := l.Listen(waitNextNano, uint64(time.Now().UnixNano()))
+		s, err := l.Listen(waitNextNano, Now())
 		if err != nil {
 			return err
 		}

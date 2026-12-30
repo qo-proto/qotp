@@ -15,7 +15,8 @@ const (
 	secondNano = 1_000_000_000
 	msNano     = 1_000_000
 
-	ipOverhead      = 48   // IPv6 worst case (IPv4 is 28)
+	ipOverhead      = 48   // IP and UDP header, IPv6: the worst case
+	ipv4Overhead    = 28   // the same for IPv4
 	conservativeMTU = 1232 // IPv6 minimum link MTU (1280) minus ipOverhead; hard floor
 
 	// A packet this close to giving up is retransmitted at conservativeMTU,
@@ -120,7 +121,7 @@ var (
 	// tells them apart: random loss goes on, a rate limit's stops. Such a
 	// loss reduces to lossTestBetaPct, and the packets after a reduction are
 	// a test, long enough for lossTestEvents loss events at the path's rate
-	// (lossTestMinPackets at least); if half of them come, the loss stayed.
+	// and two windows at least; if half of them come, the loss stayed.
 	// Loss within half a round trip of an event's first loss is that event
 	// (TFRC, RFC 5348), so a burst is one. The rate that stayed averages
 	// this test and the ones before; up to persistGain times it is then
@@ -128,14 +129,13 @@ var (
 	// The path's rate and the test are capped at the path window (see
 	// pathWindow): at 1e-5 loss a shorter window rarely holds two events,
 	// the test then finds none, and every random loss reduces again.
-	lossTestBetaPct    = uint64(75)
-	lossTestEvents     = uint64(4)
-	lossTestMinPackets = uint64(64)
-	pathWindowPackets  = uint64(65536)
-	pathWindowSeconds  = uint64(10)
-	persistGain        = 2.0
-	persistHorizon     = 4096.0
-	persistCreditMin   = 8.0
+	lossTestBetaPct   = uint64(75)
+	lossTestEvents    = uint64(4)
+	pathWindowPackets = uint64(65536)
+	pathWindowSeconds = uint64(10)
+	persistGain       = 2.0
+	persistHorizon    = 4096.0
+	persistCreditMin  = 8.0
 	// Loss above lossRatePct of the last lossWindowPackets is congestion
 	// regardless: a queue of a few packets does not show in the round trip.
 	// lossRateLargePct from lossRateWindow packets of window on, and without
@@ -700,7 +700,7 @@ func (m *measurements) startLossTest(mss uint64) {
 	if m.path.events > 0 {
 		m.testLen = min(lossTestEvents*m.path.sent/m.path.events, m.pathWindow(mss))
 	}
-	m.testLen = max(m.testLen, 2*m.cwnd/mss, lossTestMinPackets)
+	m.testLen = max(m.testLen, 2*m.cwnd/mss)
 }
 
 // endLossTest takes what the test found: did the loss stay when the flow
@@ -794,8 +794,8 @@ func (m *measurements) setWindow() {
 		}
 		cwnd = min(cwnd, m.inflightHi*gain/100)
 	}
-	if m.probeRTTEndNano != 0 && m.bwMax > 0 && m.rttMinNano != math.MaxUint64 {
-		cwnd = min(cwnd, m.bwMax*m.rttMinNano/secondNano/2)
+	if bdp, ok := m.bdp(); ok && m.probeRTTEndNano != 0 {
+		cwnd = min(cwnd, bdp/2)
 	}
 	if cwnd != math.MaxUint64 {
 		m.cwnd = max(cwnd, minWindowPackets*conservativeMTU)
@@ -807,18 +807,25 @@ func (m *measurements) rateBound() bool {
 	if m.inflightHi == math.MaxUint64 {
 		return true
 	}
+	bdp, ok := m.bdp()
+	return ok && m.inflightHi*headroomPct/100 >= bdp*probeGain/100
+}
+
+// bdp is what the path holds at the delivery rate over the minimum round
+// trip, false until both are known
+func (m *measurements) bdp() (uint64, bool) {
 	if m.bwMax == 0 || m.rttMinNano == math.MaxUint64 {
-		return false
+		return 0, false
 	}
-	return m.inflightHi*headroomPct/100 >= m.bwMax*m.rttMinNano/secondNano*probeGain/100
+	return m.bwMax * m.rttMinNano / secondNano, true
 }
 
 // bdpWindow is cwndGainPct of the BDP, MaxUint64 until that is known
 func (m *measurements) bdpWindow() uint64 {
-	if m.bwMax == 0 || m.rttMinNano == math.MaxUint64 {
-		return math.MaxUint64
+	if bdp, ok := m.bdp(); ok {
+		return bdp * cwndGainPct / 100
 	}
-	return m.bwMax * m.rttMinNano / secondNano * cwndGainPct / 100
+	return math.MaxUint64
 }
 
 // advancePhase runs once per round: cruise until a probe is due, probe for

@@ -13,7 +13,7 @@ func FuzzPayload(f *testing.F) {
 		data   []byte
 	}{
 		{
-			// Type 00: DATA with ACK
+			// DATA with ACK
 			header: &payloadHeader{
 				streamId:     1,
 				streamOffset: 100,
@@ -22,7 +22,7 @@ func FuzzPayload(f *testing.F) {
 			data: []byte("test data"),
 		},
 		{
-			// Type 01: DATA no ACK (ping with empty data)
+			// DATA no ACK (ping with empty data)
 			header: &payloadHeader{
 				streamId:     5,
 				streamOffset: 50,
@@ -30,7 +30,7 @@ func FuzzPayload(f *testing.F) {
 			data: []byte{},
 		},
 		{
-			// Type 10: CLOSE with ACK
+			// CLOSE with ACK
 			header: &payloadHeader{
 				isClose:      true,
 				streamId:     10,
@@ -40,7 +40,7 @@ func FuzzPayload(f *testing.F) {
 			data: []byte("closing"),
 		},
 		{
-			// Type 11: CLOSE no ACK
+			// CLOSE no ACK
 			header: &payloadHeader{
 				isClose:      true,
 				streamId:     15,
@@ -49,7 +49,7 @@ func FuzzPayload(f *testing.F) {
 			data: []byte{},
 		},
 		{
-			// Type 00: regular ack (nil userData, no data header)
+			// regular ack (nil userData, no data header)
 			header: &payloadHeader{
 				ack: &ack{streamId: 30, offset: 300, len: 50},
 			},
@@ -62,6 +62,27 @@ func FuzzPayload(f *testing.F) {
 				streamOffset: math.MaxUint64,
 			},
 			data: []byte("max"),
+		},
+		{
+			// A 48-bit ACK offset before a 24-bit stream offset
+			header: &payloadHeader{
+				streamId:     1,
+				streamOffset: 100,
+				ack:          &ack{streamId: 2, offset: 1 << 40, len: 100},
+			},
+			data: []byte("mixed"),
+		},
+		{
+			// Every flag at once
+			header: &payloadHeader{
+				isClose:      true,
+				unreliable:   true,
+				maxPU:        1400,
+				streamId:     3,
+				streamOffset: 1 << 30,
+				ack:          &ack{streamId: 4, offset: 1 << 30, len: 100},
+			},
+			data: []byte("all"),
 		},
 	}
 
@@ -101,8 +122,8 @@ func FuzzPayload(f *testing.F) {
 		if decoded.unreliable != reDecoded.unreliable {
 			t.Fatal("Unreliable mismatch")
 		}
-		if decoded.maxPayload != reDecoded.maxPayload {
-			t.Fatal("MaxPayload mismatch")
+		if decoded.maxPU != reDecoded.maxPU {
+			t.Fatal("MaxPU mismatch")
 		}
 
 		// Compare Ack
