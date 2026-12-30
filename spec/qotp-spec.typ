@@ -296,13 +296,15 @@ connection, identified by an application-chosen `u32`.
 *Reliability is a property of the stream, not of the
 packet.* Best-effort means: the sender never
 retransmits that stream's data, and the receiver, once
-a head-of-line gap has been open longer than a gap
-timeout, skips it and continues. Every packet with a
+the data behind a head-of-line gap has waited for a gap
+timeout, skips it and continues. Each gap has its own
+age, or many losses would add up. Every packet with a
 stream header says so -- a marker announced once could
 be lost, and a best-effort stream never retransmits
 the announcement.
 
-A close is retransmitted even on a best-effort stream.
+A close is retransmitted even on a best-effort stream,
+and so is a ping.
 
 Each direction closes independently. A FIN marks
 the last byte; a stream is gone once both directions

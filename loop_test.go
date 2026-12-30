@@ -2,8 +2,10 @@ package qotp
 
 import (
 	"net"
+	"runtime"
 	"syscall"
 	"testing"
+	"weak"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -150,7 +152,7 @@ func TestFlush_WaitCoversEveryTimer(t *testing.T) {
 		{"a gap is skipped", func(t *testing.T, c *Conn) uint64 {
 			c.Stream(0).SetGapTimeoutNano(30 * msNano)
 			c.rcv.markUnreliable(0)
-			c.rcv.insert(0, 10, make([]byte, 10), false)
+			c.rcv.insert(0, 10, make([]byte, 10), false, now)
 			for c.rcv.getSndAck() != nil {
 			}
 			return 30 * msNano
@@ -202,4 +204,35 @@ func TestFlush_ClosedWindowRoundTripStartsWithARetransmission(t *testing.T) {
 	}
 	assert.Equal(t, 100, c.closedRetxBytes)
 	assert.Equal(t, now-msNano, c.closedRetxStartNano)
+}
+
+// Nothing of the listener's holds on to a connection that has ended: it may
+// have megabytes of data
+func TestFlush_EndedConnectionsAreFreed(t *testing.T) {
+	l, _ := createTestListeners()
+	now := uint64(100 * secondNano)
+	var conns []weak.Pointer[Conn]
+	for id := range uint64(5) {
+		c := readyConn(t, l, id+1, now)
+		_, err := c.Stream(0).Write([]byte("data"))
+		assert.NoError(t, err)
+		conns = append(conns, weak.Make(c))
+	}
+	for range 10 {
+		l.Flush(now)
+	}
+	now += readDeadline + 1
+	l.Flush(now)
+	for range conns {
+		s, err := l.Listen(0, now)
+		assert.NoError(t, err)
+		assert.NotNil(t, s, "each stream is told")
+	}
+	l.Flush(now)
+
+	runtime.GC()
+	for i, c := range conns {
+		assert.Nil(t, c.Value(), "connection %d", i)
+	}
+	runtime.KeepAlive(l)
 }

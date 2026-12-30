@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -19,7 +20,7 @@ import (
 func (l *Listener) Listen(timeoutNano uint64, nowNano uint64) (*Stream, error) {
 	if len(l.ready) > 0 {
 		s := l.ready[0]
-		l.ready = l.ready[1:]
+		l.ready = slices.Delete(l.ready, 0, 1)
 		return s, nil
 	}
 
@@ -109,6 +110,11 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 
 	minPacing := minDeadline
 
+	// What is left of the last walk would keep connections in memory that have
+	// ended, with all their data
+	clear(l.connBuf)
+	clear(l.walkBuf)
+
 	// Every connection once, starting after the one that sent last and
 	// wrapping around; in each, every stream once, starting after the one of
 	// that connection that sent last. The cursors stay when nothing is sent,
@@ -172,7 +178,7 @@ func (l *Listener) Flush(nowNano uint64) uint64 {
 			}
 
 			if dataSent > 0 {
-				l.currentConnID = &c.connId
+				l.currentConnID = new(c.connId) // a copy: a pointer into c would keep it in memory
 				c.streamCursor = &stream.streamID
 				return 0
 			}

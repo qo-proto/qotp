@@ -810,7 +810,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	}
 
 	if len(userData) > 0 {
-		if !c.rcv.insert(s.streamID, p.streamOffset, userData, p.isClose) {
+		if !c.rcv.insert(s.streamID, p.streamOffset, userData, p.isClose, nowNano) {
 			c.rwndAnnounceDue = true
 		}
 	} else { // ping or close: still ACKed
@@ -818,7 +818,7 @@ func (c *Conn) processIncomingPayload(p *payloadHeader, userData []byte, sn uint
 	}
 
 	if p.isClose {
-		c.rcv.close(s.streamID, p.streamOffset+uint64(len(userData)))
+		c.rcv.close(s.streamID, p.streamOffset+uint64(len(userData)), nowNano)
 	}
 	return s
 }
@@ -851,8 +851,15 @@ func (c *Conn) flushStream(s *Stream, nowNano uint64) (int, uint64, error) {
 
 	ack := c.rcv.getSndAck()
 
-	// Expired best-effort packets are dropped, not retransmitted
-	dropped, expiryNano := c.snd.drainExpiredBestEffort(s.streamID, c.rtoNano(), nowNano)
+	// Best-effort packets are not retransmitted, but dropped when their ACK is
+	// overdue. Without an RTT sample nobody knows when that is, and dropped
+	// before its ACK a packet gives none: on a path slower than defaultRTO
+	// the stream would stay at the initial window for good
+	overdueNano := c.rtoNano()
+	if c.srtt == 0 {
+		overdueNano = maxRTO
+	}
+	dropped, expiryNano := c.snd.drainExpiredBestEffort(s.streamID, overdueNano, nowNano)
 	c.dataInFlight -= dropped
 	if dropped > 0 {
 		expiryNano = 0 // the room they leave may be for another stream

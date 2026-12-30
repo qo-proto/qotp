@@ -526,6 +526,15 @@ func (m *measurements) exitStartup(nowNano uint64) {
 // windowInUse: at least half of the window was in flight
 func (m *measurements) windowInUse() bool { return m.inFlight*2 >= m.cwnd }
 
+// pathInUse is the same for what the path holds, once that is known: after
+// slow start the window is several times as much, and never filled
+func (m *measurements) pathInUse() bool {
+	if bdp, ok := m.bdp(); ok && m.state == ccAvoidance {
+		return m.inFlight*2 >= min(m.cwnd, bdp)
+	}
+	return m.windowInUse()
+}
+
 // onAck grows the window for ackedBytes of newly acknowledged payload. A
 // window that is not in use does not grow, or an idle connection would
 // collect one it never tested (RFC 7661).
@@ -625,8 +634,8 @@ func (m *measurements) countLoss(lost, mss uint64) bool {
 		return false
 	}
 	// An application that sends little has not found out what the path takes:
-	// its losses do not end slow start, or it would be held to its own rate
-	if m.state == ccStartup && !m.windowInUse() {
+	// its losses do not reduce the window, or it would be held to its own rate
+	if !m.pathInUse() {
 		return false
 	}
 

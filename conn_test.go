@@ -1241,7 +1241,7 @@ func TestConnProcessIncomingPayload_FinishedStream(t *testing.T) {
 	c.rcv = newReceiveBuffer(1000)
 
 	// Mark stream as finished
-	c.rcv.close(1, 0)
+	c.rcv.close(1, 0, 0)
 	c.rcv.removeStream(1)
 
 	p := &payloadHeader{
@@ -1288,7 +1288,7 @@ func TestConnStream_FinishedStreamReturnsNil(t *testing.T) {
 
 	// Create and finish stream
 	c.Stream(1)
-	c.rcv.close(1, 0)
+	c.rcv.close(1, 0, 0)
 	c.rcv.removeStream(1)
 
 	s := c.Stream(1)
@@ -1331,7 +1331,7 @@ func TestListenerClose_StreamsReportIt(t *testing.T) {
 	c := createTestConn(true, true)
 	c.listener.connMap.getOrPut(c.connId, c)
 	s := c.Stream(1)
-	c.rcv.insert(1, 0, []byte("read"), false)
+	c.rcv.insert(1, 0, []byte("read"), false, 0)
 
 	assert.NoError(t, c.listener.Close())
 
@@ -2365,7 +2365,7 @@ func TestConn_WindowReopened_PushesUpdate(t *testing.T) {
 	s := c.getOrCreateStream(1)
 
 	// Buffer nearly full, and that is what the peer was told.
-	c.rcv.insert(1, 0, make([]byte, 63*1024), false)
+	c.rcv.insert(1, 0, make([]byte, 63*1024), false, 0)
 	assert.Equal(t, uint64(1024), c.rcv.freeAdvertise())
 	assert.False(t, c.rcv.windowReopened(c.mtu), "no change yet, nothing to announce")
 

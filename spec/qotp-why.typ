@@ -796,10 +796,18 @@ slower than the default RTO would retransmit every
 packet before its acknowledgement arrives, and a
 retransmitted packet never yields a sample.
 
-Best-effort packets, unreliable data and pings, are
+Best-effort packets, unreliable data and probes, are
 never retransmitted. They are dropped from tracking one
 RTO after sending, when the ACK is not coming, so they
-stop counting against the window.
+stop counting against the window. Without an RTT sample
+they get the RTO's ceiling: dropped before its ACK can
+arrive, a packet would never give one.
+
+A ping is retransmitted, also on a best-effort stream.
+It keeps an idle connection, which ends after 30 s of
+silence: with a ping every 20 s and 1% loss, half of the
+idle connections had ended after 12 minutes when a lost
+ping was not sent again.
 
 A stream has one zero-payload slot per send offset,
 because the ACK identifies a packet by offset and
@@ -969,6 +977,10 @@ loss, or once the delivery rate has failed to grow by a
 quarter for three rounds in a row; the window has by
 then outgrown the path for three round trips, and the
 losses of what it sent before do not reduce it again.
+An application that sends little has not found out what
+the path takes, so its losses reduce nothing: after a
+chat on a path with 6% loss, 2 MB at 10 Mbit/s took 16 s
+or more instead of 1.7 s.
 A window less than
 half in use does not grow: it was never tested
 (RFC 7661). A retransmission timeout is a loss like any

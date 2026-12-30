@@ -499,27 +499,35 @@ func TestSendBuffer_ReadyToRetransmit_Split_Right(t *testing.T) {
 // BEST-EFFORT DRAIN TESTS
 // =============================================================================
 
-func TestSendBuffer_ReadyToRetransmit_PingNotRetransmitted(t *testing.T) {
-	sb := newSendBuffer(1000)
-	sb.queuePing(1)
-	sb.readyToSend(1, nil, 1000, true)
+// A lost ping goes again, also on a best-effort stream: it keeps an idle
+// connection, and the next one may come too late
+func TestSendBuffer_ReadyToRetransmit_Ping(t *testing.T) {
+	for _, reliable := range []bool{true, false} {
+		sb := newSendBuffer(1000)
+		sb.queuePing(1)
+		sb.readyToSend(1, nil, 1000, reliable)
 
-	// Expired ping: not retransmitted, and left for drainExpiredBestEffort
-	d, _, _, _, err := resend(sb, 1, retxLimits{mtu: 1000, probeMtu: 1000, rtoNano: 50}, 200)
+		dropped, _ := sb.drainExpiredBestEffort(1, 50, 200)
+		assert.Zero(t, dropped)
+		d, _, _, _, err := resend(sb, 1, retxLimits{mtu: 1000, probeMtu: 1000, rtoNano: 50}, 200)
 
-	assert.Nil(t, err)
-	assert.Nil(t, d)
-	assert.Equal(t, 1, sb.streams[1].inFlightSize())
+		assert.NoError(t, err)
+		assert.NotNil(t, d)
+		assert.Empty(t, d)
+	}
 }
 
-func TestSendBuffer_DrainBestEffort_ExpiredPing(t *testing.T) {
+// An ACK probe does not: the next one is due by itself
+func TestSendBuffer_DrainBestEffort_ExpiredProbe(t *testing.T) {
 	sb := newSendBuffer(1000)
-	sb.queuePing(1)
-	sb.readyToSend(1, nil, 1000, true)
+	assert.NotNil(t, sb.trackProbe(1))
+
+	d, _, _, _, err := resend(sb, 1, retxLimits{mtu: 1000, probeMtu: 1000, rtoNano: 50}, 200)
+	assert.NoError(t, err)
+	assert.Nil(t, d)
 
 	droppedBytes, _ := sb.drainExpiredBestEffort(1, 50, 200)
-
-	assert.Equal(t, 0, droppedBytes, "ping carries no data")
+	assert.Equal(t, 0, droppedBytes, "a probe carries no data")
 	assert.Equal(t, 0, sb.streams[1].inFlightSize())
 }
 
@@ -824,15 +832,6 @@ func TestSendBuffer_NeedsReTx_DataPacket(t *testing.T) {
 	assert.True(t, info.needsReTx)
 }
 
-func TestSendBuffer_NeedsReTx_PingPacket(t *testing.T) {
-	sb := newSendBuffer(1000)
-	sb.queuePing(1)
-	sb.readyToSend(1, nil, 1000, true)
-
-	_, info, _ := sb.streams[1].inFlight[0].first()
-	assert.False(t, info.needsReTx)
-}
-
 func TestSendBuffer_NeedsReTx_ClosePacket(t *testing.T) {
 	sb := newSendBuffer(1000)
 	sb.close(1)
@@ -858,20 +857,6 @@ func TestSendBuffer_NeedsReTx_UnreliableCloseStillRetransmits(t *testing.T) {
 
 	_, info, _ := sb.streams[1].inFlight[0].first()
 	assert.True(t, info.needsReTx)
-}
-
-func TestSendBuffer_Unreliable_PingNotRetransmitted(t *testing.T) {
-	sb := newSendBuffer(1000)
-	sb.queuePing(1)
-	sb.readyToSend(1, nil, 1000, false)
-
-	// Expired ping is never retransmitted; removal is drainExpiredBestEffort's job
-	d, _, _, _, err := resend(sb, 1, retxLimits{mtu: 1000, probeMtu: 1000, rtoNano: 50}, 200)
-
-	assert.Nil(t, err)
-	assert.Nil(t, d)
-	sb.drainExpiredBestEffort(1, 50, 200)
-	assert.Equal(t, 0, sb.streams[1].inFlightSize())
 }
 
 func TestSendBuffer_Unreliable_DataNotRetransmitted(t *testing.T) {
@@ -933,13 +918,13 @@ func TestSendBuffer_CheckStreamFullyAcked_FullyAcked(t *testing.T) {
 	assert.True(t, sb.checkStreamFullyAcked(1))
 }
 
-// A ping that was given up leaves its offset to the close behind it: its late
+// A probe that was given up leaves its offset to the close behind it: its late
 // ACK acknowledges nothing any more, only a FIN_ACK does
 func TestSendBuffer_CloseNeedsFinAck(t *testing.T) {
 	sb := newSendBuffer(1000)
-	sb.queuePing(1)
-	_, offset, _ := sendNext(sb, 1, nil, 1000, true)
-	markSent(sb, 1, offset, 0, 40, 1, ackState{})
+	probe := sb.trackProbe(1)
+	offset := probe.offset
+	sb.markSent(probe, 40, 1, ackState{})
 	sb.drainExpiredBestEffort(1, 100, 1000)
 	sb.close(1)
 	data, closeOffset, isClose := sendNext(sb, 1, nil, 1000, true)
@@ -949,7 +934,7 @@ func TestSendBuffer_CloseNeedsFinAck(t *testing.T) {
 
 	pkt, _, _ := sb.acknowledgeRange(&ack{streamId: 1, offset: offset}, 0, 0, 0, 2000)
 	assert.Nil(t, pkt)
-	assert.False(t, sb.checkStreamFullyAcked(1), "the ping's ACK is not the close's")
+	assert.False(t, sb.checkStreamFullyAcked(1), "the probe's ACK is not the close's")
 
 	pkt, _, _ = sb.acknowledgeRange(&ack{streamId: 1, offset: offset, isClose: true}, 0, 0, 0, 3000)
 	assert.NotNil(t, pkt)

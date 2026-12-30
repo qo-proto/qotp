@@ -215,6 +215,7 @@ func (sb *sender) readyToSend(streamID uint32, ack *ack, mtu int, reliable bool)
 	if stream.pingRequested {
 		stream.pingRequested = false
 		if pkt := stream.reserveZeroPayloadKey(); pkt != nil {
+			pkt.needsReTx = true // or one lost ping would end an idle connection
 			return pkt
 		}
 	}
@@ -275,7 +276,7 @@ func (sb *sender) readyToRetransmit(streamID uint32, ack *ack, limits retxLimits
 	for g, m := range stream.inFlight {
 		k, p, ok := m.first()
 		// Step past best-effort entries (generation 0 only, never
-		// retransmitted) so a ping with a lost ACK cannot block the data
+		// retransmitted) so a probe with a lost ACK cannot block the data
 		// behind it
 		for ok && !p.needsReTx {
 			k, p, ok = m.next(k)
@@ -389,10 +390,10 @@ func (t *transmitBuffer) splitOff(pkt *sendPacket, maxData int) *sendPacket {
 	return &left
 }
 
-// drainExpiredBestEffort drops best-effort packets (unreliable data, pings)
-// older than one RTO. It returns their payload bytes, and how long until the
-// next one expires.
-func (sb *sender) drainExpiredBestEffort(streamID uint32, baseRTO uint64, nowNano uint64) (droppedBytes int, waitNano uint64) {
+// drainExpiredBestEffort drops best-effort packets (unreliable data, ACK
+// probes) older than overdueNano. It returns their payload bytes, and how long
+// until the next one expires.
+func (sb *sender) drainExpiredBestEffort(streamID uint32, overdueNano uint64, nowNano uint64) (droppedBytes int, waitNano uint64) {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
 
@@ -407,7 +408,7 @@ func (sb *sender) drainExpiredBestEffort(streamID uint32, baseRTO uint64, nowNan
 		if !ok || pkt.needsReTx {
 			return droppedBytes, minDeadline
 		}
-		if expiryNano := pkt.sentTimeNano + baseRTO; nowNano < expiryNano {
+		if expiryNano := pkt.sentTimeNano + overdueNano; nowNano < expiryNano {
 			return droppedBytes, expiryNano - nowNano
 		}
 		stream.inFlightRemove(pkt)

@@ -3,6 +3,7 @@ package qotp
 import (
 	"bytes"
 	"cmp"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -252,6 +253,92 @@ func TestLossy_CloseNotAckedBeforeItIsSent(t *testing.T) {
 	n.loseNext(0)
 	n.run(5*time.Second, func() bool { return ended })
 	assert.True(t, ended)
+}
+
+// =============================================================================
+// BEST-EFFORT STREAMS AND PINGS OVER A LOSSY PATH
+// =============================================================================
+
+// Every gap waits for its own timeout, not for those of the gaps before it:
+// with 20 losses a second the stream must not fall behind
+func TestLossy_BestEffortKeepsUp(t *testing.T) {
+	const size = 500
+	n, c := newLossyNet(t, 25*msNano)
+	r := rand.New(rand.NewPCG(1, 1))
+	var unread []byte
+	read, oldestNano := 0, uint64(0)
+	n.callback = func(side int, s *Stream) {
+		if side == 0 || s == nil {
+			return
+		}
+		part, _ := s.Read()
+		unread = append(unread, part...)
+		for ; len(unread) >= size; unread = unread[size:] { // whole packets are lost, so the framing holds
+			read++
+			oldestNano = max(oldestNano, n.nowNano-binary.LittleEndian.Uint64(unread))
+		}
+	}
+	s := c.Stream(1)
+	s.SetReliable(false)
+	const messages = 2000
+	for i := range messages {
+		message := make([]byte, size)
+		binary.LittleEndian.PutUint64(message, n.nowNano)
+		s.Write(message)
+		n.run(2500*time.Microsecond, never)
+		if i == messages/5 { // from here on each message has a packet of its own
+			oldestNano = 0
+			n.fate = func(from *lossySide) (int, uint64) {
+				if from.id == 0 && r.IntN(100) < 5 {
+					return 0, 0
+				}
+				return 1, 0
+			}
+		}
+	}
+	assert.Greater(t, read, messages*90/100)
+	assert.Less(t, oldestNano, 25*msNano+defaultGapTimeoutNano+20*msNano, "the path, one gap timeout, and what was sent at once")
+}
+
+// The dialed side has no RTT sample from a handshake that lost a packet. On a
+// path slower than defaultRTO its best-effort packets must be tracked until
+// their ACKs can arrive, or it never gets one
+func TestLossy_BestEffortGetsRTTSample(t *testing.T) {
+	n, c := newLossyNet(t, 150*msNano)
+	n.loseNext(0)
+	var atPeer *Stream
+	n.callback = func(side int, s *Stream) {
+		if side == 1 && s != nil {
+			atPeer = s
+		}
+	}
+	c.Stream(1).Write([]byte("request"))
+	n.run(5*time.Second, func() bool { return atPeer != nil })
+	assert.Zero(t, atPeer.conn.srtt)
+
+	atPeer.SetReliable(false)
+	for range 100 {
+		atPeer.Write(make([]byte, 1000))
+		n.run(20*time.Millisecond, never)
+	}
+	assert.InDelta(t, 300*msNano, atPeer.conn.srtt, 20*msNano)
+}
+
+// A ping that is lost goes again: with one every 20s, one loss would end an
+// idle connection
+func TestLossy_PingKeepsIdleConnection(t *testing.T) {
+	n, c := newLossyNet(t, 25*msNano)
+	s := c.Stream(1)
+	s.Write([]byte("hello"))
+	n.run(time.Second, never)
+	for range 4 {
+		n.loseNext(0)
+		s.Ping()
+		n.run(20*time.Second, never)
+	}
+	for _, side := range n.sides {
+		assert.Len(t, side.listener.connMap.values(), 1)
+	}
 }
 
 // =============================================================================

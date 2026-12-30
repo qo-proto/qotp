@@ -786,14 +786,14 @@ func TestStream_Read_WakesTheLoopForABlockedPeer(t *testing.T) {
 	s := c.Stream(1)
 
 	c.rcv.freeAdvertise()
-	c.rcv.insert(1, 0, make([]byte, maxUDPPayload), false)
+	c.rcv.insert(1, 0, make([]byte, maxUDPPayload), false, 0)
 	_, err := s.Read()
 	assert.NoError(t, err)
 	assert.Equal(t, 0, socket.wakes, "the peer knows of room for a packet")
 	assert.True(t, c.touched.Load(), "but the next Flush looks at the connection")
 
-	c.rcv.insert(1, maxUDPPayload, make([]byte, maxUDPPayload), false)
-	c.rcv.insert(1, 2*maxUDPPayload, make([]byte, 10), false)
+	c.rcv.insert(1, maxUDPPayload, make([]byte, maxUDPPayload), false, 0)
+	c.rcv.insert(1, 2*maxUDPPayload, make([]byte, 10), false, 0)
 	c.rcv.freeAdvertise()
 	_, err = s.Read()
 	assert.NoError(t, err)

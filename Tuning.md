@@ -345,7 +345,9 @@ the start, three and two times.
   handshake gives unless it was re-sent. It also paces the initial window
   (`initialWindowInterval`). Example: on a 600 ms path after a re-sent
   handshake, the first data packets go out again at 200 ms, before an ACK
-  could have come.
+  could have come. Best-effort packets, which are not sent again, are given
+  `maxRTO` instead: dropped after 200 ms they never gave a sample, and a stream
+  of 3 Mbit/s stayed at 0.5 Mbit/s for good on a 300 ms path.
 - **`handshakeRTO`** = 1 s. How long the dialing peer waits for a reply
   before it re-sends its handshake flight; doubled per attempt up to
   `maxRTO`, `maxRetry + 1` sends in all; a re-sent flight goes out twice,
@@ -440,12 +442,10 @@ the start, three and two times.
 ## Deadlines
 
 - **`minDeadline`** = 100 ms. The longest the send loop sleeps when there is
-  nothing to send. It wakes when the next retransmission is due, so this
-  bounds only the timers that report no due time: an unreliable stream's gap
-  timeout, the expiry of best-effort packets, `readDeadline` and unfinished
-  handshakes. Example: with nothing else arriving, an unreliable stream skips
-  a gap 100 to 200 ms after it was seen. Lower wakes an idle listener more
-  often (now 10 times a second).
+  nothing to send. It wakes for everything that has a time of its own, such as
+  a retransmission, a gap to skip or a best-effort packet that expires, so this
+  bounds only how late `readDeadline` and unfinished handshakes are noticed.
+  Lower wakes an idle listener more often (now 10 times a second).
 - **`readDeadline`** = 30 s. A connection that has heard nothing from its peer
   for 30 s is closed, and an RTT sample above 30 s is discarded. Example: a
   sender blocked by the receive window probes for ever, since a peer

@@ -41,9 +41,9 @@ func TestAckRun_RoundTrip(t *testing.T) {
 }
 
 func rcvWith(next uint64, segs ...[2]uint64) *reassemblyBuffer {
-	s := &reassemblyBuffer{segments: newLinkedMap[uint64, []byte](), nextInOrder: next}
+	s := &reassemblyBuffer{segments: newLinkedMap[uint64, segment](), nextInOrder: next}
 	for _, sg := range segs {
-		s.segments.putOrdered(sg[0], make([]byte, sg[1]))
+		s.segments.putOrdered(sg[0], segment{data: make([]byte, sg[1])})
 	}
 	return s
 }
@@ -89,7 +89,7 @@ func walkReceivedBelow(s *reassemblyBuffer, offset uint64) uint64 {
 			return 0
 		}
 		for k, v, ok := s.segments.prev(offset); ok && low > s.nextInOrder; k, v, ok = s.segments.prev(k) {
-			if k+uint64(len(v)) < low {
+			if k+uint64(len(v.data)) < low {
 				return offset - low
 			}
 			low = min(low, k)
@@ -121,7 +121,7 @@ func TestAckRun_ReceiverCachedRun(t *testing.T) {
 		}
 		for _, i := range order {
 			off := uint64(i * seg)
-			rb.insert(1, off, make([]byte, seg), false)
+			rb.insert(1, off, make([]byte, seg), false, 0)
 			if r.Intn(4) == 0 {
 				rb.removeOldestInOrder(1)
 			}

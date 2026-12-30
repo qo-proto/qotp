@@ -135,9 +135,9 @@ func (s *Stream) PeerPubKeyHash() ([hashSize]byte, bool) {
 	return [hashSize]byte{}, false
 }
 
-// Ping queues a best-effort ping. There is no automatic keep-alive: a
-// connection that hears nothing for 30s ends, and a ping every 20s or so,
-// which the peer acknowledges, keeps an idle one.
+// Ping queues a packet without data that the peer acknowledges, sent again if
+// it is lost. There is no automatic keep-alive: a connection that hears
+// nothing for 30s ends, and a ping every 20s or so keeps an idle one.
 func (s *Stream) Ping() {
 	if !s.sndClosed.Load() {
 		s.conn.snd.queuePing(s.streamID)

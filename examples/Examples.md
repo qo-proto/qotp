@@ -413,14 +413,14 @@ instead of being retransmitted, so the application must frame its own messages.
 stream := conn.Stream(1)
 stream.SetReliable(false) // call before the first Write
 
-// Optional: tune how long the receiver waits for a missing packet
-// before skipping it as lost (default 100ms)
-stream.SetGapTimeoutNano(50_000_000)
-
 stream.Write(frame) // sent once, never retransmitted
 
-// On the receiving side, Read() delivers what arrived; lost ranges are
-// silently skipped after the deadline.
+// On the receiving side, in the Loop callback: Read() delivers what arrived,
+// and lost ranges are silently skipped.
+// Optional: how long to wait for a missing packet before skipping it
+// (default 100ms). It is a setting of the side that reads.
+s.SetGapTimeoutNano(50_000_000)
+data, err := s.Read()
 ```
 
 Close (FIN) is always reliable, even on unreliable streams.
@@ -472,7 +472,7 @@ Close (FIN) is always reliable, even on unreliable streams.
 | `Read()` | Read available data; io.EOF after the peer's FIN; once the connection has ended, an error wrapping `ErrConnectionClosed` after the data received in order |
 | `Write(data)` | Queue data for sending (may take less than all); io.EOF once closing; an error wrapping `ErrConnectionClosed` once the connection has ended |
 | `Close()` | Initiate graceful close |
-| `Ping()` | Send a best-effort ping, to keep an idle connection |
+| `Ping()` | Send a ping, again if it is lost, to keep an idle connection |
 | `SetReliable(bool)` | Toggle retransmission (default true; set before first Write). Carried as a flag on every packet of the stream |
 | `SetGapTimeoutNano(nano)` | How long an unreliable stream waits for a missing packet before skipping it (default 100ms) |
 | `StreamID()` | Get stream ID |

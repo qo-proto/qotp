@@ -29,121 +29,47 @@ func generateTestKey(t *testing.T) hpke.PrivateKey {
 }
 
 // =============================================================================
-// CHAINED ENCRYPT/DECRYPT TESTS
+// SEALING AND OPENING
 // =============================================================================
 
-func TestCryptoChainedEncryptDecrypt_ShortData(t *testing.T) {
-	sharedSecret := randomBytes(32)
-	data := randomBytes(minProtoSize)
-	aad := []byte("AAD")
+func TestCryptoPacket_SealAndOpen(t *testing.T) {
+	const maxSn = 1<<48 - 1
+	key := randomBytes(32)
+	for _, sn := range []uint64{0, 1, 1234567890, maxSn} {
+		for _, size := range []int{minProtoSize, 1000} {
+			for _, isInitiator := range []bool{true, false} {
+				payload := randomBytes(size)
+				encData, err := encryptPacket(data, 12345, nil, key, sn, isInitiator, payload)
+				assert.NoError(t, err)
 
-	buf, err := chainedEncrypt(1234567890, true, sharedSecret, aad, data)
-	assert.NoError(t, err)
-	assert.NotEmpty(t, buf)
+				opened, gotSn, err := decryptPacket(data, encData, !isInitiator, key)
+				assert.NoError(t, err)
+				assert.Equal(t, payload, opened)
+				assert.Equal(t, sn, gotSn)
 
-	decrypted, _, err := chainedDecrypt(false, sharedSecret, buf[:len(aad)], buf[len(aad):])
-	assert.NoError(t, err)
-	assert.Equal(t, data, decrypted)
+				_, _, err = decryptPacket(data, encData, isInitiator, key)
+				assert.Error(t, err, "our own packet sent back to us")
+			}
+		}
+	}
 }
 
-func TestCryptoChainedEncryptDecrypt_LongData(t *testing.T) {
-	sharedSecret := randomBytes(32)
-	data := randomBytes(1000)
-	aad := randomBytes(100)
-
-	buf, err := chainedEncrypt(987654321, true, sharedSecret, aad, data)
+// Every byte is covered, the plaintext header and the hidden sequence number
+// included
+func TestCryptoPacket_AnyChangeIsNoticed(t *testing.T) {
+	key := randomBytes(32)
+	encData, err := encryptPacket(data, 12345, nil, key, 100, true, randomBytes(minProtoSize))
 	assert.NoError(t, err)
 
-	decrypted, _, err := chainedDecrypt(false, sharedSecret, buf[:len(aad)], buf[len(aad):])
+	for i := range encData {
+		encData[i] ^= 0x01
+		_, _, err = decryptPacket(data, encData, false, key)
+		assert.Error(t, err, "byte %d", i)
+		encData[i] ^= 0x01
+	}
+	_, _, err = decryptPacket(data, encData, false, key)
 	assert.NoError(t, err)
-	assert.Equal(t, data, decrypted)
 }
-
-func TestCryptoChainedEncryptDecrypt_EmptyAAD(t *testing.T) {
-	sharedSecret := randomBytes(32)
-	data := randomBytes(minProtoSize)
-	aad := []byte{}
-
-	buf, err := chainedEncrypt(1, true, sharedSecret, aad, data)
-	assert.NoError(t, err)
-
-	decrypted, _, err := chainedDecrypt(false, sharedSecret, buf[:0], buf)
-	assert.NoError(t, err)
-	assert.Equal(t, data, decrypted)
-}
-
-func TestCryptoChainedEncryptDecrypt_MaxSequenceNumber(t *testing.T) {
-	sharedSecret := randomBytes(32)
-	data := randomBytes(minProtoSize)
-	aad := []byte("AAD")
-	maxSn := uint64(0xffffffffffff) // 48-bit max
-
-	buf, err := chainedEncrypt(maxSn, true, sharedSecret, aad, data)
-	assert.NoError(t, err)
-
-	decrypted, _, err := chainedDecrypt(false, sharedSecret, buf[:len(aad)], buf[len(aad):])
-	assert.NoError(t, err)
-	assert.Equal(t, data, decrypted)
-}
-
-func TestCryptoChainedEncryptDecrypt_ZeroSequenceNumber(t *testing.T) {
-	sharedSecret := randomBytes(32)
-	data := randomBytes(minProtoSize)
-	aad := []byte("AAD")
-
-	buf, err := chainedEncrypt(0, true, sharedSecret, aad, data)
-	assert.NoError(t, err)
-
-	decrypted, _, err := chainedDecrypt(false, sharedSecret, buf[:len(aad)], buf[len(aad):])
-	assert.NoError(t, err)
-	assert.Equal(t, data, decrypted)
-}
-
-func TestCryptoChainedDecrypt_WrongSharedSecret(t *testing.T) {
-	sharedSecret := randomBytes(32)
-	wrongSecret := randomBytes(32)
-	data := randomBytes(minProtoSize)
-	aad := []byte("AAD")
-
-	buf, err := chainedEncrypt(100, true, sharedSecret, aad, data)
-	assert.NoError(t, err)
-
-	_, _, err = chainedDecrypt(false, wrongSecret, buf[:len(aad)], buf[len(aad):])
-	assert.Error(t, err)
-}
-
-func TestCryptoChainedDecrypt_WrongDirection(t *testing.T) {
-	sharedSecret := randomBytes(32)
-	data := randomBytes(minProtoSize)
-	aad := []byte("AAD")
-
-	// Encrypt as sender (isSender=true)
-	buf, err := chainedEncrypt(100, true, sharedSecret, aad, data)
-	assert.NoError(t, err)
-
-	// Decrypt as sender instead of receiver - should fail due to direction bit
-	_, _, err = chainedDecrypt(true, sharedSecret, buf[:len(aad)], buf[len(aad):])
-	assert.Error(t, err)
-}
-
-func TestCryptoChainedDecrypt_CorruptedMAC(t *testing.T) {
-	sharedSecret := randomBytes(32)
-	data := randomBytes(minProtoSize)
-	aad := []byte("AAD")
-
-	buf, err := chainedEncrypt(100, true, sharedSecret, aad, data)
-	assert.NoError(t, err)
-
-	// Corrupt the last byte (MAC)
-	buf[len(buf)-1] ^= 0xFF
-
-	_, _, err = chainedDecrypt(false, sharedSecret, buf[:len(aad)], buf[len(aad):])
-	assert.Error(t, err)
-}
-
-// =============================================================================
-// MULTI-KEY DECRYPTION TESTS (Key Rotation Support)
-// =============================================================================
 
 // =============================================================================
 // KEYS

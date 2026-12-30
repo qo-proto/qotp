@@ -568,7 +568,7 @@ over such a path took 2.34s, and takes 0.25s now.
 
 **ACK-only packets** (the `ack` bit without the `stream` bit): omit stream header to save space; trailing bytes after the ACK block are rejected.
 
-**PING packets** (a stream header with zero remaining bytes): used for keepalive/RTT measurement. Pings are best-effort: never retransmitted, dropped from tracking one RTO after sending.
+**PING packets** (a stream header with zero remaining bytes): used for keepalive/RTT measurement. A lost ping is sent again like data, also on a best-effort stream: a connection ends after 30 seconds of silence, and the next ping may come too late.
 
 #### Packet Structure
 
@@ -650,10 +650,12 @@ measured examples.
 **Slow start**: `cwnd` starts at 10 packets and grows by what is ACKed
 (doubles per round trip). It ends at the first congestion loss, or after 3
 rounds in which the delivery rate grew by less than 25%. Losses of packets
-sent before then do not reduce the window again. A loss while less than half
-of the window is in use does not end it: a chat on a path that loses packets
-has not found out how fast the path is, and a transfer after it would start at
-the chat's own rate.
+sent before then do not reduce the window again.
+
+**An application that sends little** says nothing about the path. A loss while
+less than half of the window is in use, or after slow start less than half of
+what the path holds, does not reduce the window: a transfer after a chat on a
+path that loses packets would start at the chat's own rate.
 
 **After slow start**:
 
@@ -806,9 +808,10 @@ At the RTO ceiling of 2000ms every wait is 2000ms, and a peer that never
 answered is given up after 10 seconds. One that went silent is ended by the
 read deadline, 30 seconds after its last packet.
 
-Best-effort packets (unreliable data, pings) are never retransmitted: they
-are dropped from in-flight tracking one plain RTO after sending (no backoff).
-Congestion control does not count them as lost.
+Best-effort packets (unreliable data, ACK probes) are never retransmitted: they
+are dropped from in-flight tracking one plain RTO after sending (no backoff), or
+2 seconds as long as there is no RTT sample. Dropped before its ACK can arrive, a
+packet would never give one. Congestion control does not count them as lost.
 
 #### Flow Control
 
@@ -910,10 +913,12 @@ where retransmitting stale data is worse than dropping it.
 - Any packet with the marker bit set marks the stream unreliable (sticky).
   Because every packet of the stream carries the bit, losing a packet cannot
   leave the receiver treating a best-effort stream as reliable
-- A head-of-line gap (lost packet) is skipped once it has been open longer
-  than the gap timeout: delivery advances to the next buffered segment,
+- A head-of-line gap (lost packet) is skipped once the data behind it has
+  waited for the gap timeout: delivery advances to the next buffered segment,
   or to the close offset when the tail of the stream was lost. `Listen` then
   returns the stream, as no packet may come for it any more
+- Every gap has its own age: 200 packets lost in one burst delay the stream by
+  one timeout, not by 200
 - Gap timeout: 100ms default, per-stream `SetGapTimeoutNano`. In-order
   data is never delayed, so this is not a jitter buffer; it only bounds the
   stall after a loss
@@ -1178,8 +1183,9 @@ func (s *Stream) Write(userData []byte) (int, error)
 // Receive direction remains open until peer's FIN.
 func (s *Stream) Close()
 
-// Ping queues a best-effort ping packet: every 20s or so it keeps an idle
-// connection, which otherwise ends after 30s of silence.
+// Ping queues a packet without data that the peer acknowledges, sent again if
+// it is lost: every 20s or so it keeps an idle connection, which otherwise
+// ends after 30s of silence.
 func (s *Stream) Ping()
 
 // SetReliable controls retransmission of lost data (default true).

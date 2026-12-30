@@ -232,12 +232,16 @@ func initValue(msgType cryptoMsgType, encData []byte) []byte {
 
 // encryptPacket seals InitCtIdRcv and Data. The plaintext header is
 // [type][connId], followed in InitCtIdRcv by ct: ctIdRcv and the hash of
-// Snd's signing key.
+// Snd's signing key. The payload is sealed with ChaCha20-Poly1305 under a
+// nonce made of the sequence number and a direction bit, and the sequence
+// number is hidden with XChaCha20 keyed by the first bytes of the result.
+// Ratcheting the key before the sequence number overflows prevents nonce
+// reuse.
 func encryptPacket(
 	msgType cryptoMsgType,
 	connId uint64,
 	ct, key []byte,
-	snCrypto uint64,
+	sn uint64,
 	isInitiator bool,
 	packetData []byte,
 ) ([]byte, error) {
@@ -246,33 +250,22 @@ func encryptPacket(
 	if key == nil || len(ct) != hdrLen-minDataSizeHdr {
 		return nil, errors.New("unsupported message type, or nil key")
 	}
-
-	header := make([]byte, hdrLen)
-	header[0] = (uint8(msgType) << 5) | cryptoVersion
-	binary.LittleEndian.PutUint64(header[headerSize:], connId)
-	copy(header[minDataSizeHdr:], ct)
-	return chainedEncrypt(snCrypto, isInitiator, key, header, packetData)
-}
-
-// chainedEncrypt seals the payload with ChaCha20-Poly1305 under a nonce made
-// of the sequence number and a direction bit, then hides the sequence number
-// with XChaCha20 keyed by the first bytes of the ciphertext. Ratcheting the
-// key before the sequence number overflows prevents nonce reuse.
-func chainedEncrypt(sn uint64, isInitiator bool, key []byte, header, packetData []byte) ([]byte, error) {
 	aead, err := chacha20poly1305.New(key)
 	if err != nil {
 		return nil, err
 	}
-	// [header][encrypted sn][sealed payload + MAC]
-	encData := make([]byte, len(header)+snSize, len(header)+snSize+len(packetData)+macSize)
-	copy(encData, header)
-	encData = aead.Seal(encData, packetNonce(sn, isInitiator), packetData, header)
 
+	// [header][encrypted sn][sealed payload + MAC]
+	encData := make([]byte, hdrLen+snSize, hdrLen+snSize+len(packetData)+macSize)
+	encData[0] = (uint8(msgType) << 5) | cryptoVersion
+	binary.LittleEndian.PutUint64(encData[headerSize:], connId)
+	copy(encData[minDataSizeHdr:], ct)
+	header, encSn := encData[:hdrLen], encData[hdrLen:]
 	var snSer [8]byte
 	binary.LittleEndian.PutUint64(snSer[:], sn)
-	encSn := encData[len(header):][:snSize]
 	copy(encSn, snSer[:])
-	return encData, maskSn(key, encData[len(header)+snSize:], encSn)
+	encData = aead.Seal(encData, packetNonce(sn, isInitiator), packetData, header)
+	return encData, maskSn(key, encData[hdrLen+snSize:], encSn)
 }
 
 // packetNonce is the sequence number, 48 bits, and the sender's direction bit
@@ -338,17 +331,12 @@ func decryptPacket(msgType cryptoMsgType, encData []byte, isInitiator bool, key 
 	if len(encData) < minSize(msgType) {
 		return nil, 0, fmt.Errorf("packet too small: need %d bytes, got %d", minSize(msgType), len(encData))
 	}
-	return chainedDecrypt(isInitiator, key, encData[:hdrLen], encData[hdrLen:])
-}
+	header, encSn, sealed := encData[:hdrLen], encData[hdrLen:][:snSize], encData[hdrLen+snSize:]
 
-// chainedDecrypt reverses chainedEncrypt, for a packet that has passed the
-// minSize check
-func chainedDecrypt(isInitiator bool, key, header, encData []byte) ([]byte, uint64, error) {
 	// A wrong key yields a wrong sequence number, not an error; Open
 	// rejects it below
 	var snSer [8]byte // 48 bits, the rest zero
-	copy(snSer[:], encData[:snSize])
-	sealed := encData[snSize:]
+	copy(snSer[:], encSn)
 	if err := maskSn(key, sealed, snSer[:snSize]); err != nil {
 		return nil, 0, err
 	}

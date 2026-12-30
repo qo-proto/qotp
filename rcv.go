@@ -45,7 +45,7 @@ func (rb *receiver) getOrCreateStream(streamID uint32) *reassemblyBuffer {
 	if s := rb.streams[streamID]; s != nil {
 		return s
 	}
-	s := &reassemblyBuffer{segments: newLinkedMap[uint64, []byte]()}
+	s := &reassemblyBuffer{segments: newLinkedMap[uint64, segment]()}
 	rb.streams[streamID] = s
 	return s
 }
@@ -54,14 +54,20 @@ func (rb *receiver) getOrCreateStream(streamID uint32) *reassemblyBuffer {
 // Per-stream receive buffer
 // =============================================================================
 
+type segment struct {
+	data []byte
+	// Since when this data, or data behind it, has been here: how long a gap
+	// in front of it has been open (see checkGap)
+	sinceNano uint64
+}
+
 type reassemblyBuffer struct {
-	segments      *linkedMap[uint64, []byte] // offset -> data, sorted
+	segments      *linkedMap[uint64, segment] // by offset, sorted
 	nextInOrder   uint64
 	closeAtOffset *uint64
+	closeNano     uint64 // when the close arrived
 
-	// Unreliable streams skip head-of-line gaps after a timeout
-	unreliable   bool
-	gapStartNano uint64 // when the current gap was first seen, 0 = none
+	unreliable bool // skips head-of-line gaps after a timeout
 
 	// The last run receivedBelow found: [runLow, runEnd) was received
 	// without a gap. Received bytes stay received, so a later walk that
@@ -78,7 +84,7 @@ type reassemblyBuffer struct {
 // place and resolved on delivery: overlapping bytes from an honest peer are
 // identical, and the peer is authenticated. It returns false for a segment
 // dropped for lack of space, which is not acknowledged; a duplicate is taken.
-func (rb *receiver) insert(streamID uint32, offset uint64, userData []byte, isClose bool) bool {
+func (rb *receiver) insert(streamID uint32, offset uint64, userData []byte, isClose bool, nowNano uint64) bool {
 	dataLen := len(userData)
 
 	rb.mu.Lock()
@@ -118,14 +124,17 @@ func (rb *receiver) insert(streamID uint32, offset uint64, userData []byte, isCl
 	// Same offset: keep the longer segment
 	newBytes := dataLen
 	if existing, exists := stream.segments.get(offset); exists {
-		if dataLen <= len(existing) {
+		if dataLen <= len(existing.data) {
 			return true
 		}
-		rb.len -= len(existing)
-		newBytes -= len(existing)
+		rb.len -= len(existing.data)
+		newBytes -= len(existing.data)
 	}
 
-	stream.segments.putOrdered(offset, userData)
+	stream.segments.putOrdered(offset, segment{userData, nowNano})
+	if _, behind, ok := stream.segments.next(offset); ok {
+		stream.segments.put(offset, segment{userData, behind.sinceNano})
+	}
 	rb.len += dataLen
 	rb.received += uint64(newBytes)
 	return true
@@ -147,10 +156,11 @@ func (rb *receiver) removeOldestInOrder(streamID uint32) []byte {
 
 	var result []byte
 	for {
-		off, val, ok := stream.segments.first()
+		off, seg, ok := stream.segments.first()
 		if !ok || off > stream.nextInOrder {
 			break
 		}
+		val := seg.data
 		stream.segments.remove(off)
 		rb.len -= len(val)
 		// Skip the part an earlier segment already delivered
@@ -185,10 +195,12 @@ func (rb *receiver) markUnreliable(streamID uint32) {
 	rb.getOrCreateStream(streamID).unreliable = true
 }
 
-// checkGap skips the head-of-line gap of an unreliable stream once it has
-// been open longer than timeoutNano. The gap ends at the next buffered
+// checkGap skips the head-of-line gap of an unreliable stream once what is
+// behind it has waited for timeoutNano. The gap ends at the next buffered
 // segment, or at the close offset when the tail of the stream was lost. It
 // returns how long until it is time to skip, 0 if it has just skipped one.
+// Each gap is as old as the data behind it, however long the gaps before it
+// took: with many losses the stream would fall further and further behind.
 func (rb *receiver) checkGap(streamID uint32, nowNano uint64, timeoutNano uint64) (waitNano uint64) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
@@ -198,27 +210,21 @@ func (rb *receiver) checkGap(streamID uint32, nowNano uint64, timeoutNano uint64
 		return minDeadline
 	}
 
-	var target uint64
-	firstOff, _, ok := stream.segments.first()
+	var target, sinceNano uint64
+	firstOff, first, ok := stream.segments.first()
 	switch {
 	case ok && firstOff > stream.nextInOrder:
-		target = firstOff
+		target, sinceNano = firstOff, first.sinceNano
 	case !ok && stream.closeAtOffset != nil && *stream.closeAtOffset > stream.nextInOrder:
-		target = *stream.closeAtOffset
+		target, sinceNano = *stream.closeAtOffset, stream.closeNano
 	default:
-		stream.gapStartNano = 0
 		return minDeadline
 	}
 
-	if stream.gapStartNano == 0 {
-		stream.gapStartNano = nowNano
-	}
-	if waited := nowNano - stream.gapStartNano; waited < timeoutNano {
+	if waited := nowNano - sinceNano; waited < timeoutNano {
 		return timeoutNano - waited
 	}
-
 	stream.nextInOrder = target
-	stream.gapStartNano = 0
 	return 0
 }
 
@@ -232,12 +238,12 @@ func (rb *receiver) bytesReceived() uint64 {
 // Stream lifecycle
 // =============================================================================
 
-func (rb *receiver) close(streamID uint32, closeOffset uint64) {
+func (rb *receiver) close(streamID uint32, closeOffset, nowNano uint64) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
 	s := rb.getOrCreateStream(streamID)
 	if s.closeAtOffset == nil {
-		s.closeAtOffset = &closeOffset
+		s.closeAtOffset, s.closeNano = &closeOffset, nowNano
 	}
 }
 
@@ -309,8 +315,8 @@ func (s *reassemblyBuffer) receivedBelow(offset uint64) uint64 {
 				k = low
 				continue
 			}
-			pk, v, ok := s.segments.prev(k)
-			if !ok || pk+uint64(len(v)) < low {
+			pk, seg, ok := s.segments.prev(k)
+			if !ok || pk+uint64(len(seg.data)) < low {
 				break // a gap
 			}
 			low, k = min(low, pk), pk
