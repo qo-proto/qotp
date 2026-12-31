@@ -1015,10 +1015,11 @@ slack. The queue check of A.11 needs that precision.
 Slowing down does not save a packet the path had room
 for. A loss is congestion if the flow has packets
 queued at the bottleneck, as TCP Veno asks: the window
-times the share of the round trip above its floor is
-the number of the flow's own packets waiting in a
-queue. With three or more, the bound is reduced. With
-fewer, the loss is the path's. Next to a TCP or QUIC
+times the share of the round trip above the lowest one
+of the connection is the number of the flow's own
+packets waiting in a queue. With three or more, the
+bound is reduced. With fewer, the loss is the path's.
+Next to a TCP or QUIC
 flow the queue is full when a packet is dropped, so the
 sender reduces when they do.
 
@@ -1033,6 +1034,15 @@ small to pass that margin still shows, because a buffer
 drops when it is full: the round trip around such a
 loss is in the top 30% of its recent range, if that
 range is at least 0.3 ms.
+
+The count of queued packets above does not use this
+floor. Two flows that keep a queue standing for more
+than ten seconds raise it to the queue they made: on a
+1 Mbit/s link of 50 ms it was 130 ms, the flow took two
+of three losses for losses with a short queue, and it
+held 72% next to a CUBIC flow. Counted from the lowest
+smoothed round trip of the connection it held 56%, with
+half the losses.
 
 Random loss also falls while a queue shows, most often
 near the queue of the flow's own probe. Loss at up to

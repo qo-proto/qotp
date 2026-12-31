@@ -685,8 +685,9 @@ inflight_hi = max(min(inflight_hi, in_flight) × 0.85, inflight_hi / 2)
   `RTT_floor`, the lowest smoothed RTT of the last two 5-second periods, or in
   the top 30% of its range if that is 0.3ms or more. The loss is congestion if
   at least 3 of the flow's packets are queued,
-  `min(cwnd, in_flight + 1 packet) × (SRTT − RTT_floor) / SRTT`
-  (TCP Veno's estimate), less a credit of up to twice the loss rate seen
+  `min(cwnd, in_flight + 1 packet) × (SRTT − RTT_lowest) / SRTT`
+  (TCP Veno's estimate, `RTT_lowest` the lowest smoothed RTT of the
+  connection), less a credit of up to twice the loss rate seen
   without a queue. If loss is not at least twice as frequent with a queue as
   without one, the queue is jitter and the loss counts as one without.
 - **Without a queue**: the loss is the path's or a policer's, and it reduces

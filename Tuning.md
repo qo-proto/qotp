@@ -273,11 +273,22 @@ Three links stand out against quic-go, and one of them against quinn too:
 
 - **`queuedPackets`** = 3. A loss while a queue shows is congestion only if
   at least 3 of the flow's packets are queued,
-  `min(cwnd, in_flight + 1 packet) × (SRTT − RTT_floor) / SRTT` (TCP
+  `min(cwnd, in_flight + 1 packet) × (SRTT − RTT_lowest) / SRTT` (TCP
   Veno). Higher ignores loss at short queues. Example: share on c (10 Mbit/s,
   a BDP of 17 packets) with 1, 3, 10 was 25, 36, 53 in the sweep, and 28, 36,
   54 in two more runs, each beside a default run. On b it made no consistent
   difference.
+
+  `RTT_lowest` is the lowest smoothed round trip of the connection, not the
+  recent floor below: a queue that never drains becomes part of that floor,
+  and the flow then takes its own queue for a short one. Example: on lb
+  (1 Mbit/s, 50 ms) next to a CUBIC flow the recent floor was about 130 ms,
+  and 62 of 95 losses did not count. With the lowest of the connection its
+  share fell from 72 to 56% and the lost packets from 236 to 112 (December
+  31, three runs each). The cost: after a change to a longer path, the added
+  delay counts as queue. Alone at 100 Mbit/s with 1% loss, on a path that
+  changes between 20 and 60 ms every 13 s, the rate was 61 instead of 64
+  Mbit/s (three runs each).
 - **`queueDelayMin`** = 0.5 ms, **`queueJitterGain`** = 6. A queue shows when
   the smoothed round trip is `0.5 ms + 6 × RTT_dev` above the floor. Lower
   lets jitter pass for a queue, and then random loss counts as congestion.
@@ -411,6 +422,26 @@ Three links stand out against quic-go, and one of them against quinn too:
   e  (1% loss)       70 / 89 / 91
   xs (1%, jitter)    46 / 73 / 87
   ```
+
+  The rate that stayed averages this test and the ones before. One wrong test
+  is then enough to ignore loss for a while: of three flows on od QOTP gets
+  51%. Tried and dropped (December 31, 2 to 6 runs each): the median of the last
+  three tests, so that two have to find the loss. It helps on od, but next to
+  BBR, which goes on dropping packets at a policer, the flow then gives way:
+
+  ```
+                                        od, three flows   oa next to BBR   sc alone
+  average of all                          51%               50%             16 Mbit/s
+  median                                  31%                5%             10
+  ... short tests do not count            31%                2%             12
+  ... short tests go on after a probe     36%               22%             12
+  ... and a second test follows at once   38%               46% (10-58)     17
+  ... and tests take 8 windows, not 2     47%               60%             15
+  ```
+
+  Short tests are those a probe cuts before their half. Without them a small
+  window never learns that the loss stays, since it probes every few rounds:
+  xs alone fell to 4 Mbit/s in one of six runs.
 - **`persistHorizon`** = 4096, **`persistCreditMin`** = 8. What is tolerated
   is a credit of what 4096 packets lose at twice that rate, at least 8
   packets. Example: at 1% loss, a credit of 82 packets. Alone with 1024 and

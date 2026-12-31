@@ -2747,7 +2747,7 @@ func TestConn_FlushStream_TimeoutWithoutQueueKeepsWindow(t *testing.T) {
 	c.remoteAddr = getTestRemoteAddr()
 	c.mtu, c.mtuConfirmed = testMaxPU, testMaxPU
 	c.measurements = newMeasurements()
-	c.floorCur, c.srtt = 10*msNano, 10*msNano
+	c.floorCur, c.floorEver, c.srtt = 10*msNano, 10*msNano, 10*msNano
 	c.rcvWndSize = rcvBufferCapacity
 	s := c.Stream(0)
 	_, err := s.Write(make([]byte, c.mtu))
@@ -2777,7 +2777,7 @@ func TestConn_FlushStream_TimeoutIsALossEpisode(t *testing.T) {
 	c.mtu, c.mtuConfirmed = testMaxPU, testMaxPU
 	c.measurements = newMeasurements()
 	// Half of the round trip is queue
-	c.floorCur, c.srtt = 10*msNano, 20*msNano
+	c.floorCur, c.floorEver, c.srtt = 10*msNano, 10*msNano, 20*msNano
 	c.rcvWndSize = rcvBufferCapacity
 	s := c.Stream(0)
 	_, err := s.Write(make([]byte, 3*c.mtu))

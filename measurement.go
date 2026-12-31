@@ -101,8 +101,9 @@ const (
 
 	// A loss is congestion only if at least queuedPackets of the flow's
 	// packets are queued at the bottleneck, estimated from how far the round
-	// trip is above its floor (TCP Veno): slowing down does not save a
-	// packet the path had room for
+	// trip is above the lowest one of the connection (TCP Veno): slowing
+	// down does not save a packet the path had room for. Not above the
+	// recent floor: with a queue that never drains, that includes the queue.
 	queuedPackets = uint64(3)
 	// A queue shows when the smoothed round trip is queueDelayMin plus
 	// queueJitterGain deviations above the floor, or in the top
@@ -287,6 +288,7 @@ type measurements struct {
 	// period and the one before (see rttFloor)
 	floorCur, floorPrev uint64
 	floorAtNano         uint64
+	floorEver           uint64 // the lowest of the connection (see queuedPackets)
 	ceilCur, ceilPrev   uint64
 	// The highest of the round in progress and of the round before (see queueShowed)
 	srttRound, srttPrevRound uint64
@@ -332,6 +334,7 @@ func newMeasurements() measurements {
 		recent:          lossCount{sent: lossWindowPackets / 2},
 		floorCur:        math.MaxUint64,
 		floorPrev:       math.MaxUint64,
+		floorEver:       math.MaxUint64,
 		reorderQuarters: 1,
 	}
 }
@@ -392,6 +395,7 @@ func (m *measurements) updateMeasurements(rttNano uint64, pkt *sendPacket, nowNa
 		m.ceilPrev, m.ceilCur = m.ceilCur, m.srtt
 	}
 	m.floorCur = min(m.floorCur, m.srtt)
+	m.floorEver = min(m.floorEver, m.srtt)
 	m.ceilCur = max(m.ceilCur, m.srtt)
 	m.srttRound = max(m.srttRound, m.srtt)
 	m.updateBandwidth(pkt, nowNano)
@@ -664,7 +668,7 @@ func (m *measurements) countLoss(lost, mss uint64) bool {
 		m.lossTestCut = !m.queueShowed()
 		return true
 	}
-	if min(m.cwnd, m.inFlight+mss)*(m.srtt-m.rttFloor())/m.srtt < queuedPackets*mss {
+	if min(m.cwnd, m.inFlight+mss)*(m.srtt-m.floorEver)/m.srtt < queuedPackets*mss {
 		return false
 	}
 	if m.lossCredit >= float64(lost) {

@@ -560,7 +560,7 @@ func TestCwnd_UnusedWindowDoesNotGrow(t *testing.T) {
 func TestCongestion_NeedsQueuedPackets(t *testing.T) {
 	m := newMeasurements()
 	m.cwnd, m.inFlight = 100*testMss, 100*testMss
-	m.floorCur = 20 * msNano
+	m.floorCur, m.floorEver = 20*msNano, 20*msNano
 
 	m.srtt = 20 * msNano
 	assert.False(t, m.countLoss(1, testMss), "round trip at its minimum")
@@ -576,6 +576,22 @@ func TestCongestion_NeedsQueuedPackets(t *testing.T) {
 	assert.False(t, m.countLoss(0, testMss), "nothing lost")
 }
 
+// A queue that never drains is part of the recent floor, so what is above that
+// is only the top of it: how much is queued is told by the lowest round trip
+// of the connection
+func TestCongestion_StandingQueueCounts(t *testing.T) {
+	m := newMeasurements()
+	m.cwnd, m.inFlight = 15*testMss, 15*testMss
+	m.floorCur, m.srtt = 130*msNano, 150*msNano
+	assert.True(t, m.queueShows())
+
+	m.floorEver = 130 * msNano
+	assert.False(t, m.countLoss(1, testMss), "two of 15 packets above a path of 130ms")
+
+	m.floorEver = 50 * msNano
+	assert.True(t, m.countLoss(1, testMss), "ten of 15 packets above a path of 50ms")
+}
+
 // Without a visible queue, loss is congestion once it is more than
 // lossRatePct of what was sent recently, or lossRateLargePct at a window
 // large enough for the other checks
@@ -583,7 +599,7 @@ func TestCongestion_LossRate(t *testing.T) {
 	run := func(cwndPackets, every uint64) bool {
 		m := newMeasurements()
 		m.cwnd, m.inFlight = cwndPackets*testMss, cwndPackets*testMss
-		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 20*msNano
 		congested := false
 		for i := range 20 * lossWindowPackets {
 			lost := uint64(0)
@@ -604,7 +620,7 @@ func TestCongestion_LossRate(t *testing.T) {
 func TestCongestion_LossCredit(t *testing.T) {
 	m := newMeasurements()
 	m.cwnd, m.inFlight = 100*testMss, 100*testMss
-	m.floorCur, m.srtt = 20*msNano, 20*msNano
+	m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 20*msNano
 	m.acked.timeNano = secondNano
 
 	// 1% without a queue
@@ -630,7 +646,7 @@ func TestCongestion_LossCredit(t *testing.T) {
 func TestCongestion_JitterMargin(t *testing.T) {
 	m := newMeasurements()
 	m.cwnd, m.inFlight = 100*testMss, 100*testMss
-	m.floorCur, m.srtt = 20*msNano, 25*msNano
+	m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 25*msNano
 	assert.True(t, m.countLoss(1, testMss))
 
 	m.rttDev = msNano
@@ -647,7 +663,7 @@ func TestProbe_LossWithoutDelay(t *testing.T) {
 		m.state = ccAvoidance
 		m.cwnd, m.inFlight = 100*testMss, 100*testMss
 		m.inflightHi = 100 * testMss
-		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 20*msNano
 		m.probePhase, m.probeRound = ccProbe, probeRounds-1
 		m.cruise = lossCount{lost: cruiseLost, sent: 1000}
 		m.advancePhase(secondNano) // the probe's last round is over: its packets are reported next
@@ -709,7 +725,7 @@ func TestCwnd_LossWithUnusedPathReducesNothing(t *testing.T) {
 		m.state = state
 		m.cwnd, m.inFlight = 400*testMss, inFlight
 		m.bwMax, m.rttMinNano = 100*testMss*50, 20*msNano // the path holds 100 packets
-		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 20*msNano
 		found := false
 		for i := range 20 * lossWindowPackets {
 			lost := uint64(0)
@@ -794,6 +810,7 @@ func TestCongestion_FloorFollowsPath(t *testing.T) {
 		m.updateMeasurements(40*msNano, &sendPacket{}, 2*secondNano+(i+1)*floorPeriodNano)
 	}
 	assert.InDelta(t, float64(40*msNano), float64(m.rttFloor()), float64(msNano))
+	assert.Equal(t, uint64(20*msNano), m.floorEver)
 }
 
 // A congestion loss bounds the flight below what was in flight, and the
@@ -966,7 +983,7 @@ func TestProbe_GoesOnWhileTheRateGrows(t *testing.T) {
 	assert.Equal(t, ccDrain, m.probePhase, "the second ends the probe")
 
 	m = start()
-	m.floorCur, m.srtt = 20*msNano, 25*msNano
+	m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 25*msNano
 	grow(m)
 	m.advancePhase(secondNano)
 	assert.Equal(t, ccDrain, m.probePhase, "a queue ends it, growth or not")
@@ -1029,7 +1046,7 @@ func TestCongestion_LossRateLimitAndThePathsLoss(t *testing.T) {
 	m := newMeasurements()
 	m.state = ccAvoidance
 	m.cwnd, m.inFlight, m.inflightHi = 20*testMss, 20*testMss, 20*testMss
-	m.floorCur, m.srtt = 20*msNano, 20*msNano
+	m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 20*msNano
 	m.acked.timeNano = secondNano
 
 	m.recent = lossCount{lost: 30, sent: 500}
@@ -1057,7 +1074,7 @@ func TestCongestion_LossWithoutQueueIsTested(t *testing.T) {
 	start := func() *measurements {
 		m := newMeasurements()
 		m.cwnd, m.inFlight, m.inflightHi = 100*testMss, 100*testMss, 100*testMss
-		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 20*msNano
 		m.acked.timeNano = secondNano
 		assert.False(t, m.countLoss(1, testMss), "slow start ends by itself")
 
@@ -1119,7 +1136,7 @@ func TestCongestion_LossTestStartsAtWhatThePathHolds(t *testing.T) {
 		m := newMeasurements()
 		m.state = ccAvoidance
 		m.cwnd, m.inFlight, m.inflightHi = packets*testMss, packets*testMss, packets*testMss
-		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 20*msNano
 		m.lastRoundBw = 100 * testMss * 50 // 100 packets per round trip
 		m.acked.timeNano = secondNano
 		change(&m)
@@ -1174,7 +1191,7 @@ func TestCongestion_LossEvents(t *testing.T) {
 	m := newMeasurements()
 	m.state = ccStartup // no reductions, only the counting
 	m.cwnd, m.inFlight = 100*testMss, 100*testMss
-	m.floorCur, m.srtt = 20*msNano, 20*msNano
+	m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 20*msNano
 	m.acked.timeNano = secondNano
 
 	// A run of 20 lost packets, reported over 5 ACKs 1ms apart
@@ -1204,7 +1221,7 @@ func TestCongestion_LossTestSizedByEvents(t *testing.T) {
 		m := newMeasurements()
 		m.state = ccAvoidance
 		m.cwnd, m.inFlight = 100*testMss, 100*testMss
-		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 20*msNano
 		m.acked.timeNano = secondNano
 		m.path = lossCount{lost: 40, sent: 8000, events: 2}
 		m.startLossTest(testMss)
@@ -1291,7 +1308,7 @@ func TestCongestion_QueueWhenThePacketWasSent(t *testing.T) {
 		m := newMeasurements()
 		m.state = ccAvoidance
 		m.cwnd, m.inFlight, m.inflightHi = 100*testMss, 100*testMss, 100*testMss
-		m.floorCur, m.srtt = 100*msNano, 100*msNano
+		m.floorCur, m.floorEver, m.srtt = 100*msNano, 100*msNano, 100*msNano
 		m.acked.timeNano = secondNano
 		return &m
 	}
@@ -1394,7 +1411,7 @@ func TestCongestion_LossThatDoesNotFollowTheQueue(t *testing.T) {
 		m := newMeasurements()
 		m.state = ccAvoidance
 		m.cwnd, m.inFlight, m.inflightHi = 100*testMss, 100*testMss, 100*testMss
-		m.floorCur, m.srtt = 20*msNano, 25*msNano
+		m.floorCur, m.floorEver, m.srtt = 20*msNano, 20*msNano, 25*msNano
 		m.acked.timeNano = 10 * secondNano
 		m.clear = lossCount{lost: 50, sent: 5000} // 1% without a queue
 		m.queue = lossCount{lost: queueLost, sent: queueSent}
