@@ -328,6 +328,29 @@ Three links stand out against quic-go, and one of them against quinn too:
   14, 29, 57 in the sweep, and 21, 36, 63 in two more runs, each beside a
   default run. On the shallow buffers f and fa there was no consistent
   change.
+
+  Slow start leaves about three times what a policer passes in flight, and
+  75% of that is still too much: the loss goes on, and the test takes it for
+  random. So a reduction that starts a test and would leave more than the path
+  holds (the rate of the last round times the round trip) is 75% of what the
+  path holds. Example, alone for 40 s without and with this (December 31, 14
+  runs each):
+
+  ```
+  od      100 Mbit/s, 100 ms, 625 kB bucket    8110 / 3674 lost    84 / 78 Mbit/s
+          100 Mbit/s, 20 ms, 1 MB             11119 / 3591         88 / 87
+          20 Mbit/s, 100 ms, 250 kB            3340 / 1166         18 / 17
+  oa      100 Mbit/s, 20 ms, 125 kB             996 / 907          78 / 78
+  ```
+
+  On od the loss rate the test took for random fell from 9% to 0, and the
+  share next to TCP from 66 to 57%. The cost is the rate on od, and 6 to 20%
+  fewer bytes in the first 2 s on most policers. Random loss alone, the start
+  on links with a buffer and the share of three flows did not change. It does
+  not apply while a queue shows, which is part of the round trip then (without
+  this condition f delivered 17 instead of 20 MB in the first 2 s), nor below
+  `lossRateWindow` packets of window, where one round's rate says too little
+  (lb had a share of 24 instead of 35).
 - **`lossTestEvents`** = 4, **`pathWindowPackets`** = 65536. Every
   reduction after slow start starts a test that lasts long enough for 4 loss
   events at the path's rate, at most 64k packets, and at least two windows.
@@ -392,7 +415,9 @@ Three links stand out against quic-go, and one of them against quinn too:
   86, pd (5%) 38 and 43 instead of 68. With `lossWindowPackets` at 128 the
   count is too short for the same reason: o gave 37 and 61, pd 51 and 50.
   20 and 2048 changed nothing measurable, nor did `lossRateWindow` 10 and
-  100.
+  100. `lossRateWindow` is also the smallest window for which the rate of one
+  round says what the path holds (see `lossTestBetaPct`); the runs with 10 and
+  100 are older than that.
 
 ## Small buffers
 

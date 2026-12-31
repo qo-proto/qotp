@@ -665,6 +665,7 @@ cwnd        = min(4 × BW_max × RTT_min, inflight_hi × 0.90)    × 1.05 instea
 congestion loss, once per round trip:
 inflight_hi = max(min(inflight_hi, in_flight) × 0.85, inflight_hi / 2)
                                                × 0.75 for a loss without a queue
+                                               one exception: where a loss test starts, see below
 ```
 
 - **Probe**: up to 5 rounds; each round without congestion loss raises
@@ -703,6 +704,12 @@ inflight_hi = max(min(inflight_hi, in_flight) × 0.85, inflight_hi / 2)
   finds none, and every random loss reduces again, which ratchets the rate
   down on a long fast path; rare loss is rare in time, so above about 70
   Mbit/s the window grows with the rate.
+- **Where a loss test starts**: if the reduction that starts it would leave
+  more in flight than the path holds (the delivery rate of the last round ×
+  SRTT), it is taken from what the path holds instead, and may then be more
+  than half. Otherwise a policer goes on dropping what slow start sent too
+  much, and the test takes that for the path's loss. Not while a queue shows,
+  nor below a window of 30 packets, where one round's rate says too little.
 - **Small buffers**: a probe that loses in 2 or more loss events, at more than
   3 times the rate between probes, filled a buffer too small to show as delay:
   its last step is taken back and the bound is reduced as for a congestion

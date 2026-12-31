@@ -733,7 +733,8 @@ func (m *measurements) onLoss(mss, nowNano uint64) {
 		m.undo = m.ccWindow
 		m.undoArmed, m.undoRetx = true, 0
 	}
-	if m.state == ccAvoidance && !m.lossTest {
+	testStarts := m.state == ccAvoidance && !m.lossTest
+	if testStarts {
 		m.startLossTest(mss)
 	}
 	m.state = ccAvoidance
@@ -753,13 +754,30 @@ func (m *measurements) onLoss(mss, nowNano uint64) {
 	if m.inflightHi != math.MaxUint64 {
 		least = max(least, m.inflightHi/2)
 	}
-	m.inflightHi = max(min(m.inflightHi, m.inFlight)*beta/100, least)
+	top := min(m.inflightHi, m.inFlight)
+	if held, ok := m.pathHolds(mss); testStarts && ok && top*beta/100 > held {
+		top, least = held, minWindowPackets*mss
+	}
+	m.inflightHi = max(top*beta/100, least)
 	// The next probe is due when a flow of the window that is left would be
 	// back, if that is sooner than what was planned for the window before
 	packets := m.inflightHi / conservativeMTU
 	m.roundsToProbe = min(m.roundsToProbe, probeRoundsFor(packets))
 	m.probeAtNano = min(m.probeAtNano, nowNano+m.probeWait(packets))
 	m.setWindow()
+}
+
+// pathHolds is what the path keeps in flight: the delivery rate of the last
+// round times the round trip. A loss test asks whether the loss goes on
+// although the flow slowed down, so a reduction that leaves more than this
+// says nothing: a rate limiter drops the rest, and the test would take that
+// for random loss. Not known while a queue shows, which is part of the round
+// trip then, nor for a small window, where one round's rate says too little.
+func (m *measurements) pathHolds(mss uint64) (uint64, bool) {
+	if m.lastRoundBw == 0 || m.queueShows() || m.cwnd < lossRateWindow*mss {
+		return 0, false
+	}
+	return m.lastRoundBw * m.srtt / secondNano, true
 }
 
 // probeRoundsFor is the number of rounds until the next probe for a window

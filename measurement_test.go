@@ -1111,6 +1111,43 @@ func TestCongestion_LossWithoutQueueIsTested(t *testing.T) {
 	assert.True(t, m.countLoss(1, testMss), "it was congestion, and so is the next")
 }
 
+// A loss test only says something about a flow that has slowed down: when it
+// starts far above what the path holds, as after slow start on a rate
+// limiter, the reduction goes down to that
+func TestCongestion_LossTestStartsAtWhatThePathHolds(t *testing.T) {
+	reduce := func(packets uint64, change func(m *measurements)) *measurements {
+		m := newMeasurements()
+		m.state = ccAvoidance
+		m.cwnd, m.inFlight, m.inflightHi = packets*testMss, packets*testMss, packets*testMss
+		m.floorCur, m.srtt = 20*msNano, 20*msNano
+		m.lastRoundBw = 100 * testMss * 50 // 100 packets per round trip
+		m.acked.timeNano = secondNano
+		change(&m)
+		m.onLoss(testMss, m.acked.timeNano)
+		return &m
+	}
+	usual := func(packets uint64) uint64 { return packets * testMss * inflightBetaPct / 100 }
+
+	m := reduce(300, func(m *measurements) {})
+	assert.Equal(t, usual(100), m.inflightHi, "three times too many: from the 100 the path holds")
+	assert.True(t, m.lossTest)
+
+	m = reduce(110, func(m *measurements) {})
+	assert.Equal(t, usual(110), m.inflightHi, "the usual reduction is enough")
+
+	m = reduce(300, func(m *measurements) { m.lossTest = true })
+	assert.Equal(t, usual(300), m.inflightHi, "no test starts")
+
+	m = reduce(300, func(m *measurements) { m.state = ccStartup })
+	assert.Equal(t, usual(300), m.inflightHi, "slow start ends without a test")
+
+	m = reduce(300, func(m *measurements) { m.srtt = 40 * msNano })
+	assert.Equal(t, usual(300), m.inflightHi, "a queue shows: the round trip includes it")
+
+	m = reduce(20, func(m *measurements) { m.lastRoundBw /= 20 })
+	assert.Equal(t, usual(20), m.inflightHi, "too few packets for a round to tell the rate")
+}
+
 // The flow's own probe would bring back what a rate limit dropped: a test
 // that is still running when the probe starts ends there, and is judged by
 // the part that ran

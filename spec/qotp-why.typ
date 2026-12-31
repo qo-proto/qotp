@@ -1058,6 +1058,21 @@ While a test runs, loss without a queue does not reduce
 again, and a probe ends the test. The rate averages this test and the ones before, since
 bursty loss shows in one test and not in the next.
 
+The test says nothing about a flow that still sends too
+much. Slow start leaves about three times what a policer
+passes in flight, and 75% of that keeps it dropping: the
+test found 9% random loss where there was none, and the
+flow ignored losses for half a minute. So where the
+reduction that starts a test would leave more than the
+path holds, the delivery rate of the last round times
+the round trip, it is taken from what the path holds. At
+a 100 Mbit/s policer with 100 ms round trip, the flow
+lost 3674 packets in 40 s instead of 8110, at 78 Mbit/s
+instead of 84, and its share next to a TCP flow fell
+from 66 to 57%. Not while a queue shows, which is part
+of the round trip then, nor below a window of 30
+packets, where the rate of one round says too little.
+
 A loss event is all that is lost within half a round
 trip of its first loss, as in TFRC's loss event rate
 (RFC 5348): a burst is one event, and dense loss one
