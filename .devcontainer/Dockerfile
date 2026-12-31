@@ -1,6 +1,8 @@
 # codehalter bootstrap assisted
 FROM quay.io/archlinux/archlinux:base-devel
 
+# rust, cmake and clang (for its libclang) build quinn and quiche for
+# experiments/run.sh; iproute2 and librsvg are for its links and graphs.
 RUN pacman -Syu --noconfirm --needed \
         ca-certificates \
         curl \
@@ -9,6 +11,11 @@ RUN pacman -Syu --noconfirm --needed \
         firefox \
         typst \
         go \
+        rust \
+        cmake \
+        clang \
+        iproute2 \
+        librsvg \
         ttf-jetbrains-mono-nerd \
         noto-fonts \
     && rm -rf /var/cache/pacman/pkg/*

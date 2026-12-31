@@ -84,6 +84,9 @@ runs (the range in brackets); 50% is fair. TCP against QUIC is the yardstick:
 what two protocols without QOTP make of the link. quic-go 0.62 uses Reno,
 quinn 0.11 and TCP use CUBIC.
 
+The numbers are from the code of commit c6bddd0. [Experiments.md](Experiments.md)
+has newer ones, with six runs, error bars, and also TCP Reno, BBR and quiche.
+
 | Link | QOTP : TCP | QOTP : quic-go | TCP : quic-go | QOTP : quinn | TCP : quinn |
 |------|------------|----------------|---------------|--------------|-------------|
 | a | 48 (42-54) | 50 (47-55) | 43 (42-44) | 54 (48-59) | 62 (60-64) |
@@ -351,6 +354,18 @@ Three links stand out against quic-go, and one of them against quinn too:
   this condition f delivered 17 instead of 20 MB in the first 2 s), nor below
   `lossRateWindow` packets of window, where one round's rate says too little
   (lb had a share of 24 instead of 35).
+
+  Still open: with a bucket of 1 MB (100 Mbit/s, 20 ms) or 1.5 MB (300 Mbit/s,
+  40 ms) the test still takes 4 to 7% loss for random, on the other six
+  policers below 1%. Tried and dropped:
+
+  | Instead | Why not |
+  |---------|---------|
+  | this reduction at the end of slow start | the path is not known yet: much slower start |
+  | the mean rate of a round, not the last one | far too low after a pause: od with 0.5% random loss 55 instead of 78 Mbit/s |
+  | the best rate of three rounds | still applies often on lb |
+  | no probe right after slow start, or the first one after 3 rounds | h had a share of 27 instead of 36%, and with the 1 MB bucket half the bytes after 2 s |
+  | other values of the parameters here | none stops the losses on od; `inflightBetaPct` 70 lost a third less, but lowered the share on a from 28 to 20% |
 - **`lossTestEvents`** = 4, **`pathWindowPackets`** = 65536. Every
   reduction after slow start starts a test that lasts long enough for 4 loss
   events at the path's rate, at most 64k packets, and at least two windows.

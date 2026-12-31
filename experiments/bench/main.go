@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/qo-proto/qotp/experiments/internal/bench"
@@ -46,7 +47,7 @@ func main() {
 	runs := flag.Int("runs", 3, "repeat N times and report median [min-max]")
 	duration := flag.Duration("duration", 0, "measure for this long per transfer instead of a fixed size")
 	noSolo := flag.Bool("no-solo", false, "skip the solo baseline phase")
-	only := flag.String("only", "", "restrict to these protocols, comma separated (default all)")
+	only := flag.String("only", "", "these protocols, comma separated, on both sides (default qotp,tcp,quic; for one machine also "+strings.Join(bench.All[3:], ",")+")")
 	dirs := flag.String("dirs", "", "restrict to \"upload\" or \"download\" (default both)")
 	jsonPath := flag.String("json", "", "write the full result as JSON for plotting")
 	verbose := flag.Bool("v", false, "enable qotp debug logging (skews timing)")
@@ -64,7 +65,11 @@ func main() {
 		if bind == "" {
 			bind = "0.0.0.0"
 		}
-		serve(bind, *port)
+		protos, err := bench.SelectProtocols(*only)
+		if err != nil {
+			die("%v", err)
+		}
+		serve(bind, *port, protos)
 		return
 	}
 	if *addr == "" {

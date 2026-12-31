@@ -1,0 +1,650 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1302 1022" width="1302" height="1022" font-family="Noto Sans, Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="28.0" y="42.0" font-size="20.0" fill="#191919" font-weight="600">Two flows at once: overview</text>
+<text x="28.0" y="66.0" font-size="13.0" fill="#666666" >Share of the link, in percent, of the flow named above a table next to one flow of the stack in the column: mean ± half of the 95% confidence interval. Both start together. 50 is fair;</text>
+<text x="28.0" y="84.0" font-size="13.0" fill="#666666" >blue: it gets more than the other flow, red: less. The second table is the yardstick: what TCP CUBIC gets in the same place. Graph 5 has the single runs.</text>
+<g transform="translate(28.0 130.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">Share of QOTP</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >next to one flow of:</text>
+<g transform="translate(0 38.0)">
+<text x="367.6" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">QOTP</text>
+<text x="502.7" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">TCP CUBIC</text>
+<text x="637.9" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">TCP Reno</text>
+<text x="773.0" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">TCP BBR</text>
+<text x="908.1" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">quic-go (Reno)</text>
+<text x="1043.3" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">quinn (CUBIC)</text>
+<text x="1178.4" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">quiche (CUBIC)</text>
+<text x="0.0" y="40.0" font-size="12.0" fill="#191919" >c: 10 Mbit/s, 20 ms, buffer 30 kB</text>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to QOTP: 51 ± 1 %, runs: 49 50 52 50 49 53</title><rect x="301.0" y="25.0" width="133.1" height="22.0" rx="3" fill="#ecedee"/>
+<text x="367.6" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 1</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to TCP CUBIC: 49 ± 1 %, runs: 49 50 50 48 50 49</title><rect x="436.1" y="25.0" width="133.1" height="22.0" rx="3" fill="#eeecec"/>
+<text x="502.7" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">49 ± 1</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to TCP Reno: 44 ± 2 %, runs: 46 45 43 41 43 45</title><rect x="571.3" y="25.0" width="133.1" height="22.0" rx="3" fill="#eed5d5"/>
+<text x="637.9" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">44 ± 2</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to TCP BBR: 20 ± 0 %, runs: 20 20 20 20 20 19</title><rect x="706.4" y="25.0" width="133.1" height="22.0" rx="3" fill="#ec6f70"/>
+<text x="773.0" y="40.0" font-size="12.0" fill="#ffffff" text-anchor="middle">20 ± 0</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to quic-go (Reno): 41 ± 1 %, runs: 40 41 42 39 40 41</title><rect x="841.6" y="25.0" width="133.1" height="22.0" rx="3" fill="#eec6c7"/>
+<text x="908.1" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">41 ± 1</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to quinn (CUBIC): 48 ± 2 %, runs: 47 47 50 47 47 50</title><rect x="976.7" y="25.0" width="133.1" height="22.0" rx="3" fill="#eee6e6"/>
+<text x="1043.3" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">48 ± 2</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to quiche (CUBIC): 39 ± 1 %, runs: 38 39 38 39 40 37</title><rect x="1111.9" y="25.0" width="133.1" height="22.0" rx="3" fill="#eebfbf"/>
+<text x="1178.4" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">39 ± 1</text>
+</g>
+<text x="0.0" y="64.0" font-size="12.0" fill="#191919" >i: 50 Mbit/s, 20 ms, buffer 125 kB</text>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to QOTP: 50 ± 3 %, runs: 51 47 47 52 54 47</title><rect x="301.0" y="49.0" width="133.1" height="22.0" rx="3" fill="#eeeded"/>
+<text x="367.6" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 3</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to TCP CUBIC: 43 ± 3 %, runs: 40 43 40 42 48 44</title><rect x="436.1" y="49.0" width="133.1" height="22.0" rx="3" fill="#eed0d0"/>
+<text x="502.7" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">43 ± 3</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to TCP Reno: 42 ± 2 %, runs: 42 43 40 40 41 45</title><rect x="571.3" y="49.0" width="133.1" height="22.0" rx="3" fill="#eecdcd"/>
+<text x="637.9" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">42 ± 2</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to TCP BBR: 10 ± 0 %, runs: 11 11 11 11 10 10</title><rect x="706.4" y="49.0" width="133.1" height="22.0" rx="3" fill="#ec4748"/>
+<text x="773.0" y="64.0" font-size="12.0" fill="#ffffff" text-anchor="middle">10 ± 0</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to quic-go (Reno): 39 ± 1 %, runs: 39 38 39 38 39 39</title><rect x="841.6" y="49.0" width="133.1" height="22.0" rx="3" fill="#eec0c0"/>
+<text x="908.1" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">39 ± 1</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to quinn (CUBIC): 50 ± 3 %, runs: 49 53 46 49 50 54</title><rect x="976.7" y="49.0" width="133.1" height="22.0" rx="3" fill="#edeeee"/>
+<text x="1043.3" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 3</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to quiche (CUBIC): 29 ± 4 %, runs: 23 26 29 35 30 31</title><rect x="1111.9" y="49.0" width="133.1" height="22.0" rx="3" fill="#ed9797"/>
+<text x="1178.4" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">29 ± 4</text>
+</g>
+<text x="0.0" y="88.0" font-size="12.0" fill="#191919" >a: 100 Mbit/s, 20 ms, buffer 250 kB</text>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to QOTP: 47 ± 5 %, runs: 52 49 50 39 47 48</title><rect x="301.0" y="73.0" width="133.1" height="22.0" rx="3" fill="#eee4e4"/>
+<text x="367.6" y="88.0" font-size="12.0" fill="#191919" text-anchor="middle">47 ± 5</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to TCP CUBIC: 53 ± 3 %, runs: 49 55 54 50 54 55</title><rect x="436.1" y="73.0" width="133.1" height="22.0" rx="3" fill="#e1e7ed"/>
+<text x="502.7" y="88.0" font-size="12.0" fill="#191919" text-anchor="middle">53 ± 3</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to TCP Reno: 46 ± 6 %, runs: 51 49 42 44 38 53</title><rect x="571.3" y="73.0" width="133.1" height="22.0" rx="3" fill="#eedede"/>
+<text x="637.9" y="88.0" font-size="12.0" fill="#191919" text-anchor="middle">46 ± 6</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to TCP BBR: 9.4 ± 0.3 %, runs: 9.2 9.5 9.2 9.9 9.2 9.2</title><rect x="706.4" y="73.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="88.0" font-size="12.0" fill="#ffffff" text-anchor="middle">9 ± 0</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to quic-go (Reno): 43 ± 2 %, runs: 43 42 45 41 41 44</title><rect x="841.6" y="73.0" width="133.1" height="22.0" rx="3" fill="#eed0d0"/>
+<text x="908.1" y="88.0" font-size="12.0" fill="#191919" text-anchor="middle">43 ± 2</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to quinn (CUBIC): 53 ± 4 %, runs: 55 54 50 57 54 48</title><rect x="976.7" y="73.0" width="133.1" height="22.0" rx="3" fill="#dfe6ed"/>
+<text x="1043.3" y="88.0" font-size="12.0" fill="#191919" text-anchor="middle">53 ± 4</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to quiche (CUBIC): 19 ± 4 %, runs: 19 15 15 19 20 24</title><rect x="1111.9" y="73.0" width="133.1" height="22.0" rx="3" fill="#ec6a6b"/>
+<text x="1178.4" y="88.0" font-size="12.0" fill="#ffffff" text-anchor="middle">19 ± 4</text>
+</g>
+<text x="0.0" y="112.0" font-size="12.0" fill="#191919" >b: 100 Mbit/s, 100 ms, buffer 1.25 MB</text>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to QOTP: 50 ± 6 %, runs: 49 53 52 58 40 48</title><rect x="301.0" y="97.0" width="133.1" height="22.0" rx="3" fill="#eeeeee"/>
+<text x="367.6" y="112.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 6</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to TCP CUBIC: 59 ± 3 %, runs: 59 61 56 62 59 56</title><rect x="436.1" y="97.0" width="133.1" height="22.0" rx="3" fill="#c1d5eb"/>
+<text x="502.7" y="112.0" font-size="12.0" fill="#191919" text-anchor="middle">59 ± 3</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to TCP Reno: 56 ± 3 %, runs: 57 56 54 60 54 58</title><rect x="571.3" y="97.0" width="133.1" height="22.0" rx="3" fill="#cedcec"/>
+<text x="637.9" y="112.0" font-size="12.0" fill="#191919" text-anchor="middle">56 ± 3</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to TCP BBR: 17 ± 1 %, runs: 18 18 15 18 19 16</title><rect x="706.4" y="97.0" width="133.1" height="22.0" rx="3" fill="#ec6465"/>
+<text x="773.0" y="112.0" font-size="12.0" fill="#ffffff" text-anchor="middle">17 ± 1</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to quic-go (Reno): 50 ± 5 %, runs: 53 51 44 55 54 44</title><rect x="841.6" y="97.0" width="133.1" height="22.0" rx="3" fill="#eeeeee"/>
+<text x="908.1" y="112.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 5</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to quinn (CUBIC): 49 ± 1 %, runs: 49 49 48 49 50 49</title><rect x="976.7" y="97.0" width="133.1" height="22.0" rx="3" fill="#eeebeb"/>
+<text x="1043.3" y="112.0" font-size="12.0" fill="#191919" text-anchor="middle">49 ± 1</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to quiche (CUBIC): 5.8 ± 0.2 %, runs: 6.0 5.6 6.0 5.8 5.8 5.8</title><rect x="1111.9" y="97.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="1178.4" y="112.0" font-size="12.0" fill="#ffffff" text-anchor="middle">6 ± 0</text>
+</g>
+<text x="0.0" y="136.0" font-size="12.0" fill="#191919" >h: 20 Mbit/s, 200 ms, buffer 500 kB</text>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to QOTP: 51 ± 6 %, runs: 51 62 47 48 49 49</title><rect x="301.0" y="121.0" width="133.1" height="22.0" rx="3" fill="#eaecee"/>
+<text x="367.6" y="136.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 6</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to TCP CUBIC: 45 ± 5 %, runs: 48 44 44 51 38 48</title><rect x="436.1" y="121.0" width="133.1" height="22.0" rx="3" fill="#eedbdb"/>
+<text x="502.7" y="136.0" font-size="12.0" fill="#191919" text-anchor="middle">45 ± 5</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to TCP Reno: 49 ± 1 %, runs: 49 50 50 49 49 47</title><rect x="571.3" y="121.0" width="133.1" height="22.0" rx="3" fill="#eeebeb"/>
+<text x="637.9" y="136.0" font-size="12.0" fill="#191919" text-anchor="middle">49 ± 1</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to TCP BBR: 22 ± 3 %, runs: 24 26 19 24 20 18</title><rect x="706.4" y="121.0" width="133.1" height="22.0" rx="3" fill="#ec7777"/>
+<text x="773.0" y="136.0" font-size="12.0" fill="#191919" text-anchor="middle">22 ± 3</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to quic-go (Reno): 44 ± 3 %, runs: 40 48 41 47 43 45</title><rect x="841.6" y="121.0" width="133.1" height="22.0" rx="3" fill="#eed5d6"/>
+<text x="908.1" y="136.0" font-size="12.0" fill="#191919" text-anchor="middle">44 ± 3</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to quinn (CUBIC): 44 ± 4 %, runs: 50 42 41 42 46 42</title><rect x="976.7" y="121.0" width="133.1" height="22.0" rx="3" fill="#eed4d4"/>
+<text x="1043.3" y="136.0" font-size="12.0" fill="#191919" text-anchor="middle">44 ± 4</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to quiche (CUBIC): 6.5 ± 1.6 %, runs: 5.4 8.3 8.3 5.0 5.2 6.5</title><rect x="1111.9" y="121.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="1178.4" y="136.0" font-size="12.0" fill="#ffffff" text-anchor="middle">6 ± 2</text>
+</g>
+<text x="0.0" y="160.0" font-size="12.0" fill="#191919" >g: 100 Mbit/s, 20 ms, deep buffer 1 MB</text>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to QOTP: 48 ± 11 %, runs: 53 59 39 39 39 61</title><rect x="301.0" y="145.0" width="133.1" height="22.0" rx="3" fill="#eee8e8"/>
+<text x="367.6" y="160.0" font-size="12.0" fill="#191919" text-anchor="middle">48 ± 11</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to TCP CUBIC: 59 ± 4 %, runs: 65 62 58 58 56 58</title><rect x="436.1" y="145.0" width="133.1" height="22.0" rx="3" fill="#bfd3eb"/>
+<text x="502.7" y="160.0" font-size="12.0" fill="#191919" text-anchor="middle">59 ± 4</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to TCP Reno: 47 ± 7 %, runs: 39 46 55 42 52 50</title><rect x="571.3" y="145.0" width="133.1" height="22.0" rx="3" fill="#eee3e3"/>
+<text x="637.9" y="160.0" font-size="12.0" fill="#191919" text-anchor="middle">47 ± 7</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to TCP BBR: 84 ± 5 %, runs: 75 85 87 85 87 85</title><rect x="706.4" y="145.0" width="133.1" height="22.0" rx="3" fill="#438ee2"/>
+<text x="773.0" y="160.0" font-size="12.0" fill="#ffffff" text-anchor="middle">84 ± 5</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to quic-go (Reno): 64 ± 4 %, runs: 69 66 63 65 65 59</title><rect x="841.6" y="145.0" width="133.1" height="22.0" rx="3" fill="#a5c5e9"/>
+<text x="908.1" y="160.0" font-size="12.0" fill="#191919" text-anchor="middle">64 ± 4</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to quinn (CUBIC): 44 ± 5 %, runs: 47 46 35 43 49 45</title><rect x="976.7" y="145.0" width="133.1" height="22.0" rx="3" fill="#eed5d5"/>
+<text x="1043.3" y="160.0" font-size="12.0" fill="#191919" text-anchor="middle">44 ± 5</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to quiche (CUBIC): 7.0 ± 1.0 %, runs: 7.1 8.6 6.3 7.3 6.9 6.0</title><rect x="1111.9" y="145.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="1178.4" y="160.0" font-size="12.0" fill="#ffffff" text-anchor="middle">7 ± 1</text>
+</g>
+<text x="0.0" y="184.0" font-size="12.0" fill="#191919" >fq: 100 Mbit/s, 20 ms, small buffer 96 kB</text>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to QOTP: 52 ± 3 %, runs: 51 53 57 52 49 52</title><rect x="301.0" y="169.0" width="133.1" height="22.0" rx="3" fill="#e2e8ee"/>
+<text x="367.6" y="184.0" font-size="12.0" fill="#191919" text-anchor="middle">52 ± 3</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to TCP CUBIC: 54 ± 2 %, runs: 56 54 54 50 55 54</title><rect x="436.1" y="169.0" width="133.1" height="22.0" rx="3" fill="#dce4ed"/>
+<text x="502.7" y="184.0" font-size="12.0" fill="#191919" text-anchor="middle">54 ± 2</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to TCP Reno: 52 ± 2 %, runs: 50 52 55 52 49 54</title><rect x="571.3" y="169.0" width="133.1" height="22.0" rx="3" fill="#e5e9ee"/>
+<text x="637.9" y="184.0" font-size="12.0" fill="#191919" text-anchor="middle">52 ± 2</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to TCP BBR: 8.6 ± 0.5 %, runs: 8.4 8.8 7.9 9.0 9.1 8.2</title><rect x="706.4" y="169.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="184.0" font-size="12.0" fill="#ffffff" text-anchor="middle">9 ± 1</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to quic-go (Reno): 54 ± 2 %, runs: 56 52 55 51 55 57</title><rect x="841.6" y="169.0" width="133.1" height="22.0" rx="3" fill="#d9e2ed"/>
+<text x="908.1" y="184.0" font-size="12.0" fill="#191919" text-anchor="middle">54 ± 2</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to quinn (CUBIC): 51 ± 4 %, runs: 55 46 52 46 53 52</title><rect x="976.7" y="169.0" width="133.1" height="22.0" rx="3" fill="#ebedee"/>
+<text x="1043.3" y="184.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 4</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to quiche (CUBIC): 19 ± 2 %, runs: 20 16 21 19 19 18</title><rect x="1111.9" y="169.0" width="133.1" height="22.0" rx="3" fill="#ec6b6c"/>
+<text x="1178.4" y="184.0" font-size="12.0" fill="#ffffff" text-anchor="middle">19 ± 2</text>
+</g>
+<text x="0.0" y="208.0" font-size="12.0" fill="#191919" >fa: 100 Mbit/s, 20 ms, small buffer 60 kB</text>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to QOTP: 50 ± 3 %, runs: 54 49 49 52 51 46</title><rect x="301.0" y="193.0" width="133.1" height="22.0" rx="3" fill="#edeeee"/>
+<text x="367.6" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 3</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to TCP CUBIC: 51 ± 2 %, runs: 51 52 49 50 51 55</title><rect x="436.1" y="193.0" width="133.1" height="22.0" rx="3" fill="#e8ebee"/>
+<text x="502.7" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 2</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to TCP Reno: 51 ± 4 %, runs: 45 52 49 55 54 50</title><rect x="571.3" y="193.0" width="133.1" height="22.0" rx="3" fill="#eaecee"/>
+<text x="637.9" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 4</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to TCP BBR: 11 ± 0 %, runs: 11 10 11 10 10 10</title><rect x="706.4" y="193.0" width="133.1" height="22.0" rx="3" fill="#ec4849"/>
+<text x="773.0" y="208.0" font-size="12.0" fill="#ffffff" text-anchor="middle">11 ± 0</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to quic-go (Reno): 48 ± 2 %, runs: 46 48 49 45 49 48</title><rect x="841.6" y="193.0" width="133.1" height="22.0" rx="3" fill="#eee4e4"/>
+<text x="908.1" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">48 ± 2</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to quinn (CUBIC): 52 ± 3 %, runs: 53 53 54 52 47 56</title><rect x="976.7" y="193.0" width="133.1" height="22.0" rx="3" fill="#e2e8ee"/>
+<text x="1043.3" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">52 ± 3</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to quiche (CUBIC): 24 ± 2 %, runs: 23 25 24 23 29 24</title><rect x="1111.9" y="193.0" width="133.1" height="22.0" rx="3" fill="#ed8383"/>
+<text x="1178.4" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">24 ± 2</text>
+</g>
+<text x="0.0" y="232.0" font-size="12.0" fill="#191919" >f: 100 Mbit/s, 20 ms, tiny buffer 30 kB</text>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to QOTP: 52 ± 4 %, runs: 54 48 55 57 50 47</title><rect x="301.0" y="217.0" width="133.1" height="22.0" rx="3" fill="#e5e9ee"/>
+<text x="367.6" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">52 ± 4</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to TCP CUBIC: 50 ± 2 %, runs: 50 49 48 49 53 50</title><rect x="436.1" y="217.0" width="133.1" height="22.0" rx="3" fill="#eeeeee"/>
+<text x="502.7" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 2</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to TCP Reno: 53 ± 3 %, runs: 54 53 57 53 52 48</title><rect x="571.3" y="217.0" width="133.1" height="22.0" rx="3" fill="#e0e6ed"/>
+<text x="637.9" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">53 ± 3</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to TCP BBR: 19 ± 1 %, runs: 18 19 19 18 18 19</title><rect x="706.4" y="217.0" width="133.1" height="22.0" rx="3" fill="#ec6a6a"/>
+<text x="773.0" y="232.0" font-size="12.0" fill="#ffffff" text-anchor="middle">19 ± 1</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to quic-go (Reno): 50 ± 3 %, runs: 50 47 53 46 51 51</title><rect x="841.6" y="217.0" width="133.1" height="22.0" rx="3" fill="#eeeded"/>
+<text x="908.1" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 3</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to quinn (CUBIC): 51 ± 1 %, runs: 50 51 51 50 52 52</title><rect x="976.7" y="217.0" width="133.1" height="22.0" rx="3" fill="#eaecee"/>
+<text x="1043.3" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 1</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to quiche (CUBIC): 43 ± 3 %, runs: 43 40 48 42 44 40</title><rect x="1111.9" y="217.0" width="133.1" height="22.0" rx="3" fill="#eed0d0"/>
+<text x="1178.4" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">43 ± 3</text>
+</g>
+<text x="0.0" y="256.0" font-size="12.0" fill="#191919" >ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB</text>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to QOTP: 51 ± 9 %, runs: 59 56 53 34 55 46</title><rect x="301.0" y="241.0" width="133.1" height="22.0" rx="3" fill="#ecedee"/>
+<text x="367.6" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 9</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to TCP CUBIC: 58 ± 8 %, runs: 67 52 63 57 64 47</title><rect x="436.1" y="241.0" width="133.1" height="22.0" rx="3" fill="#c5d7eb"/>
+<text x="502.7" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">58 ± 8</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to TCP Reno: 70 ± 4 %, runs: 76 72 68 65 68 69</title><rect x="571.3" y="241.0" width="133.1" height="22.0" rx="3" fill="#8bb6e7"/>
+<text x="637.9" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">70 ± 4</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to TCP BBR: 17 ± 1 %, runs: 17 16 17 17 17 17</title><rect x="706.4" y="241.0" width="133.1" height="22.0" rx="3" fill="#ec6162"/>
+<text x="773.0" y="256.0" font-size="12.0" fill="#ffffff" text-anchor="middle">17 ± 1</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to quic-go (Reno): 42 ± 5 %, runs: 44 36 47 45 42 38</title><rect x="841.6" y="241.0" width="133.1" height="22.0" rx="3" fill="#eecccd"/>
+<text x="908.1" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">42 ± 5</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to quinn (CUBIC): 53 ± 5 %, runs: 50 55 47 61 52 52</title><rect x="976.7" y="241.0" width="133.1" height="22.0" rx="3" fill="#e1e7ee"/>
+<text x="1043.3" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">53 ± 5</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to quiche (CUBIC): 56 ± 14 %, runs: 54 72 54 72 44 43</title><rect x="1111.9" y="241.0" width="133.1" height="22.0" rx="3" fill="#cfddec"/>
+<text x="1178.4" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">56 ± 14</text>
+</g>
+<text x="0.0" y="280.0" font-size="12.0" fill="#191919" >lb: 1 Mbit/s, 50 ms, buffer 15 kB</text>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to QOTP: 52 ± 12 %, runs: 40 63 44 43 60 63</title><rect x="301.0" y="265.0" width="133.1" height="22.0" rx="3" fill="#e3e8ee"/>
+<text x="367.6" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">52 ± 12</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to TCP CUBIC: 72 ± 4 %, runs: 72 73 69 69 70 78</title><rect x="436.1" y="265.0" width="133.1" height="22.0" rx="3" fill="#81b0e6"/>
+<text x="502.7" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">72 ± 4</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to TCP Reno: 70 ± 2 %, runs: 71 73 72 70 69 68</title><rect x="571.3" y="265.0" width="133.1" height="22.0" rx="3" fill="#87b4e7"/>
+<text x="637.9" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">70 ± 2</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to TCP BBR: 16 ± 3 %, runs: 16 21 13 16 14 18</title><rect x="706.4" y="265.0" width="133.1" height="22.0" rx="3" fill="#ec6061"/>
+<text x="773.0" y="280.0" font-size="12.0" fill="#ffffff" text-anchor="middle">16 ± 3</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to quic-go (Reno): 46 ± 5 %, runs: 51 45 50 39 43 46</title><rect x="841.6" y="265.0" width="133.1" height="22.0" rx="3" fill="#eedddd"/>
+<text x="908.1" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">46 ± 5</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to quinn (CUBIC): 59 ± 4 %, runs: 55 59 63 60 64 56</title><rect x="976.7" y="265.0" width="133.1" height="22.0" rx="3" fill="#bfd3eb"/>
+<text x="1043.3" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">59 ± 4</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to quiche (CUBIC): 45 ± 5 %, runs: 47 47 38 44 50 42</title><rect x="1111.9" y="265.0" width="133.1" height="22.0" rx="3" fill="#eed8d8"/>
+<text x="1178.4" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">45 ± 5</text>
+</g>
+<text x="0.0" y="304.0" font-size="12.0" fill="#191919" >xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms</text>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to QOTP: 54 ± 12 %, runs: 43 42 62 64 68 46</title><rect x="301.0" y="289.0" width="133.1" height="22.0" rx="3" fill="#dae3ed"/>
+<text x="367.6" y="304.0" font-size="12.0" fill="#191919" text-anchor="middle">54 ± 12</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to TCP CUBIC: 54 ± 4 %, runs: 49 60 51 55 57 55</title><rect x="436.1" y="289.0" width="133.1" height="22.0" rx="3" fill="#d8e2ed"/>
+<text x="502.7" y="304.0" font-size="12.0" fill="#191919" text-anchor="middle">54 ± 4</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to TCP Reno: 42 ± 4 %, runs: 40 41 48 42 39 43</title><rect x="571.3" y="289.0" width="133.1" height="22.0" rx="3" fill="#eecece"/>
+<text x="637.9" y="304.0" font-size="12.0" fill="#191919" text-anchor="middle">42 ± 4</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to TCP BBR: 1.1 ± 0.4 %, runs: 0.77 0.74 0.83 1.5 1.2 1.6</title><rect x="706.4" y="289.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="304.0" font-size="12.0" fill="#ffffff" text-anchor="middle">1 ± 0</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to quic-go (Reno): 80 ± 3 %, runs: 82 77 81 78 78 83</title><rect x="841.6" y="289.0" width="133.1" height="22.0" rx="3" fill="#5899e3"/>
+<text x="908.1" y="304.0" font-size="12.0" fill="#191919" text-anchor="middle">80 ± 3</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to quinn (CUBIC): 50 ± 6 %, runs: 49 54 57 41 48 52</title><rect x="976.7" y="289.0" width="133.1" height="22.0" rx="3" fill="#eeeeee"/>
+<text x="1043.3" y="304.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 6</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to quiche (CUBIC): 16 ± 4 %, runs: 18 18 13 21 13 12</title><rect x="1111.9" y="289.0" width="133.1" height="22.0" rx="3" fill="#ec5f5f"/>
+<text x="1178.4" y="304.0" font-size="12.0" fill="#ffffff" text-anchor="middle">16 ± 4</text>
+</g>
+<text x="0.0" y="328.0" font-size="12.0" fill="#191919" >oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB</text>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to QOTP: 50 ± 4 %, runs: 54 51 44 49 51 52</title><rect x="301.0" y="313.0" width="133.1" height="22.0" rx="3" fill="#edeeee"/>
+<text x="367.6" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 4</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to TCP CUBIC: 59 ± 2 %, runs: 60 59 58 59 56 60</title><rect x="436.1" y="313.0" width="133.1" height="22.0" rx="3" fill="#c3d6eb"/>
+<text x="502.7" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">59 ± 2</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to TCP Reno: 65 ± 2 %, runs: 64 64 67 67 63 63</title><rect x="571.3" y="313.0" width="133.1" height="22.0" rx="3" fill="#a5c5e9"/>
+<text x="637.9" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">65 ± 2</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to TCP BBR: 50 ± 3 %, runs: 47 49 48 51 54 49</title><rect x="706.4" y="313.0" width="133.1" height="22.0" rx="3" fill="#eeeeee"/>
+<text x="773.0" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 3</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to quic-go (Reno): 56 ± 2 %, runs: 56 55 55 59 55 57</title><rect x="841.6" y="313.0" width="133.1" height="22.0" rx="3" fill="#d0ddec"/>
+<text x="908.1" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">56 ± 2</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to quinn (CUBIC): 46 ± 3 %, runs: 46 47 46 44 42 49</title><rect x="976.7" y="313.0" width="133.1" height="22.0" rx="3" fill="#eedcdc"/>
+<text x="1043.3" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">46 ± 3</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to quiche (CUBIC): 50 ± 2 %, runs: 49 49 50 47 53 49</title><rect x="1111.9" y="313.0" width="133.1" height="22.0" rx="3" fill="#eeeded"/>
+<text x="1178.4" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 2</text>
+</g>
+<text x="0.0" y="352.0" font-size="12.0" fill="#191919" >od: 100 Mbit/s, 100 ms, policer, bucket 625 kB</text>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to QOTP: 48 ± 9 %, runs: 55 63 46 45 42 39</title><rect x="301.0" y="337.0" width="133.1" height="22.0" rx="3" fill="#eee7e7"/>
+<text x="367.6" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">48 ± 9</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to TCP CUBIC: 55 ± 8 %, runs: 54 44 63 46 59 61</title><rect x="436.1" y="337.0" width="133.1" height="22.0" rx="3" fill="#d7e1ed"/>
+<text x="502.7" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">55 ± 8</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to TCP Reno: 75 ± 2 %, runs: 77 73 78 73 75 74</title><rect x="571.3" y="337.0" width="133.1" height="22.0" rx="3" fill="#70a7e5"/>
+<text x="637.9" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">75 ± 2</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to TCP BBR: 25 ± 5 %, runs: 27 28 31 22 26 16</title><rect x="706.4" y="337.0" width="133.1" height="22.0" rx="3" fill="#ed8586"/>
+<text x="773.0" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">25 ± 5</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to quic-go (Reno): 76 ± 6 %, runs: 79 78 76 80 64 78</title><rect x="841.6" y="337.0" width="133.1" height="22.0" rx="3" fill="#6ca5e5"/>
+<text x="908.1" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">76 ± 6</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to quinn (CUBIC): 48 ± 5 %, runs: 52 51 51 40 46 49</title><rect x="976.7" y="337.0" width="133.1" height="22.0" rx="3" fill="#eee6e6"/>
+<text x="1043.3" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">48 ± 5</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to quiche (CUBIC): 51 ± 11 %, runs: 47 67 44 62 38 50</title><rect x="1111.9" y="337.0" width="133.1" height="22.0" rx="3" fill="#e8ebee"/>
+<text x="1178.4" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 11</text>
+</g>
+</g>
+</g>
+<g transform="translate(28.0 554.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">Share of TCP CUBIC</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >next to one flow of:</text>
+<g transform="translate(0 38.0)">
+<text x="367.6" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">QOTP</text>
+<text x="502.7" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">TCP CUBIC</text>
+<text x="637.9" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">TCP Reno</text>
+<text x="773.0" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">TCP BBR</text>
+<text x="908.1" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">quic-go (Reno)</text>
+<text x="1043.3" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">quinn (CUBIC)</text>
+<text x="1178.4" y="16.0" font-size="12.0" fill="#191919" text-anchor="middle">quiche (CUBIC)</text>
+<text x="0.0" y="40.0" font-size="12.0" fill="#191919" >c: 10 Mbit/s, 20 ms, buffer 30 kB</text>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to QOTP: 51 ± 1 %, runs: 51 50 50 52 50 51</title><rect x="301.0" y="25.0" width="133.1" height="22.0" rx="3" fill="#ebedee"/>
+<text x="367.6" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 1</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to TCP CUBIC: 51 ± 4 %, runs: 53 51 49 53 46 57</title><rect x="436.1" y="25.0" width="133.1" height="22.0" rx="3" fill="#e7eaee"/>
+<text x="502.7" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 4</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to TCP Reno: 48 ± 1 %, runs: 47 49 48 48 48 49</title><rect x="571.3" y="25.0" width="133.1" height="22.0" rx="3" fill="#eee7e7"/>
+<text x="637.9" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">48 ± 1</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to TCP BBR: 11 ± 1 %, runs: 10 11 11 11 12 13</title><rect x="706.4" y="25.0" width="133.1" height="22.0" rx="3" fill="#ec4b4c"/>
+<text x="773.0" y="40.0" font-size="12.0" fill="#ffffff" text-anchor="middle">11 ± 1</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to quic-go (Reno): 38 ± 1 %, runs: 38 36 39 38 38 38</title><rect x="841.6" y="25.0" width="133.1" height="22.0" rx="3" fill="#eebbbb"/>
+<text x="908.1" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">38 ± 1</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to quinn (CUBIC): 49 ± 1 %, runs: 50 50 50 48 49 48</title><rect x="976.7" y="25.0" width="133.1" height="22.0" rx="3" fill="#eeebeb"/>
+<text x="1043.3" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">49 ± 1</text>
+</g>
+<g><title>c: 10 Mbit/s, 20 ms, buffer 30 kB, next to quiche (CUBIC): 25 ± 1 %, runs: 25 24 24 25 26 25</title><rect x="1111.9" y="25.0" width="133.1" height="22.0" rx="3" fill="#ed8586"/>
+<text x="1178.4" y="40.0" font-size="12.0" fill="#191919" text-anchor="middle">25 ± 1</text>
+</g>
+<text x="0.0" y="64.0" font-size="12.0" fill="#191919" >i: 50 Mbit/s, 20 ms, buffer 125 kB</text>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to QOTP: 57 ± 3 %, runs: 60 57 60 58 52 56</title><rect x="301.0" y="49.0" width="133.1" height="22.0" rx="3" fill="#cadaec"/>
+<text x="367.6" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">57 ± 3</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to TCP CUBIC: 48 ± 3 %, runs: 42 47 48 48 51 49</title><rect x="436.1" y="49.0" width="133.1" height="22.0" rx="3" fill="#eee4e5"/>
+<text x="502.7" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">48 ± 3</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to TCP Reno: 50 ± 3 %, runs: 53 50 46 48 55 48</title><rect x="571.3" y="49.0" width="133.1" height="22.0" rx="3" fill="#eeeeee"/>
+<text x="637.9" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 3</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to TCP BBR: 11 ± 1 %, runs: 12 11 11 10 11 11</title><rect x="706.4" y="49.0" width="133.1" height="22.0" rx="3" fill="#ec4a4b"/>
+<text x="773.0" y="64.0" font-size="12.0" fill="#ffffff" text-anchor="middle">11 ± 1</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to quic-go (Reno): 46 ± 3 %, runs: 47 45 46 50 44 42</title><rect x="841.6" y="49.0" width="133.1" height="22.0" rx="3" fill="#eedcdd"/>
+<text x="908.1" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">46 ± 3</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to quinn (CUBIC): 59 ± 1 %, runs: 60 58 60 59 57 58</title><rect x="976.7" y="49.0" width="133.1" height="22.0" rx="3" fill="#c3d6eb"/>
+<text x="1043.3" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">59 ± 1</text>
+</g>
+<g><title>i: 50 Mbit/s, 20 ms, buffer 125 kB, next to quiche (CUBIC): 35 ± 4 %, runs: 34 37 30 32 39 36</title><rect x="1111.9" y="49.0" width="133.1" height="22.0" rx="3" fill="#edaeaf"/>
+<text x="1178.4" y="64.0" font-size="12.0" fill="#191919" text-anchor="middle">35 ± 4</text>
+</g>
+<text x="0.0" y="88.0" font-size="12.0" fill="#191919" >a: 100 Mbit/s, 20 ms, buffer 250 kB</text>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to QOTP: 47 ± 3 %, runs: 51 45 46 50 46 45</title><rect x="301.0" y="73.0" width="133.1" height="22.0" rx="3" fill="#eee3e3"/>
+<text x="367.6" y="88.0" font-size="12.0" fill="#191919" text-anchor="middle">47 ± 3</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to TCP CUBIC: 52 ± 13 %, runs: 44 42 59 38 70 61</title><rect x="436.1" y="73.0" width="133.1" height="22.0" rx="3" fill="#e2e8ee"/>
+<text x="502.7" y="88.0" font-size="12.0" fill="#191919" text-anchor="middle">52 ± 13</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to TCP Reno: 48 ± 6 %, runs: 42 44 42 53 54 53</title><rect x="571.3" y="73.0" width="133.1" height="22.0" rx="3" fill="#eee6e6"/>
+<text x="637.9" y="88.0" font-size="12.0" fill="#191919" text-anchor="middle">48 ± 6</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to TCP BBR: 9.1 ± 0.2 %, runs: 8.8 9.2 9.3 9.1 9.0 9.1</title><rect x="706.4" y="73.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="88.0" font-size="12.0" fill="#ffffff" text-anchor="middle">9 ± 0</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to quic-go (Reno): 50 ± 2 %, runs: 46 50 50 52 52 49</title><rect x="841.6" y="73.0" width="133.1" height="22.0" rx="3" fill="#eeeded"/>
+<text x="908.1" y="88.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 2</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to quinn (CUBIC): 68 ± 2 %, runs: 68 71 67 67 66 71</title><rect x="976.7" y="73.0" width="133.1" height="22.0" rx="3" fill="#94bbe8"/>
+<text x="1043.3" y="88.0" font-size="12.0" fill="#191919" text-anchor="middle">68 ± 2</text>
+</g>
+<g><title>a: 100 Mbit/s, 20 ms, buffer 250 kB, next to quiche (CUBIC): 9.6 ± 1.0 %, runs: 11 9.1 9.5 9.3 9.7 8.4</title><rect x="1111.9" y="73.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="1178.4" y="88.0" font-size="12.0" fill="#ffffff" text-anchor="middle">10 ± 1</text>
+</g>
+<text x="0.0" y="112.0" font-size="12.0" fill="#191919" >b: 100 Mbit/s, 100 ms, buffer 1.25 MB</text>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to QOTP: 41 ± 3 %, runs: 41 39 44 38 41 44</title><rect x="301.0" y="97.0" width="133.1" height="22.0" rx="3" fill="#eec9c9"/>
+<text x="367.6" y="112.0" font-size="12.0" fill="#191919" text-anchor="middle">41 ± 3</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to TCP CUBIC: 51 ± 3 %, runs: 48 55 52 51 49 49</title><rect x="436.1" y="97.0" width="133.1" height="22.0" rx="3" fill="#ebecee"/>
+<text x="502.7" y="112.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 3</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to TCP Reno: 81 ± 1 %, runs: 81 81 78 81 82 80</title><rect x="571.3" y="97.0" width="133.1" height="22.0" rx="3" fill="#5397e3"/>
+<text x="637.9" y="112.0" font-size="12.0" fill="#ffffff" text-anchor="middle">81 ± 1</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to TCP BBR: 3.4 ± 5.4 %, runs: 13 0.56 5.2 0.28 0.56 0.55</title><rect x="706.4" y="97.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="112.0" font-size="12.0" fill="#ffffff" text-anchor="middle">3 ± 5</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to quic-go (Reno): 61 ± 0 %, runs: 61 62 61 61 62 62</title><rect x="841.6" y="97.0" width="133.1" height="22.0" rx="3" fill="#b4ceea"/>
+<text x="908.1" y="112.0" font-size="12.0" fill="#191919" text-anchor="middle">61 ± 0</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to quinn (CUBIC): 53 ± 6 %, runs: 61 46 48 53 50 58</title><rect x="976.7" y="97.0" width="133.1" height="22.0" rx="3" fill="#e2e7ee"/>
+<text x="1043.3" y="112.0" font-size="12.0" fill="#191919" text-anchor="middle">53 ± 6</text>
+</g>
+<g><title>b: 100 Mbit/s, 100 ms, buffer 1.25 MB, next to quiche (CUBIC): 9.2 ± 0.5 %, runs: 9.2 9.6 9.7 9.4 8.8 8.5</title><rect x="1111.9" y="97.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="1178.4" y="112.0" font-size="12.0" fill="#ffffff" text-anchor="middle">9 ± 0</text>
+</g>
+<text x="0.0" y="136.0" font-size="12.0" fill="#191919" >h: 20 Mbit/s, 200 ms, buffer 500 kB</text>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to QOTP: 55 ± 5 %, runs: 52 56 56 49 62 52</title><rect x="301.0" y="121.0" width="133.1" height="22.0" rx="3" fill="#d7e1ed"/>
+<text x="367.6" y="136.0" font-size="12.0" fill="#191919" text-anchor="middle">55 ± 5</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to TCP CUBIC: 50 ± 3 %, runs: 51 50 45 54 51 46</title><rect x="436.1" y="121.0" width="133.1" height="22.0" rx="3" fill="#eeeded"/>
+<text x="502.7" y="136.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 3</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to TCP Reno: 82 ± 4 %, runs: 76 85 79 84 84 84</title><rect x="571.3" y="121.0" width="133.1" height="22.0" rx="3" fill="#4e94e3"/>
+<text x="637.9" y="136.0" font-size="12.0" fill="#ffffff" text-anchor="middle">82 ± 4</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to TCP BBR: 28 ± 4 %, runs: 33 25 27 25 24 32</title><rect x="706.4" y="121.0" width="133.1" height="22.0" rx="3" fill="#ed9192"/>
+<text x="773.0" y="136.0" font-size="12.0" fill="#191919" text-anchor="middle">28 ± 4</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to quic-go (Reno): 71 ± 4 %, runs: 74 68 68 71 76 68</title><rect x="841.6" y="121.0" width="133.1" height="22.0" rx="3" fill="#85b3e7"/>
+<text x="908.1" y="136.0" font-size="12.0" fill="#191919" text-anchor="middle">71 ± 4</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to quinn (CUBIC): 55 ± 0 %, runs: 55 54 54 54 54 55</title><rect x="976.7" y="121.0" width="133.1" height="22.0" rx="3" fill="#d8e2ed"/>
+<text x="1043.3" y="136.0" font-size="12.0" fill="#191919" text-anchor="middle">55 ± 0</text>
+</g>
+<g><title>h: 20 Mbit/s, 200 ms, buffer 500 kB, next to quiche (CUBIC): 10 ± 2 %, runs: 13 11 9.4 12 8.2 9.2</title><rect x="1111.9" y="121.0" width="133.1" height="22.0" rx="3" fill="#ec4748"/>
+<text x="1178.4" y="136.0" font-size="12.0" fill="#ffffff" text-anchor="middle">10 ± 2</text>
+</g>
+<text x="0.0" y="160.0" font-size="12.0" fill="#191919" >g: 100 Mbit/s, 20 ms, deep buffer 1 MB</text>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to QOTP: 41 ± 4 %, runs: 35 38 42 42 44 42</title><rect x="301.0" y="145.0" width="133.1" height="22.0" rx="3" fill="#eec6c7"/>
+<text x="367.6" y="160.0" font-size="12.0" fill="#191919" text-anchor="middle">41 ± 4</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to TCP CUBIC: 48 ± 5 %, runs: 54 51 41 42 48 51</title><rect x="436.1" y="145.0" width="133.1" height="22.0" rx="3" fill="#eee5e5"/>
+<text x="502.7" y="160.0" font-size="12.0" fill="#191919" text-anchor="middle">48 ± 5</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to TCP Reno: 61 ± 4 %, runs: 66 57 61 57 64 61</title><rect x="571.3" y="145.0" width="133.1" height="22.0" rx="3" fill="#b7cfea"/>
+<text x="637.9" y="160.0" font-size="12.0" fill="#191919" text-anchor="middle">61 ± 4</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to TCP BBR: 53 ± 1 %, runs: 55 55 53 54 51 52</title><rect x="706.4" y="145.0" width="133.1" height="22.0" rx="3" fill="#dde5ed"/>
+<text x="773.0" y="160.0" font-size="12.0" fill="#191919" text-anchor="middle">53 ± 1</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to quic-go (Reno): 65 ± 4 %, runs: 64 68 61 62 70 65</title><rect x="841.6" y="145.0" width="133.1" height="22.0" rx="3" fill="#a4c4e9"/>
+<text x="908.1" y="160.0" font-size="12.0" fill="#191919" text-anchor="middle">65 ± 4</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to quinn (CUBIC): 44 ± 5 %, runs: 51 47 43 40 46 38</title><rect x="976.7" y="145.0" width="133.1" height="22.0" rx="3" fill="#eed5d6"/>
+<text x="1043.3" y="160.0" font-size="12.0" fill="#191919" text-anchor="middle">44 ± 5</text>
+</g>
+<g><title>g: 100 Mbit/s, 20 ms, deep buffer 1 MB, next to quiche (CUBIC): 2.5 ± 0.7 %, runs: 1.9 1.6 3.5 2.7 2.8 2.5</title><rect x="1111.9" y="145.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="1178.4" y="160.0" font-size="12.0" fill="#ffffff" text-anchor="middle">2 ± 1</text>
+</g>
+<text x="0.0" y="184.0" font-size="12.0" fill="#191919" >fq: 100 Mbit/s, 20 ms, small buffer 96 kB</text>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to QOTP: 46 ± 2 %, runs: 44 46 46 50 45 46</title><rect x="301.0" y="169.0" width="133.1" height="22.0" rx="3" fill="#eedfdf"/>
+<text x="367.6" y="184.0" font-size="12.0" fill="#191919" text-anchor="middle">46 ± 2</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to TCP CUBIC: 50 ± 5 %, runs: 53 57 44 47 46 51</title><rect x="436.1" y="169.0" width="133.1" height="22.0" rx="3" fill="#eeeded"/>
+<text x="502.7" y="184.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 5</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to TCP Reno: 45 ± 4 %, runs: 49 47 45 46 40 41</title><rect x="571.3" y="169.0" width="133.1" height="22.0" rx="3" fill="#eed8d9"/>
+<text x="637.9" y="184.0" font-size="12.0" fill="#191919" text-anchor="middle">45 ± 4</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to TCP BBR: 7.2 ± 0.2 %, runs: 7.0 7.3 7.2 7.1 7.5 7.2</title><rect x="706.4" y="169.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="184.0" font-size="12.0" fill="#ffffff" text-anchor="middle">7 ± 0</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to quic-go (Reno): 43 ± 4 %, runs: 44 45 40 47 44 38</title><rect x="841.6" y="169.0" width="133.1" height="22.0" rx="3" fill="#eed1d1"/>
+<text x="908.1" y="184.0" font-size="12.0" fill="#191919" text-anchor="middle">43 ± 4</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to quinn (CUBIC): 64 ± 4 %, runs: 60 65 62 68 60 68</title><rect x="976.7" y="169.0" width="133.1" height="22.0" rx="3" fill="#a8c7e9"/>
+<text x="1043.3" y="184.0" font-size="12.0" fill="#191919" text-anchor="middle">64 ± 4</text>
+</g>
+<g><title>fq: 100 Mbit/s, 20 ms, small buffer 96 kB, next to quiche (CUBIC): 21 ± 3 %, runs: 20 18 20 23 20 26</title><rect x="1111.9" y="169.0" width="133.1" height="22.0" rx="3" fill="#ec7575"/>
+<text x="1178.4" y="184.0" font-size="12.0" fill="#191919" text-anchor="middle">21 ± 3</text>
+</g>
+<text x="0.0" y="208.0" font-size="12.0" fill="#191919" >fa: 100 Mbit/s, 20 ms, small buffer 60 kB</text>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to QOTP: 49 ± 2 %, runs: 49 48 51 50 49 45</title><rect x="301.0" y="193.0" width="133.1" height="22.0" rx="3" fill="#eee9e9"/>
+<text x="367.6" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">49 ± 2</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to TCP CUBIC: 51 ± 6 %, runs: 50 49 47 55 44 60</title><rect x="436.1" y="193.0" width="133.1" height="22.0" rx="3" fill="#eaecee"/>
+<text x="502.7" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 6</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to TCP Reno: 48 ± 6 %, runs: 50 44 46 42 53 55</title><rect x="571.3" y="193.0" width="133.1" height="22.0" rx="3" fill="#eee8e8"/>
+<text x="637.9" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">48 ± 6</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to TCP BBR: 4.3 ± 0.2 %, runs: 4.4 4.1 4.4 4.1 4.5 4.2</title><rect x="706.4" y="193.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="208.0" font-size="12.0" fill="#ffffff" text-anchor="middle">4 ± 0</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to quic-go (Reno): 44 ± 2 %, runs: 41 45 44 46 44 46</title><rect x="841.6" y="193.0" width="133.1" height="22.0" rx="3" fill="#eed6d6"/>
+<text x="908.1" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">44 ± 2</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to quinn (CUBIC): 65 ± 2 %, runs: 68 64 63 66 66 63</title><rect x="976.7" y="193.0" width="133.1" height="22.0" rx="3" fill="#a2c4e9"/>
+<text x="1043.3" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">65 ± 2</text>
+</g>
+<g><title>fa: 100 Mbit/s, 20 ms, small buffer 60 kB, next to quiche (CUBIC): 27 ± 2 %, runs: 24 29 27 30 26 25</title><rect x="1111.9" y="193.0" width="133.1" height="22.0" rx="3" fill="#ed8d8e"/>
+<text x="1178.4" y="208.0" font-size="12.0" fill="#191919" text-anchor="middle">27 ± 2</text>
+</g>
+<text x="0.0" y="232.0" font-size="12.0" fill="#191919" >f: 100 Mbit/s, 20 ms, tiny buffer 30 kB</text>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to QOTP: 50 ± 2 %, runs: 50 51 52 51 47 50</title><rect x="301.0" y="217.0" width="133.1" height="22.0" rx="3" fill="#eeeeee"/>
+<text x="367.6" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 2</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to TCP CUBIC: 48 ± 4 %, runs: 47 53 50 49 41 49</title><rect x="436.1" y="217.0" width="133.1" height="22.0" rx="3" fill="#eee7e7"/>
+<text x="502.7" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">48 ± 4</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to TCP Reno: 47 ± 2 %, runs: 48 48 46 51 46 45</title><rect x="571.3" y="217.0" width="133.1" height="22.0" rx="3" fill="#eee3e4"/>
+<text x="637.9" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">47 ± 2</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to TCP BBR: 3.2 ± 0.1 %, runs: 3.2 3.1 3.2 3.3 3.3 3.2</title><rect x="706.4" y="217.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="232.0" font-size="12.0" fill="#ffffff" text-anchor="middle">3 ± 0</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to quic-go (Reno): 44 ± 2 %, runs: 47 45 44 46 44 41</title><rect x="841.6" y="217.0" width="133.1" height="22.0" rx="3" fill="#eed7d7"/>
+<text x="908.1" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">44 ± 2</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to quinn (CUBIC): 66 ± 2 %, runs: 67 64 65 69 65 64</title><rect x="976.7" y="217.0" width="133.1" height="22.0" rx="3" fill="#9fc2e9"/>
+<text x="1043.3" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">66 ± 2</text>
+</g>
+<g><title>f: 100 Mbit/s, 20 ms, tiny buffer 30 kB, next to quiche (CUBIC): 47 ± 4 %, runs: 48 52 50 46 41 45</title><rect x="1111.9" y="217.0" width="133.1" height="22.0" rx="3" fill="#eee2e2"/>
+<text x="1178.4" y="232.0" font-size="12.0" fill="#191919" text-anchor="middle">47 ± 4</text>
+</g>
+<text x="0.0" y="256.0" font-size="12.0" fill="#191919" >ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB</text>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to QOTP: 42 ± 8 %, runs: 33 48 37 43 36 53</title><rect x="301.0" y="241.0" width="133.1" height="22.0" rx="3" fill="#eecbcc"/>
+<text x="367.6" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">42 ± 8</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to TCP CUBIC: 47 ± 10 %, runs: 60 43 39 35 53 52</title><rect x="436.1" y="241.0" width="133.1" height="22.0" rx="3" fill="#eee2e2"/>
+<text x="502.7" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">47 ± 10</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to TCP Reno: 65 ± 2 %, runs: 65 67 61 66 67 63</title><rect x="571.3" y="241.0" width="133.1" height="22.0" rx="3" fill="#a4c5e9"/>
+<text x="637.9" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">65 ± 2</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to TCP BBR: 1.7 ± 0.1 %, runs: 1.4 1.6 1.7 1.8 1.7 1.7</title><rect x="706.4" y="241.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="256.0" font-size="12.0" fill="#ffffff" text-anchor="middle">2 ± 0</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to quic-go (Reno): 54 ± 7 %, runs: 56 63 56 57 50 44</title><rect x="841.6" y="241.0" width="133.1" height="22.0" rx="3" fill="#d9e3ed"/>
+<text x="908.1" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">54 ± 7</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to quinn (CUBIC): 57 ± 5 %, runs: 58 50 61 50 62 57</title><rect x="976.7" y="241.0" width="133.1" height="22.0" rx="3" fill="#cddcec"/>
+<text x="1043.3" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">57 ± 5</text>
+</g>
+<g><title>ff: 50 Mbit/s, 100 ms, tiny buffer 30 kB, next to quiche (CUBIC): 43 ± 7 %, runs: 47 44 51 48 32 37</title><rect x="1111.9" y="241.0" width="133.1" height="22.0" rx="3" fill="#eed2d2"/>
+<text x="1178.4" y="256.0" font-size="12.0" fill="#191919" text-anchor="middle">43 ± 7</text>
+</g>
+<text x="0.0" y="280.0" font-size="12.0" fill="#191919" >lb: 1 Mbit/s, 50 ms, buffer 15 kB</text>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to QOTP: 28 ± 4 %, runs: 28 27 31 31 30 22</title><rect x="301.0" y="265.0" width="133.1" height="22.0" rx="3" fill="#ed9293"/>
+<text x="367.6" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">28 ± 4</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to TCP CUBIC: 51 ± 4 %, runs: 51 51 49 47 56 54</title><rect x="436.1" y="265.0" width="133.1" height="22.0" rx="3" fill="#e8ebee"/>
+<text x="502.7" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">51 ± 4</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to TCP Reno: 57 ± 3 %, runs: 60 58 56 61 53 54</title><rect x="571.3" y="265.0" width="133.1" height="22.0" rx="3" fill="#ccdbec"/>
+<text x="637.9" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">57 ± 3</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to TCP BBR: 15 ± 1 %, runs: 15 15 15 17 14 17</title><rect x="706.4" y="265.0" width="133.1" height="22.0" rx="3" fill="#ec5c5d"/>
+<text x="773.0" y="280.0" font-size="12.0" fill="#ffffff" text-anchor="middle">15 ± 1</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to quic-go (Reno): 41 ± 2 %, runs: 43 37 42 41 42 40</title><rect x="841.6" y="265.0" width="133.1" height="22.0" rx="3" fill="#eec8c9"/>
+<text x="908.1" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">41 ± 2</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to quinn (CUBIC): 47 ± 3 %, runs: 44 47 51 48 49 46</title><rect x="976.7" y="265.0" width="133.1" height="22.0" rx="3" fill="#eee3e4"/>
+<text x="1043.3" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">47 ± 3</text>
+</g>
+<g><title>lb: 1 Mbit/s, 50 ms, buffer 15 kB, next to quiche (CUBIC): 32 ± 3 %, runs: 31 33 32 29 36 30</title><rect x="1111.9" y="265.0" width="133.1" height="22.0" rx="3" fill="#eda2a3"/>
+<text x="1178.4" y="280.0" font-size="12.0" fill="#191919" text-anchor="middle">32 ± 3</text>
+</g>
+<text x="0.0" y="304.0" font-size="12.0" fill="#191919" >xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms</text>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to QOTP: 46 ± 4 %, runs: 51 40 49 45 43 45</title><rect x="301.0" y="289.0" width="133.1" height="22.0" rx="3" fill="#eedcdc"/>
+<text x="367.6" y="304.0" font-size="12.0" fill="#191919" text-anchor="middle">46 ± 4</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to TCP CUBIC: 49 ± 4 %, runs: 48 50 55 45 44 48</title><rect x="436.1" y="289.0" width="133.1" height="22.0" rx="3" fill="#eee9e9"/>
+<text x="502.7" y="304.0" font-size="12.0" fill="#191919" text-anchor="middle">49 ± 4</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to TCP Reno: 53 ± 3 %, runs: 50 54 52 57 51 53</title><rect x="571.3" y="289.0" width="133.1" height="22.0" rx="3" fill="#e0e7ed"/>
+<text x="637.9" y="304.0" font-size="12.0" fill="#191919" text-anchor="middle">53 ± 3</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to TCP BBR: 0.90 ± 0.07 %, runs: 0.84 1.0 0.91 0.90 0.83 0.93</title><rect x="706.4" y="289.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="304.0" font-size="12.0" fill="#ffffff" text-anchor="middle">1 ± 0</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to quic-go (Reno): 63 ± 1 %, runs: 63 63 62 63 64 62</title><rect x="841.6" y="289.0" width="133.1" height="22.0" rx="3" fill="#aecaea"/>
+<text x="908.1" y="304.0" font-size="12.0" fill="#191919" text-anchor="middle">63 ± 1</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to quinn (CUBIC): 40 ± 4 %, runs: 35 39 43 46 36 40</title><rect x="976.7" y="289.0" width="133.1" height="22.0" rx="3" fill="#eec4c4"/>
+<text x="1043.3" y="304.0" font-size="12.0" fill="#191919" text-anchor="middle">40 ± 4</text>
+</g>
+<g><title>xb: 100 Mbit/s, 20 ms, delay varies by up to 20 ms, next to quiche (CUBIC): 30 ± 5 %, runs: 26 35 23 36 29 32</title><rect x="1111.9" y="289.0" width="133.1" height="22.0" rx="3" fill="#ed9b9b"/>
+<text x="1178.4" y="304.0" font-size="12.0" fill="#191919" text-anchor="middle">30 ± 5</text>
+</g>
+<text x="0.0" y="328.0" font-size="12.0" fill="#191919" >oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB</text>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to QOTP: 41 ± 2 %, runs: 40 41 42 41 44 40</title><rect x="301.0" y="313.0" width="133.1" height="22.0" rx="3" fill="#eecaca"/>
+<text x="367.6" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">41 ± 2</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to TCP CUBIC: 52 ± 6 %, runs: 59 46 51 58 45 55</title><rect x="436.1" y="313.0" width="133.1" height="22.0" rx="3" fill="#e3e8ee"/>
+<text x="502.7" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">52 ± 6</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to TCP Reno: 47 ± 3 %, runs: 50 43 46 44 49 49</title><rect x="571.3" y="313.0" width="133.1" height="22.0" rx="3" fill="#eee1e1"/>
+<text x="637.9" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">47 ± 3</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to TCP BBR: 1.4 ± 0.1 %, runs: 1.5 1.3 1.5 1.4 1.3 1.4</title><rect x="706.4" y="313.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="328.0" font-size="12.0" fill="#ffffff" text-anchor="middle">1 ± 0</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to quic-go (Reno): 45 ± 4 %, runs: 43 44 44 43 43 52</title><rect x="841.6" y="313.0" width="133.1" height="22.0" rx="3" fill="#eed8d8"/>
+<text x="908.1" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">45 ± 4</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to quinn (CUBIC): 65 ± 7 %, runs: 63 72 62 75 61 57</title><rect x="976.7" y="313.0" width="133.1" height="22.0" rx="3" fill="#a2c4e9"/>
+<text x="1043.3" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">65 ± 7</text>
+</g>
+<g><title>oa: 100 Mbit/s, 20 ms, policer, bucket 125 kB, next to quiche (CUBIC): 47 ± 6 %, runs: 51 49 43 42 41 55</title><rect x="1111.9" y="313.0" width="133.1" height="22.0" rx="3" fill="#eee1e1"/>
+<text x="1178.4" y="328.0" font-size="12.0" fill="#191919" text-anchor="middle">47 ± 6</text>
+</g>
+<text x="0.0" y="352.0" font-size="12.0" fill="#191919" >od: 100 Mbit/s, 100 ms, policer, bucket 625 kB</text>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to QOTP: 45 ± 8 %, runs: 46 56 37 54 41 39</title><rect x="301.0" y="337.0" width="133.1" height="22.0" rx="3" fill="#eedbdb"/>
+<text x="367.6" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">45 ± 8</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to TCP CUBIC: 40 ± 22 %, runs: 19 30 20 71 59 43</title><rect x="436.1" y="337.0" width="133.1" height="22.0" rx="3" fill="#eec5c5"/>
+<text x="502.7" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">40 ± 22</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to TCP Reno: 57 ± 19 %, runs: 57 80 43 45 40 80</title><rect x="571.3" y="337.0" width="133.1" height="22.0" rx="3" fill="#cadaec"/>
+<text x="637.9" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">57 ± 19</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to TCP BBR: 0.89 ± 0.15 %, runs: 0.76 1.0 0.77 1.0 1.0 0.76</title><rect x="706.4" y="337.0" width="133.1" height="22.0" rx="3" fill="#ec4647"/>
+<text x="773.0" y="352.0" font-size="12.0" fill="#ffffff" text-anchor="middle">1 ± 0</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to quic-go (Reno): 56 ± 5 %, runs: 53 47 57 62 56 57</title><rect x="841.6" y="337.0" width="133.1" height="22.0" rx="3" fill="#d3dfec"/>
+<text x="908.1" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">56 ± 5</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to quinn (CUBIC): 50 ± 7 %, runs: 52 58 39 46 53 50</title><rect x="976.7" y="337.0" width="133.1" height="22.0" rx="3" fill="#eeeded"/>
+<text x="1043.3" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">50 ± 7</text>
+</g>
+<g><title>od: 100 Mbit/s, 100 ms, policer, bucket 625 kB, next to quiche (CUBIC): 41 ± 12 %, runs: 29 61 46 39 38 30</title><rect x="1111.9" y="337.0" width="133.1" height="22.0" rx="3" fill="#eec7c7"/>
+<text x="1178.4" y="352.0" font-size="12.0" fill="#191919" text-anchor="middle">41 ± 12</text>
+</g>
+</g>
+</g>
+<text x="28.0" y="978.0" font-size="11.5" fill="#666666" >6 runs of each test, 60 s long; the first fifth of each run is left out. QOTP commit 0c3fab9, quic-go 0.62.0, quinn 0.11.12, quiche 0.30.2, Linux 7.3.11-arch1-2, 31 December 2026. Emulated links on one</text>
+<text x="28.0" y="994.0" font-size="11.5" fill="#666666" >machine (AMD Ryzen 7 8745HS w/ Radeon 780M Graphics, 8 cores), 4 at a time. Links: see links.go in experiments/compare.</text>
+</svg>

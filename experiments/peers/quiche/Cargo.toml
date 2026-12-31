@@ -1,0 +1,11 @@
+[package]
+name = "quiche-peer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+libc = "0.2"
+quiche = "=0.30.2"
+rcgen = "0.14"
+socket2 = "0.6"

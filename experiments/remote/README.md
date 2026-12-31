@@ -101,18 +101,16 @@ on the default route.
 ## Plotting
 
 `-json` writes the full result: every run, every phase, plus a progress sample
-every 100ms per flow. `plot.py` turns that into figures without needing the
+every 100ms per flow. `compare plot` turns that into graphs without needing the
 responder or the network again:
 
-    ./plot.py full.json plots/
+    go run ./compare plot full.json plots/      (in experiments/, on Linux)
 
-Five PNGs and a combined PDF: throughput per phase (median, bars spanning the
-run-to-run range), share of the bottleneck against an equal split, and rate
-over time for the solo and contended phases. The time-series band is min-max
-across runs, so a wide band means unstable rather than merely slow -- which is
-what distinguishes a protocol that stalls from one that is simply slower.
-
-Needs matplotlib (`pip install matplotlib`).
+Three SVG files, and PNG if `rsvg-convert` is installed: the rate per phase and
+the share of the bottleneck against an equal split, both with the single runs and
+the 95% confidence interval of their mean, and the rate over time. A wide band
+there means unstable rather than merely slow -- which is what distinguishes a
+protocol that stalls from one that is simply slower.
 
 ## Reading the result
 

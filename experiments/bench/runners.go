@@ -14,16 +14,33 @@ import (
 	quic "github.com/quic-go/quic-go"
 )
 
+// writeSize is how much an upload over TCP or QUIC writes at a time. Progress
+// is known only between writes, so on a slow link it has to be small: at
+// 1 Mbit/s shared by three, 256 kB take six seconds.
+const writeSize = 16 * 1024
+
 // =============================================================================
 // TCP
 // =============================================================================
 
-func runTCP(addr string, dir bench.Dir, size uint64, until time.Time, prog *atomic.Uint64) (time.Duration, error) {
-	c, err := net.DialTimeout("tcp", addr, dialTimeout)
+// tcpRunner is runTCP with a congestion control; empty is the kernel's default.
+func tcpRunner(congestion string) runFn {
+	d := net.Dialer{Timeout: dialTimeout}
+	if congestion != "" {
+		d.Control = setCongestion(congestion)
+	}
+	return func(addr string, dir bench.Dir, size uint64, until time.Time, prog *atomic.Uint64) (time.Duration, error) {
+		return runTCP(&d, addr, dir, size, until, prog)
+	}
+}
+
+func runTCP(d *net.Dialer, addr string, dir bench.Dir, size uint64, until time.Time, prog *atomic.Uint64) (time.Duration, error) {
+	c, err := d.Dial("tcp", addr)
 	if err != nil {
 		return 0, err
 	}
 	defer c.Close()
+	c.SetWriteDeadline(until)
 	tc, _ := c.(*net.TCPConn)
 
 	start := time.Now()
@@ -38,14 +55,14 @@ func runTCP(addr string, dir bench.Dir, size uint64, until time.Time, prog *atom
 		return time.Since(start), nil
 	}
 
-	filler := bench.Filler()
+	filler := bench.Filler()[:writeSize]
 	for sent := uint64(0); sent < size && !expired(until); {
 		n := uint64(len(filler))
 		if r := size - sent; r < n {
 			n = r
 		}
 		w, err := c.Write(filler[:n])
-		if err != nil {
+		if err != nil && !expired(until) {
 			return 0, err
 		}
 		sent += uint64(w)
@@ -90,6 +107,7 @@ func runQUIC(addr string, dir bench.Dir, size uint64, until time.Time, prog *ato
 		return 0, err
 	}
 	defer s.Close()
+	s.SetWriteDeadline(until)
 
 	start := time.Now()
 	if _, err := s.Write(bench.EncodeHeader(dir, size)); err != nil {
@@ -103,14 +121,14 @@ func runQUIC(addr string, dir bench.Dir, size uint64, until time.Time, prog *ato
 		return time.Since(start), nil
 	}
 
-	filler := bench.Filler()
+	filler := bench.Filler()[:writeSize]
 	for sent := uint64(0); sent < size && !expired(until); {
 		n := uint64(len(filler))
 		if r := size - sent; r < n {
 			n = r
 		}
 		w, err := s.Write(filler[:n])
-		if err != nil {
+		if err != nil && !expired(until) {
 			return 0, err
 		}
 		sent += uint64(w)

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -41,32 +42,49 @@ func currentReport() bench.ServerReport {
 		ReceivedBytes: map[string]uint64{},
 		SessionSecs:   time.Since(serverStartTime).Seconds(),
 	}
-	for _, p := range bench.Protocols {
-		r.ReceivedBytes[p] = received[p].Load()
+	for p, n := range received {
+		r.ReceivedBytes[p] = n.Load()
 	}
 	c := bench.ReadCPU()
 	r.CPUBusy, r.CPUTotal, r.CPUKnown = c.Busy, c.Total, c.OK
 	return r
 }
 
-var received = map[string]*atomic.Uint64{
-	"qotp": {}, "tcp": {}, "quic": {},
-}
+// received has an entry for each protocol that is served here
+var received = map[string]*atomic.Uint64{}
 
-// serve runs the responder side until interrupted.
-func serve(addrStr string, base int) {
-	addr, b := &addrStr, &base
+// serve runs the responder side of protos until interrupted. QOTP is always
+// one of them: the client asks for the report over it.
+func serve(addr string, base int, protos []string) {
+	if !slices.Contains(protos, "qotp") {
+		protos = append([]string{"qotp"}, protos...)
+	}
+	for _, p := range protos {
+		received[p] = &atomic.Uint64{}
+	}
 	serverStartTime = time.Now()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	tcpLn := serveTCP(fmt.Sprintf("%s:%d", *addr, bench.Port(*b, "tcp")))
-	quicLn, udpConn := serveQUIC(ctx, fmt.Sprintf("%s:%d", *addr, bench.Port(*b, "quic")))
-	qotpLn := serveQOTP(ctx, fmt.Sprintf("%s:%d", *addr, bench.Port(*b, "qotp")))
-
-	fmt.Printf("READY qotp=:%d tcp=:%d quic=:%d\n",
-		bench.Port(*b, "qotp"), bench.Port(*b, "tcp"), bench.Port(*b, "quic"))
+	ready := "READY"
+	for _, p := range protos {
+		at := fmt.Sprintf("%s:%d", addr, bench.Port(base, p))
+		switch bench.Kind(p) {
+		case "qotp":
+			defer serveQOTP(ctx, at, p).Close()
+		case "quic":
+			quicLn, udpConn := serveQUIC(ctx, at)
+			defer udpConn.Close()
+			defer quicLn.Close()
+		case "peer":
+			servePeer(ctx, p, at)
+		default:
+			defer serveTCP(at, p).Close()
+		}
+		ready += fmt.Sprintf(" %s=:%d", p, bench.Port(base, p))
+	}
+	fmt.Println(ready)
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
@@ -74,21 +92,18 @@ func serve(addrStr string, base int) {
 	cancel()
 
 	fmt.Println("\nreceived (upload direction, server side):")
-	for _, p := range bench.Protocols {
-		fmt.Printf("  %-5s %8.1f MB\n", p, float64(received[p].Load())/1e6)
+	for _, p := range protos {
+		if bench.Kind(p) != "peer" { // these count for themselves
+			fmt.Printf("  %-7s %8.1f MB\n", p, float64(received[p].Load())/1e6)
+		}
 	}
-
-	tcpLn.Close()
-	quicLn.Close()
-	udpConn.Close()
-	qotpLn.Close()
 }
 
 // =============================================================================
 // TCP
 // =============================================================================
 
-func serveTCP(addr string) net.Listener {
+func serveTCP(addr, proto string) net.Listener {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		die("tcp listen: %v", err)
@@ -101,8 +116,8 @@ func serveTCP(addr string) net.Listener {
 			}
 			go func() {
 				defer c.Close()
-				if err := serveStream(c, "tcp"); err != nil && !isClosed(err) {
-					log.Printf("tcp: %v", err)
+				if err := serveStream(c, proto); err != nil && !isClosed(err) {
+					log.Printf("%s: %v", proto, err)
 				}
 			}()
 		}
@@ -212,6 +227,7 @@ type qotpSession struct {
 	got     uint64
 	sent    uint64
 	acked   bool
+	counter *atomic.Uint64 // see received
 	filler  []byte
 	reply   []byte // the responder's report, when dir is Report
 
@@ -219,7 +235,7 @@ type qotpSession struct {
 	lastProgress time.Time
 }
 
-func serveQOTP(ctx context.Context, addr string) *qotp.Listener {
+func serveQOTP(ctx context.Context, addr, proto string) *qotp.Listener {
 	ln, err := qotp.Listen(qotp.WithListenAddr(addr))
 	if err != nil {
 		die("qotp listen: %v", err)
@@ -230,7 +246,7 @@ func serveQOTP(ctx context.Context, addr string) *qotp.Listener {
 			if s != nil {
 				sess := sessions[s]
 				if sess == nil {
-					sess = &qotpSession{filler: bench.Filler()}
+					sess = &qotpSession{filler: bench.Filler(), counter: received[proto]}
 					sessions[s] = sess
 				}
 				data, err := s.Read()
@@ -289,7 +305,7 @@ func (s *qotpSession) feed(data []byte) {
 	}
 	if s.dir == bench.Upload && len(data) > 0 {
 		s.got += uint64(len(data))
-		received["qotp"].Add(uint64(len(data)))
+		s.counter.Add(uint64(len(data)))
 	}
 }
 

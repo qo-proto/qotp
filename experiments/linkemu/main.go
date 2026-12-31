@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/qo-proto/qotp/experiments/internal/bench"
 )
 
 type pkt struct {
@@ -253,7 +255,7 @@ func main() {
 	flag.IntVar(&mtu, "mtu", 0, "drop IP packets larger than this, silently (no ICMP)")
 	flag.IntVar(&mtu2, "mtu2", 0, "from -mtu-at on, drop IP packets larger than this instead")
 	flag.DurationVar(&mtuAt, "mtu-at", 10*time.Second, "see -mtu2")
-	revRate := flag.Float64("rev-rate", 0, "Mbit/s of the a->b direction if not -rate (run.sh: server to client, an upload's ACK path)")
+	revRate := flag.Float64("rev-rate", 0, "Mbit/s of the a->b direction if not -rate (server to client, an upload's ACK path)")
 	revLimit := flag.Int("rev-limit", 0, "queue bytes of the a->b direction if not -limit")
 	revLoss := flag.Float64("rev-loss", -1, "loss of the a->b direction if not -loss")
 	flag.DurationVar(&delay2, "delay2", 0, "alternate the one-way delay between -delay and this every -dperiod (route change)")
@@ -286,7 +288,7 @@ func main() {
 		rlo = *revLoss
 	}
 	if qts > 0 {
-		// queueing delay of the b->a direction (run.sh: the upload's data) every -qts
+		// queueing delay of the b->a direction (the upload's data) every -qts
 		go func() {
 			for range time.Tick(qts) {
 				d := time.Duration(s2.lastNano.Load() - time.Now().UnixNano())
@@ -309,9 +311,7 @@ func main() {
 	}
 	dropMu.Lock()
 	for p, f := range flows {
-		if f.n > 1000 {
-			fmt.Printf("FLOW %d pkts=%d avgLen=%d backToBack=%.1f%% inBurst3=%.1f%%\n", p, f.n, f.bytes/f.n, 100*float64(f.b2b)/float64(f.n), 100*float64(f.b3)/float64(f.n))
-		}
+		fmt.Printf("FLOW %d pkts=%d avgLen=%d backToBack=%.1f%% inBurst3=%.1f%%\n", p, f.n, f.bytes/f.n, 100*float64(f.b2b)/float64(f.n), 100*float64(f.b3)/float64(f.n))
 	}
 	for _, d := range drops {
 		fmt.Printf("DROP %.4f %d\n", d.t, d.port)
@@ -336,7 +336,6 @@ var (
 	t0     = time.Now()
 )
 
-// noteDrop records which benchmark flow (by its port in 9000..9002) lost a packet
 type flowStat struct {
 	n, bytes, b2b, b3 int64
 	last              time.Time
@@ -380,28 +379,25 @@ func portOf(b []byte) int {
 	ihl := int(b[14]&15) * 4
 	sp := int(b[14+ihl])<<8 | int(b[14+ihl+1])
 	dp := int(b[14+ihl+2])<<8 | int(b[14+ihl+3])
-	if dp >= 9000 && dp <= 9002 {
+	if isBenchPort(dp) {
 		return dp
 	}
-	if sp >= 9000 && sp <= 9002 {
+	if isBenchPort(sp) {
 		return sp
 	}
 	return 0
 }
 
+// isBenchPort: each protocol of qotp-bench has a port of its own
+func isBenchPort(p int) bool {
+	return p >= bench.DefaultPortBase && p < bench.DefaultPortBase+len(bench.All)
+}
+
+// noteDrop records which benchmark flow (by its port) lost a packet
 func noteDrop(b []byte, now time.Time) {
-	if len(b) < 38 || b[12] != 8 || b[13] != 0 {
+	port := portOf(b)
+	if port == 0 {
 		return
-	}
-	ihl := int(b[14]&15) * 4
-	if len(b) < 14+ihl+4 {
-		return
-	}
-	sp := int(b[14+ihl])<<8 | int(b[14+ihl+1])
-	dp := int(b[14+ihl+2])<<8 | int(b[14+ihl+3])
-	port := sp
-	if dp >= 9000 && dp <= 9002 {
-		port = dp
 	}
 	dropMu.Lock()
 	drops = append(drops, dropRec{now.Sub(t0).Seconds(), port})

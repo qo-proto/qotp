@@ -44,29 +44,29 @@ func resolveHost(h string) (string, error) {
 func preflight(addr string) {
 	var bad []string
 	blocked := false
-	for _, p := range bench.Protocols {
+	for _, p := range activeProtocols {
 		if err := probe(p, target(addr, p)); err != nil {
 			bad = append(bad, p)
 			if looksBlocked(err) {
 				blocked = true
 			}
-			fmt.Fprintf(os.Stderr, "  %-5s %-22s UNREACHABLE: %v\n", p, transportOf(p), err)
+			fmt.Fprintf(os.Stderr, "  %-7s %-22s UNREACHABLE: %v\n", p, transportOf(p), err)
 		} else {
-			fmt.Fprintf(os.Stderr, "  %-5s %-22s ok\n", p, transportOf(p))
+			fmt.Fprintf(os.Stderr, "  %-7s %-22s ok\n", p, transportOf(p))
 		}
 	}
 	if len(bad) == 0 {
 		return
 	}
 
-	fmt.Fprintf(os.Stderr, "\n%d of 3 transports failed against %s.\n", len(bad), addr)
+	fmt.Fprintf(os.Stderr, "\n%d of %d transports failed against %s.\n", len(bad), len(activeProtocols), addr)
 	if !blocked {
 		// Timeouts and refusals point at a firewall; anything else does not,
 		// and printing firewall advice for it just sends you the wrong way.
 		die("preflight failed")
 	}
-	fmt.Fprintf(os.Stderr, "The responder needs three ports open, and two protocols:\n")
-	for _, p := range bench.Protocols {
+	fmt.Fprintf(os.Stderr, "The responder needs these ports open:\n")
+	for _, p := range activeProtocols {
 		fmt.Fprintf(os.Stderr, "  %s\n", transportOf(p))
 	}
 	fmt.Fprintf(os.Stderr, "\nCheck on the responder that it is both listening and allowed.\n")
@@ -77,9 +77,9 @@ func preflight(addr string) {
 	fmt.Fprintf(os.Stderr, "  sudo ufw status | grep -E '%d|%d|%d'\n\n",
 		bench.Port(portBase, "qotp"), bench.Port(portBase, "tcp"), bench.Port(portBase, "quic"))
 	fmt.Fprintf(os.Stderr, "On the responder:\n")
-	for _, p := range bench.Protocols {
+	for _, p := range activeProtocols {
 		proto, port := "udp", bench.Port(portBase, p)
-		if p == "tcp" {
+		if bench.Kind(p) == "tcp" {
 			proto = "tcp"
 		}
 		fmt.Fprintf(os.Stderr, "  sudo ufw allow %d/%s\n", port, proto)
@@ -91,7 +91,7 @@ func preflight(addr string) {
 
 func transportOf(proto string) string {
 	t := "UDP"
-	if proto == "tcp" {
+	if bench.Kind(proto) == "tcp" {
 		t = "TCP"
 	}
 	return fmt.Sprintf("%s %d", t, bench.Port(portBase, proto))
@@ -115,7 +115,9 @@ func looksBlocked(err error) bool {
 // probe reaches the responder the same way the measurement will, so it fails
 // for the same reasons rather than a proxy for them.
 func probe(proto, addr string) error {
-	switch proto {
+	switch bench.Kind(proto) {
+	case "peer":
+		return nil // runs only on one machine, where no firewall is in the way
 	case "tcp":
 		c, err := net.DialTimeout("tcp", addr, probeTimeout)
 		if err != nil {

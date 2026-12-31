@@ -41,10 +41,17 @@ func runTimeout() time.Duration {
 
 type runFn func(addr string, dir bench.Dir, size uint64, until time.Time, prog *atomic.Uint64) (time.Duration, error)
 
-var runners = map[string]runFn{
-	"qotp": runQOTP,
-	"tcp":  runTCP,
-	"quic": runQUIC,
+func runnerOf(proto string) runFn {
+	switch bench.Kind(proto) {
+	case "qotp":
+		return runQOTP
+	case "quic":
+		return runQUIC
+	case "peer":
+		return peerRunner(proto)
+	default:
+		return tcpRunner(bench.Congestion(proto))
+	}
 }
 
 var (
@@ -158,7 +165,7 @@ func runClient(cfg config) {
 			continue // a single protocol has nothing to compete with
 		}
 		for _, dir := range dirs {
-			fmt.Fprintf(os.Stderr, "run %d/%d  parallel %-8s qotp+tcp+quic ...\n", r, cfg.runs, dir)
+			fmt.Fprintf(os.Stderr, "run %d/%d  parallel %-8s %s ...\n", r, cfg.runs, dir, strings.Join(protos, "+"))
 			outs, ss := runParallel(*addr, dir, size, r)
 			mark = attachServerCPU(cfg.addr, mark, outs)
 			all = append(all, outs...)
@@ -232,7 +239,7 @@ func runSolo(proto, addr string, dir bench.Dir, size uint64, run int) ([]outcome
 	return runGroup([]string{proto}, addr, dir, size, "solo", run)
 }
 
-// runParallel starts all three at the same instant, so the shares are measured
+// runParallel starts them all at the same instant, so the shares are measured
 // while they are actually competing.
 func runParallel(addr string, dir bench.Dir, size uint64, run int) ([]outcome, []sample) {
 	return runGroup(activeProtocols, addr, dir, size, "parallel", run)
@@ -261,7 +268,7 @@ func runGroup(protos []string, addr string, dir bench.Dir, size uint64, mode str
 		go func(i int, p string) {
 			defer wg.Done()
 			<-start
-			dur, err := runners[p](target(addr, p), dir, size, stopAt, progs[p])
+			dur, err := runnerOf(p)(target(addr, p), dir, size, stopAt, progs[p])
 			outs[i] = outcome{run: run, proto: p, dir: dir, mode: mode, dur: dur, err: err}
 			done <- struct{}{}
 		}(i, p)
@@ -387,7 +394,7 @@ func report(all []outcome, sizeMB, runs int, srv *bench.ServerReport) {
 			if mode == "parallel" {
 				flows = len(activeProtocols)
 			}
-			fmt.Printf("  %-5s %10s %-16s %8s %8s %s\n", "proto", "Mbps", "[min-max]", "share", "vs solo", "cpu (here / responder)")
+			fmt.Printf("  %-7s %10s %-16s %8s %8s %s\n", "proto", "Mbps", "[min-max]", "share", "vs solo", "cpu (here / responder)")
 
 			var meds []float64
 			for _, p := range activeProtocols {
@@ -401,7 +408,7 @@ func report(all []outcome, sizeMB, runs int, srv *bench.ServerReport) {
 
 			for i, p := range activeProtocols {
 				if e := firstErr(rows, p); e != nil {
-					fmt.Printf("  %-5s  FAILED: %v\n", p, e)
+					fmt.Printf("  %-7s  FAILED: %v\n", p, e)
 					continue
 				}
 				_, lo, hi := stats(rates(all, mode, dir, p))
@@ -412,7 +419,7 @@ func report(all []outcome, sizeMB, runs int, srv *bench.ServerReport) {
 						vsSolo = fmt.Sprintf("%.0f%%", 100*meds[i]/sm)
 					}
 				}
-				fmt.Printf("  %-5s %10.1f %-16s %8s %8s %s\n", p, meds[i],
+				fmt.Printf("  %-7s %10.1f %-16s %8s %8s %s\n", p, meds[i],
 					fmt.Sprintf("[%.1f-%.1f]", lo, hi), share, vsSolo, cpuCol(rows, p))
 			}
 
@@ -431,7 +438,7 @@ func report(all []outcome, sizeMB, runs int, srv *bench.ServerReport) {
 	if srv != nil {
 		fmt.Printf("\n== responder ==\n")
 		for _, p := range activeProtocols {
-			fmt.Printf("  %-5s received %8.1f MB\n", p, float64(srv.ReceivedBytes[p])/1e6)
+			fmt.Printf("  %-7s received %8.1f MB\n", p, float64(srv.ReceivedBytes[p])/1e6)
 		}
 		fmt.Printf("  over %.0fs of this run, %d cores\n", srv.SessionSecs, srv.NumCPU)
 	}
