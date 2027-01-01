@@ -33,6 +33,11 @@ What `run.sh` measures, each test six times:
 
 Good to know:
 
+- After a change to QOTP alone, `./run.sh measure NAME -only qotp` repeats the
+  978 runs with QOTP (about 4 hours with 8 cores), and `./run.sh take NAME FROM`
+  takes the others from the earlier measurement `FROM`. The graphs and the entry
+  say so. To find problems early, measure one round first (`-runs 1`, 40
+  minutes), then go on with more.
 - Error bars are 95% confidence intervals of the mean (Student's t).
 - One link per two physical cores is measured at a time. More changes the
   results: on a link with a tiny buffer, QOTP's share next to TCP and QUIC went

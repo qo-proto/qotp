@@ -172,6 +172,46 @@ func TestRecord(t *testing.T) {
 	}
 }
 
+// After a change to QOTP, the runs without it are taken from before
+func TestTake(t *testing.T) {
+	from, root := filepath.Join(t.TempDir(), "baseline"), t.TempDir()
+	put := func(dir, test, text string) {
+		dir = filepath.Join(dir, test, "a", "1")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "result.json"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []string{"cubic", "cubic+quinn", "qotp", "qotp+cubic"} {
+		put(from, test, "old")
+	}
+	put(root, "qotp", "new")
+	put(root, "cubic", "new")
+	setup{Date: "1 May", Commit: "aaa", Kernel: "7"}.write(from)
+	setup{Date: "2 May", Commit: "bbb", Kernel: "7"}.write(root)
+
+	take(from, root)
+	for test, want := range map[string]string{"cubic": "new", "cubic+quinn": "old", "qotp": "new", "qotp+cubic": ""} {
+		b, _ := os.ReadFile(filepath.Join(root, test, "a", "1", "result.json"))
+		if string(b) != want {
+			t.Errorf("%s: %q, want %q", test, b, want)
+		}
+	}
+	s := readSetup(root)
+	if s.Taken != "baseline, 1 May" || s.Commit != "bbb" {
+		t.Errorf("setup: %+v", s)
+	}
+	rs := results{setup: s}
+	if text := rs.footer("60 s", ""); !strings.Contains(text, "(tests without QOTP: taken from baseline, 1 May)") {
+		t.Error(text)
+	}
+	if text := rs.entry("x", "x", "", nil); !strings.Contains(text, "| Not repeated | the tests without QOTP, taken from baseline, 1 May |") {
+		t.Error(text)
+	}
+}
+
 // madeUp are results of six rounds that nobody measured
 func madeUp() results {
 	rng := rand.New(rand.NewSource(1))

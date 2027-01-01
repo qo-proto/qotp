@@ -9,6 +9,8 @@
 #   ./run.sh setup           build the programs and say what is missing
 #   ./run.sh measure NAME    the tests. Finished runs are skipped, so it can be stopped and started again.
 #                            Options after the name: -runs 6, -parallel N, -only "qotp+bbr on od", -list
+#   ./run.sh take NAME FROM  after a change to QOTP alone: measure with -only qotp, and take the other tests from
+#                            the measurement FROM
 #   ./run.sh graphs NAME     graphs and tables of what has been measured so far, in results/NAME
 #   ./run.sh record NAME     the entry in ../Experiments.md, with its graphs in records/NAME
 #
@@ -86,7 +88,7 @@ setup() {
 
 command=${1:-} name=${2:-}
 case $command in
-  all | measure | graphs | record) [ -n "$name" ] || { echo "a name is missing: ./run.sh $command NAME"; exit 1; } && shift 2 ;;
+  all | measure | take | graphs | record) [ -n "$name" ] || { echo "a name is missing: ./run.sh $command NAME"; exit 1; } && shift 2 ;;
 esac
 compare=$WORK/bin/compare
 case $command in
@@ -103,6 +105,7 @@ case $command in
     ;;
   setup) setup ;;
   measure) "$compare" measure "$@" "results/$name" ;;
+  take) "$compare" take "results/${1:?the earlier measurement is missing: ./run.sh take NAME FROM}" "results/$name" ;;
   graphs) "$compare" graphs "results/$name" ;;
   record) "$compare" record "results/$name" "$name" .. ;;
   *) sed -n '2,/^set /{/^#/s/^# \{0,1\}//p}' run.sh; exit 1 ;;

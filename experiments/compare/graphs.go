@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -35,10 +34,7 @@ func (rs results) share(flows []string, link, of string) stat {
 }
 
 func loadAll(root string) results {
-	rs := results{runs: map[string][]result{}}
-	if b, err := os.ReadFile(filepath.Join(root, "setup.json")); err != nil || json.Unmarshal(b, &rs.setup) != nil {
-		die("%s has no setup.json: nothing measured yet", root)
-	}
+	rs := results{setup: readSetup(root), runs: map[string][]result{}}
 	jobs := slices.DeleteFunc(plan(99), func(j job) bool {
 		_, err := os.Stat(filepath.Join(j.dir(root), "result.json"))
 		return err != nil
@@ -81,8 +77,12 @@ func (rs results) footer(length, more string) string {
 	if rs.most == 1 {
 		runs = "run"
 	}
-	return fmt.Sprintf("%d %s of each test, %s long%s. QOTP commit %s, %s, Linux %s, %s. Emulated links on one machine (%s, %d cores), %d at a time. Links: see links.go in experiments/compare.",
-		rs.most, runs, length, more, s.code(), versions, s.Kernel, s.Date, s.CPU, s.Cores, s.Parallel)
+	taken := ""
+	if s.Taken != "" {
+		taken = " (tests without QOTP: taken from " + s.Taken + ")"
+	}
+	return fmt.Sprintf("%d %s of each test, %s long%s. QOTP commit %s, %s, Linux %s, %s%s. Emulated links on one machine (%s, %d cores), %d at a time. Links: see links.go in experiments/compare.",
+		rs.most, runs, length, more, s.code(), versions, s.Kernel, s.Date, taken, s.CPU, s.Cores, s.Parallel)
 }
 
 const howToRead = " Large dot: mean of the runs. Bar: 95% confidence interval of the mean. Small dots: the single runs. Number: the mean."

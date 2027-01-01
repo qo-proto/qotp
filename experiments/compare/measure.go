@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -85,6 +86,8 @@ type setup struct {
 	Cores, Parallel               int
 	Changed                       bool // QOTP was not as in the commit
 	Seconds                       int  `json:",omitempty"` // length of all runs, if not as planned
+	// Taken says where the runs without QOTP are from, if not measured with the others (see take)
+	Taken string `json:",omitempty"`
 }
 
 func (s setup) code() string {
@@ -97,8 +100,7 @@ func (s setup) code() string {
 // writeSetup keeps what is there: a measurement that goes on later is still one
 // of the commit it was started with
 func writeSetup(root string, parallel, seconds int) {
-	path := filepath.Join(root, "setup.json")
-	if _, err := os.Stat(path); err == nil {
+	if _, err := os.Stat(filepath.Join(root, "setup.json")); err == nil {
 		return
 	}
 	output := func(name string, args ...string) string {
@@ -111,8 +113,48 @@ func writeSetup(root string, parallel, seconds int) {
 		Kernel:  output("uname", "-r"), CPU: cpuModel(), Go: runtime.Version(),
 		Cores: physicalCores(), Parallel: parallel, Seconds: seconds,
 	}
+	s.write(root)
+}
+
+// take copies the runs without QOTP from an earlier measurement: after a change
+// to QOTP they would only be repeated. The machine and the kernel have to be
+// the same.
+func take(from, root string) {
+	old, s := readSetup(from), readSetup(root)
+	if old.Kernel != s.Kernel || old.CPU != s.CPU || old.Parallel != s.Parallel || old.Seconds != s.Seconds {
+		die("%s was measured in another way than %s: see setup.json in both", from, root)
+	}
+	n := 0
+	for _, j := range plan(99) {
+		if slices.Contains(j.flows, "qotp") {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(j.dir(from), "result.json")); err != nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(j.dir(root), "result.json")); err == nil {
+			continue // has its own
+		}
+		if err := os.CopyFS(j.dir(root), os.DirFS(j.dir(from))); err != nil {
+			die("%v", err)
+		}
+		n++
+	}
+	s.Taken = fmt.Sprintf("%s, %s", filepath.Base(from), old.Date)
+	s.write(root)
+	fmt.Printf("took %d runs from %s\n", n, from)
+}
+
+func readSetup(root string) (s setup) {
+	if b, err := os.ReadFile(filepath.Join(root, "setup.json")); err != nil || json.Unmarshal(b, &s) != nil {
+		die("%s has no setup.json: nothing measured yet", root)
+	}
+	return s
+}
+
+func (s setup) write(root string) {
 	b, _ := json.MarshalIndent(s, "", "  ")
-	if err := os.WriteFile(path, append(b, '\n'), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "setup.json"), append(b, '\n'), 0o644); err != nil {
 		die("%v", err)
 	}
 }

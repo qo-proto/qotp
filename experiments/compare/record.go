@@ -82,6 +82,9 @@ func (rs results) entry(name, kept, changes string, charts []chart) string {
 	add("| Changes | %s |", changes)
 	add("| Compared with | TCP CUBIC, Reno and BBR of Linux %s; %s |", s.Kernel, versions)
 	add("| Tests | each stack alone on %d links; QOTP and TCP CUBIC next to every stack, three flows and all seven at once on %d links; %d runs each |", len(allLinks()), len(shared), rs.most)
+	if s.Taken != "" {
+		add("| Not repeated | the tests without QOTP, taken from %s |", s.Taken)
+	}
 	add("| Machine | %s, %d cores, %d links at a time |", s.CPU, s.Cores, s.Parallel)
 	add("| Check | %s |", rs.health())
 	add("\n### Graphs\n\nAll numbers: [report](%s/report.md). Graphs, each with its description:\n", filepath.ToSlash(kept))

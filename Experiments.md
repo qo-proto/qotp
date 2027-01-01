@@ -5,6 +5,83 @@ name, and says which commit was measured and what changed in QOTP since the one
 before. All come from [experiments/run.sh](experiments/run.sh); what it measures
 and how is in [experiments/README.md](experiments/README.md).
 
+## lowest-rtt
+
+| | |
+|---|---|
+| Date | 31 December 2026 |
+| Commit | `08b9cfd` |
+| Changes | since baseline: `08b9cfd` Queued packets counted from the lowest round trip: a flow no longer ignores its own queue |
+| Compared with | TCP CUBIC, Reno and BBR of Linux 7.3.11-arch1-2; quic-go 0.62.0, quinn 0.11.12, quiche 0.30.2 |
+| Tests | each stack alone on 23 links; QOTP and TCP CUBIC next to every stack, three flows and all seven at once on 14 links; 6 runs each |
+| Not repeated | the tests without QOTP, taken from baseline, 31 December 2026 |
+| Machine | AMD Ryzen 7 8745HS w/ Radeon 780M Graphics, 8 cores, 4 links at a time |
+| Check | 2310 runs. Packets the emulator was too slow for: 0 (must be 0). CPU: at most 9.2 of 16 threads busy. |
+
+### Findings
+
+The letters name the links, see the table in the
+[report](experiments/records/lowest-rtt/report.md). "Before" is
+[baseline](#baseline).
+
+**The change does what it was made for.** On the slow link with a small buffer
+(lb, 1 Mbit/s), QOTP no longer takes its own standing queue for a short one. Its
+share, 50% is fair:
+
+| Next to | Before | Now | Packets QOTP loses in 60 s |
+|---|---|---|---|
+| TCP CUBIC | 72 ± 4% | 54 ± 3% | 236 → 95 |
+| TCP Reno | 70 ± 2% | 59 ± 4% | 220 → 109 |
+| quinn | 59 ± 4% | 49 ± 3% | 164 → 80 |
+
+Next to TCP CUBIC, QOTP now has 41 to 59% on all 14 links, before 43 to 72%.
+
+**What else changed**, beyond the confidence intervals of both:
+
+- c (10 Mbit/s), three flows: 36 → 31% next to TCP CUBIC and quic-go, 38 → 32%
+  next to TCP CUBIC and quinn. 33% is fair.
+- The cost: next to quiche on c 39 → 30%, where 50% would be fair, and next to BBR
+  one or two points less on f and fa. After a change to a longer path, the added
+  delay counts as queue: 61 instead of 64 Mbit/s where the path changes between
+  20 and 60 ms (three runs each, not one of the links here).
+
+With 163 tests and six runs each, a few such differences come by chance. Alone,
+QOTP is as fast as before within the error bars on all 23 links. xl looked slower
+(52 → 47 Mbit/s), but in 12 more runs of each side by side the new code had 51 and
+the old 47.
+
+**Still weak**, as before:
+
+- **Changing rates (xl, xm):** 47 and 89 Mbit/s alone, BBR 65 and 171.
+- **Policer with a large bucket (od):** 49% of three flows instead of 33%.
+- **Losses:** alone on the 15 links without random loss, QOTP loses more packets
+  than TCP CUBIC on all, for example 2.6% on h (TCP CUBIC 0.1%).
+
+**Tried and dropped:** the median of the last three loss tests, instead of the
+average of all, against the weak point od. It gave 31% of three flows there, but
+next to BBR on the other policer (oa) the share of QOTP fell from 50 to 5%. Four
+variants did not get both, see
+[Tuning.md](Tuning.md#loss-without-a-queue-the-loss-test).
+
+### Graphs
+
+All numbers: [report](experiments/records/lowest-rtt/report.md). Graphs, each with its description:
+
+- [One flow alone: how much of the link it uses](experiments/records/lowest-rtt/graphs/1-alone-rate.svg)
+- [One flow alone: how long it makes the others wait](experiments/records/lowest-rtt/graphs/2-alone-queue.svg)
+- [One flow alone: how many packets it loses by sending too fast](experiments/records/lowest-rtt/graphs/3-alone-loss.svg)
+- [Two flows at once: overview](experiments/records/lowest-rtt/graphs/4-pairs-overview.svg)
+- [Two flows at once: what QOTP and TCP CUBIC get next to each stack](experiments/records/lowest-rtt/graphs/5-pairs.svg)
+- [Three flows at once: QOTP, TCP CUBIC and quic-go](experiments/records/lowest-rtt/graphs/6-three-flows-quic-go.svg)
+- [Three flows at once, over time: QOTP, TCP CUBIC and quic-go](experiments/records/lowest-rtt/graphs/7-three-flows-quic-go-over-time.svg)
+- [Three flows at once: QOTP, TCP CUBIC and quinn](experiments/records/lowest-rtt/graphs/8-three-flows-quinn.svg)
+- [Three flows at once, over time: QOTP, TCP CUBIC and quinn](experiments/records/lowest-rtt/graphs/9-three-flows-quinn-over-time.svg)
+- [All seven stacks at once](experiments/records/lowest-rtt/graphs/10-all-seven.svg)
+
+![One flow alone: how much of the link it uses](experiments/records/lowest-rtt/graphs/1-alone-rate.svg)
+
+![Two flows at once: overview](experiments/records/lowest-rtt/graphs/4-pairs-overview.svg)
+
 ## baseline
 
 | | |

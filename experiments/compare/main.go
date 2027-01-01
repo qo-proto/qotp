@@ -3,6 +3,7 @@
 // machine, and draws the results. ../run.sh builds and calls it.
 //
 //	compare measure [-runs 6] [-parallel N] [-only TEXT] [-list] DIR
+//	compare take FROM DIR           the runs without QOTP from an earlier measurement, instead of repeating them
 //	compare graphs DIR              DIR/graphs/*.svg, *.png and DIR/report.md
 //	compare record DIR NAME ROOT    an entry NAME in ROOT/Experiments.md, graphs in ROOT/experiments/records/NAME
 //	compare plot RESULT.json DIR    graphs of one qotp-bench result, see ../remote
@@ -27,12 +28,17 @@ func die(format string, a ...any) {
 
 func main() {
 	if len(os.Args) < 2 {
-		die("usage: compare measure | graphs | record | plot, see main.go")
+		die("usage: compare measure | take | graphs | record | plot, see main.go")
 	}
 	args := os.Args[2:]
 	switch os.Args[1] {
 	case "measure":
 		measure(args)
+	case "take":
+		if len(args) != 2 {
+			die("usage: compare take FROM DIR")
+		}
+		take(args[0], args[1])
 	case "graphs":
 		if len(args) != 1 {
 			die("usage: compare graphs DIR")

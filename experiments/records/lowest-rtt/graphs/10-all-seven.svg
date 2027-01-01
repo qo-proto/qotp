@@ -1,0 +1,1554 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1302 1018" width="1302" height="1018" font-family="Noto Sans, Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="28.0" y="42.0" font-size="20.0" fill="#191919" font-weight="600">All seven stacks at once</text>
+<text x="28.0" y="66.0" font-size="13.0" fill="#666666" >All start together and upload over the same link. Share: what a flow delivered, in percent of what all of them delivered. The same share for all is fair. Large dot: mean of the runs.</text>
+<text x="28.0" y="84.0" font-size="13.0" fill="#666666" >Bar: 95% confidence interval of the mean. Small dots: the single runs. Number: the mean.</text>
+<circle cx="36.0" cy="104.0" r="5" fill="#257de0"/>
+<text x="52.0" y="108.0" font-size="13.0" fill="#191919" >QOTP</text>
+<circle cx="111.6" cy="104.0" r="5" fill="#8a8a8a"/>
+<text x="127.6" y="108.0" font-size="13.0" fill="#191919" >the others</text>
+<line x1="223.6" y1="104.0" x2="241.6" y2="104.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="247.6" y="108.0" font-size="13.0" fill="#191919" >fair share: 14%</text>
+<g transform="translate(28.0 130.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">c: 10 Mbit/s, 20 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >buffer 30 kB (1.2 BDP)</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>c: 10 Mbit/s, 20 ms, QOTP: 3.8 ± 0.5 %, runs: 3.1 3.9 4.4 3.6 3.5 4.0</title>
+<circle cx="102.9" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="104.2" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="105.1" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="103.8" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="103.7" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="104.4" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="103.2" y1="8.5" x2="104.8" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="103.2" y1="5.5" x2="103.2" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="104.8" y1="5.5" x2="104.8" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="104.0" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">3.8</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>c: 10 Mbit/s, 20 ms, TCP CUBIC: 5.4 ± 0.3 %, runs: 5.6 5.7 5.5 5.3 5.6 5.0</title>
+<circle cx="106.9" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.1" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.8" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.6" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.9" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.0" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="106.3" y1="25.5" x2="107.1" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="106.3" y1="22.5" x2="106.3" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="107.1" y1="22.5" x2="107.1" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="106.7" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">5.4</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>c: 10 Mbit/s, 20 ms, TCP Reno: 6.4 ± 0.3 %, runs: 6.4 6.9 6.3 5.9 6.5 6.1</title>
+<circle cx="108.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="109.0" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.1" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.5" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.4" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.8" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="107.6" y1="42.5" x2="108.7" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="107.6" y1="39.5" x2="107.6" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="108.7" y1="39.5" x2="108.7" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="108.2" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">6.4</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>c: 10 Mbit/s, 20 ms, TCP BBR: 54 ± 1 %, runs: 54 51 54 55 53 55</title>
+<circle cx="184.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="179.9" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="184.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="185.8" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="183.5" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="186.1" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="181.7" y1="59.5" x2="186.5" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="181.7" y1="56.5" x2="181.7" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="186.5" y1="56.5" x2="186.5" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="184.1" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">54</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>c: 10 Mbit/s, 20 ms, quic-go (Reno): 11 ± 0 %, runs: 11 11 11 11 11 10</title>
+<circle cx="115.3" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="116.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="115.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="115.7" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="115.8" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="114.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="114.7" y1="76.5" x2="116.1" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="114.7" y1="73.5" x2="114.7" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="116.1" y1="73.5" x2="116.1" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="115.4" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">11</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>c: 10 Mbit/s, 20 ms, quinn (CUBIC): 8.7 ± 0.2 %, runs: 8.6 9.1 8.5 8.7 8.7 8.7</title>
+<circle cx="111.7" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="112.6" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="111.6" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="112.0" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="112.0" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="111.9" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="111.6" y1="93.5" x2="112.3" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="111.6" y1="90.5" x2="111.6" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="112.3" y1="90.5" x2="112.3" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="112.0" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">8.7</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>c: 10 Mbit/s, 20 ms, quiche (CUBIC): 11 ± 1 %, runs: 11 12 10 10 11 11</title>
+<circle cx="116.3" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="117.0" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="114.7" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="114.7" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="115.8" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="115.5" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="114.7" y1="110.5" x2="116.6" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="114.7" y1="107.5" x2="114.7" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="116.6" y1="107.5" x2="116.6" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="115.7" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">11</text>
+</g>
+</g>
+<g transform="translate(346.0 130.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">i: 50 Mbit/s, 20 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >buffer 125 kB (1 BDP)</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>i: 50 Mbit/s, 20 ms, QOTP: 6.0 ± 2.1 %, runs: 4.8 4.9 10 5.1 6.3 5.0</title>
+<circle cx="105.6" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="105.9" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="114.0" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="106.2" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="108.1" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="106.0" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="104.2" y1="8.5" x2="111.1" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="104.2" y1="5.5" x2="104.2" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="111.1" y1="5.5" x2="111.1" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="107.7" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">6.0</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>i: 50 Mbit/s, 20 ms, TCP CUBIC: 5.0 ± 0.2 %, runs: 5.1 5.2 4.9 4.8 4.9 5.3</title>
+<circle cx="106.1" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.4" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.9" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.7" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.9" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.5" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="105.7" y1="25.5" x2="106.4" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="105.7" y1="22.5" x2="105.7" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="106.4" y1="22.5" x2="106.4" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="106.1" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">5.0</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>i: 50 Mbit/s, 20 ms, TCP Reno: 5.4 ± 0.4 %, runs: 5.8 5.4 4.9 5.3 5.0 5.8</title>
+<circle cx="107.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.7" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.8" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.5" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.0" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="105.9" y1="42.5" x2="107.3" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="105.9" y1="39.5" x2="105.9" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="107.3" y1="39.5" x2="107.3" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="106.6" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">5.4</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>i: 50 Mbit/s, 20 ms, TCP BBR: 61 ± 1 %, runs: 61 62 59 61 61 59</title>
+<circle cx="196.3" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="197.0" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="192.0" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="195.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="195.7" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="192.5" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="192.6" y1="59.5" x2="197.0" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="192.6" y1="56.5" x2="192.6" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="197.0" y1="56.5" x2="197.0" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="194.8" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">61</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>i: 50 Mbit/s, 20 ms, quic-go (Reno): 9.0 ± 0.5 %, runs: 8.8 9.3 8.2 9.0 9.1 9.7</title>
+<circle cx="112.1" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="112.9" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="111.1" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="112.3" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="112.6" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="113.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="111.6" y1="76.5" x2="113.3" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="111.6" y1="73.5" x2="111.6" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="113.3" y1="73.5" x2="113.3" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="112.4" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">9.0</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>i: 50 Mbit/s, 20 ms, quinn (CUBIC): 6.5 ± 0.4 %, runs: 6.6 6.3 6.1 6.5 6.2 7.2</title>
+<circle cx="108.6" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.0" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.8" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.4" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.9" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="109.6" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="107.7" y1="93.5" x2="109.1" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="107.7" y1="90.5" x2="107.7" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="109.1" y1="90.5" x2="109.1" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="108.4" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">6.5</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>i: 50 Mbit/s, 20 ms, quiche (CUBIC): 7.5 ± 0.5 %, runs: 7.5 6.9 7.1 8.3 7.4 7.9</title>
+<circle cx="109.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="109.1" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="109.4" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="111.2" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="109.8" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="110.6" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="109.2" y1="110.5" x2="110.8" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="109.2" y1="107.5" x2="109.2" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="110.8" y1="107.5" x2="110.8" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="110.0" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">7.5</text>
+</g>
+</g>
+<g transform="translate(664.0 130.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">a: 100 Mbit/s, 20 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >buffer 250 kB (1 BDP)</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>a: 100 Mbit/s, 20 ms, QOTP: 3.8 ± 0.3 %, runs: 3.7 3.7 4.2 3.9 3.5 3.9</title>
+<circle cx="103.9" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="103.9" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="104.7" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="104.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="103.6" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="104.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="103.7" y1="8.5" x2="104.5" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="103.7" y1="5.5" x2="103.7" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="104.5" y1="5.5" x2="104.5" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="104.1" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">3.8</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>a: 100 Mbit/s, 20 ms, TCP CUBIC: 4.3 ± 0.3 %, runs: 4.2 4.4 4.4 4.7 4.0 4.0</title>
+<circle cx="104.7" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.1" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.1" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.5" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.4" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.4" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="104.4" y1="25.5" x2="105.3" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="104.4" y1="22.5" x2="104.4" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="105.3" y1="22.5" x2="105.3" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="104.9" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">4.3</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>a: 100 Mbit/s, 20 ms, TCP Reno: 4.6 ± 0.2 %, runs: 4.3 4.7 4.4 4.7 4.7 4.9</title>
+<circle cx="105.0" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.5" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.0" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.5" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.6" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.8" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="105.0" y1="42.5" x2="105.8" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="105.0" y1="39.5" x2="105.0" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="105.8" y1="39.5" x2="105.8" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="105.4" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">4.6</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>a: 100 Mbit/s, 20 ms, TCP BBR: 69 ± 1 %, runs: 70 69 69 68 70 68</title>
+<circle cx="209.9" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="209.1" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="208.0" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="206.8" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="209.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="207.0" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="207.0" y1="59.5" x2="209.8" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="207.0" y1="56.5" x2="207.0" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="209.8" y1="56.5" x2="209.8" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="208.4" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">69</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>a: 100 Mbit/s, 20 ms, quic-go (Reno): 6.6 ± 0.1 %, runs: 6.7 6.5 6.5 6.6 6.5 6.7</title>
+<circle cx="108.7" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.4" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.4" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.8" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="108.4" y1="76.5" x2="108.7" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="108.4" y1="73.5" x2="108.4" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="108.7" y1="73.5" x2="108.7" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="108.5" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">6.6</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>a: 100 Mbit/s, 20 ms, quinn (CUBIC): 4.6 ± 0.2 %, runs: 4.6 4.5 4.4 4.5 4.8 4.7</title>
+<circle cx="105.3" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.1" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.0" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.3" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.7" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.6" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="105.1" y1="93.5" x2="105.6" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="105.1" y1="90.5" x2="105.1" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="105.6" y1="90.5" x2="105.6" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="105.3" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">4.6</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>a: 100 Mbit/s, 20 ms, quiche (CUBIC): 7.1 ± 0.5 %, runs: 6.6 6.8 7.4 7.6 6.7 7.6</title>
+<circle cx="108.5" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="109.8" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="110.1" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.8" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="110.1" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="108.6" y1="110.5" x2="110.1" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="108.6" y1="107.5" x2="108.6" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="110.1" y1="107.5" x2="110.1" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="109.4" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">7.1</text>
+</g>
+</g>
+<g transform="translate(982.0 130.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">b: 100 Mbit/s, 100 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >buffer 1.25 MB (1 BDP)</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>b: 100 Mbit/s, 100 ms, QOTP: 2.2 ± 1.0 %, runs: 2.2 2.7 3.8 1.3 1.6 1.3</title>
+<circle cx="101.5" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="102.4" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="104.1" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="100.1" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="100.6" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="100.1" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="99.8" y1="8.5" x2="103.1" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="99.8" y1="5.5" x2="99.8" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="103.1" y1="5.5" x2="103.1" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="101.5" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">2.2</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>b: 100 Mbit/s, 100 ms, TCP CUBIC: 1.3 ± 0.8 %, runs: 1.0 0.76 2.4 0.76 0.75 1.9</title>
+<circle cx="99.6" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.2" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.9" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.2" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.2" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.0" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="98.8" y1="25.5" x2="101.2" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="98.8" y1="22.5" x2="98.8" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="101.2" y1="22.5" x2="101.2" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="100.0" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">1.3</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>b: 100 Mbit/s, 100 ms, TCP Reno: 1.0 ± 0.2 %, runs: 0.78 0.79 1.0 1.3 1.3 1.0</title>
+<circle cx="99.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.6" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.1" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.1" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.6" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.3" y1="42.5" x2="100.0" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.3" y1="39.5" x2="99.3" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="100.0" y1="39.5" x2="100.0" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.7" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">1.0</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>b: 100 Mbit/s, 100 ms, TCP BBR: 73 ± 7 %, runs: 75 77 67 74 80 64</title>
+<circle cx="217.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="221.0" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="205.3" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="216.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="226.1" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="199.8" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="204.0" y1="59.5" x2="224.8" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="204.0" y1="56.5" x2="204.0" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="224.8" y1="56.5" x2="224.8" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="214.4" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">73</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>b: 100 Mbit/s, 100 ms, quic-go (Reno): 1.3 ± 0.3 %, runs: 1.4 1.2 1.6 1.4 0.94 1.6</title>
+<circle cx="100.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.9" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.7" y1="76.5" x2="100.6" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.7" y1="73.5" x2="99.7" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="100.6" y1="73.5" x2="100.6" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="100.2" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">1.3</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>b: 100 Mbit/s, 100 ms, quinn (CUBIC): 0.97 ± 0.28 %, runs: 1.0 0.74 1.0 1.0 0.62 1.4</title>
+<circle cx="99.7" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.2" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.6" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.7" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.0" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.2" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.1" y1="93.5" x2="100.0" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.1" y1="90.5" x2="99.1" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="100.0" y1="90.5" x2="100.0" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.6" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">0.97</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>b: 100 Mbit/s, 100 ms, quiche (CUBIC): 20 ± 5 %, runs: 19 17 23 20 15 29</title>
+<circle cx="128.1" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="125.0" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="134.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="130.0" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="121.6" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="144.7" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="122.1" y1="110.5" x2="139.3" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="122.1" y1="107.5" x2="122.1" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="139.3" y1="107.5" x2="139.3" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="130.7" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">20</text>
+</g>
+</g>
+<g transform="translate(28.0 341.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">h: 20 Mbit/s, 200 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >buffer 500 kB (1 BDP)</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>h: 20 Mbit/s, 200 ms, QOTP: 3.1 ± 1.8 %, runs: 5.5 5.0 2.2 1.5 1.7 2.6</title>
+<circle cx="106.8" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="106.1" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="101.5" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="100.4" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="100.8" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="102.2" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="100.0" y1="8.5" x2="105.9" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="100.0" y1="5.5" x2="100.0" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="105.9" y1="5.5" x2="105.9" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="103.0" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">3.1</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>h: 20 Mbit/s, 200 ms, TCP CUBIC: 3.7 ± 0.9 %, runs: 2.3 4.7 4.2 4.2 3.3 3.4</title>
+<circle cx="101.8" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.5" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.7" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.7" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.2" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.4" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="102.4" y1="25.5" x2="105.3" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="102.4" y1="22.5" x2="102.4" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="105.3" y1="22.5" x2="105.3" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="103.9" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">3.7</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>h: 20 Mbit/s, 200 ms, TCP Reno: 2.0 ± 0.6 %, runs: 1.4 2.0 1.7 2.6 1.5 2.8</title>
+<circle cx="100.2" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.7" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.1" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.4" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.5" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="100.2" y1="42.5" x2="102.2" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="100.2" y1="39.5" x2="100.2" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="102.2" y1="39.5" x2="102.2" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="101.2" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">2.0</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>h: 20 Mbit/s, 200 ms, TCP BBR: 67 ± 3 %, runs: 68 70 68 63 66 69</title>
+<circle cx="206.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="209.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="206.4" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="199.2" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="202.9" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="208.5" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="201.5" y1="59.5" x2="209.5" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="201.5" y1="56.5" x2="201.5" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="209.5" y1="56.5" x2="209.5" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="205.5" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">67</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>h: 20 Mbit/s, 200 ms, quic-go (Reno): 2.9 ± 0.3 %, runs: 2.9 3.2 2.5 3.1 2.7 2.8</title>
+<circle cx="102.7" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.1" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.0" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.0" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.3" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="102.2" y1="76.5" x2="103.0" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="102.2" y1="73.5" x2="102.2" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="103.0" y1="73.5" x2="103.0" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="102.6" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">2.9</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>h: 20 Mbit/s, 200 ms, quinn (CUBIC): 3.7 ± 0.9 %, runs: 3.7 2.6 3.8 3.5 3.3 5.3</title>
+<circle cx="103.9" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.2" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.1" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.6" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.3" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.4" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="102.5" y1="93.5" x2="105.4" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="102.5" y1="90.5" x2="102.5" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="105.4" y1="90.5" x2="105.4" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="103.9" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">3.7</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>h: 20 Mbit/s, 200 ms, quiche (CUBIC): 17 ± 4 %, runs: 16 13 18 22 22 14</title>
+<circle cx="124.1" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="118.3" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="126.5" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="133.0" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="133.1" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="120.6" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="119.4" y1="110.5" x2="132.4" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="119.4" y1="107.5" x2="119.4" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="132.4" y1="107.5" x2="132.4" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="125.9" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">17</text>
+</g>
+</g>
+<g transform="translate(346.0 341.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">g: 100 Mbit/s, 20 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >deep buffer 1 MB (4 BDP)</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>g: 100 Mbit/s, 20 ms, QOTP: 3.3 ± 0.7 %, runs: 3.9 2.9 4.1 3.7 2.8 2.5</title>
+<circle cx="104.2" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="102.7" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="104.6" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="103.9" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="102.4" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="102.0" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="102.2" y1="8.5" x2="104.4" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="102.2" y1="5.5" x2="102.2" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="104.4" y1="5.5" x2="104.4" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="103.3" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">3.3</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>g: 100 Mbit/s, 20 ms, TCP CUBIC: 4.1 ± 0.8 %, runs: 5.1 3.6 4.8 3.8 3.7 3.3</title>
+<circle cx="106.2" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.7" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.7" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.1" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.0" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.2" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="103.3" y1="25.5" x2="105.8" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="103.3" y1="22.5" x2="103.3" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="105.8" y1="22.5" x2="105.8" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="104.5" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">4.1</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>g: 100 Mbit/s, 20 ms, TCP Reno: 4.2 ± 0.9 %, runs: 5.3 3.6 4.8 4.6 4.1 2.9</title>
+<circle cx="106.6" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.7" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.8" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.5" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.7" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="103.3" y1="42.5" x2="106.2" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="103.3" y1="39.5" x2="103.3" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="106.2" y1="39.5" x2="106.2" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="104.7" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">4.2</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>g: 100 Mbit/s, 20 ms, TCP BBR: 36 ± 4 %, runs: 31 39 33 38 34 41</title>
+<circle cx="147.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="160.7" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="150.4" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="159.5" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="152.4" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="163.1" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="149.0" y1="59.5" x2="162.2" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="149.0" y1="56.5" x2="149.0" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="162.2" y1="56.5" x2="162.2" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="155.6" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">36</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>g: 100 Mbit/s, 20 ms, quic-go (Reno): 5.4 ± 1.5 %, runs: 7.7 4.5 5.8 5.6 5.0 3.6</title>
+<circle cx="110.4" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.0" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.0" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.8" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="104.2" y1="76.5" x2="108.9" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="104.2" y1="73.5" x2="104.2" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="108.9" y1="73.5" x2="108.9" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="106.6" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">5.4</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>g: 100 Mbit/s, 20 ms, quinn (CUBIC): 4.0 ± 0.6 %, runs: 4.3 3.4 4.8 3.9 4.3 3.3</title>
+<circle cx="104.9" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.4" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.7" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.2" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.9" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.3" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="103.4" y1="93.5" x2="105.4" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="103.4" y1="90.5" x2="103.4" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="105.4" y1="90.5" x2="105.4" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="104.4" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">4.0</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>g: 100 Mbit/s, 20 ms, quiche (CUBIC): 43 ± 2 %, runs: 43 43 43 40 46 44</title>
+<circle cx="166.1" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="166.6" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="166.6" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="161.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="171.8" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="167.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="163.5" y1="110.5" x2="170.2" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="163.5" y1="107.5" x2="163.5" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="170.2" y1="107.5" x2="170.2" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="166.8" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">43</text>
+</g>
+</g>
+<g transform="translate(664.0 341.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">fq: 100 Mbit/s, 20 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >small buffer 96 kB (0.4 BDP)</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>fq: 100 Mbit/s, 20 ms, QOTP: 5.7 ± 0.1 %, runs: 5.5 5.8 5.8 5.8 5.6 5.7</title>
+<circle cx="106.8" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="107.2" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="107.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="107.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="107.0" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="107.2" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="106.9" y1="8.5" x2="107.3" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="106.9" y1="5.5" x2="106.9" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="107.3" y1="5.5" x2="107.3" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="107.1" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">5.7</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>fq: 100 Mbit/s, 20 ms, TCP CUBIC: 3.7 ± 0.1 %, runs: 3.8 3.6 3.8 3.6 3.6 3.6</title>
+<circle cx="104.1" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.7" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.0" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.8" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.7" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.8" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="103.7" y1="25.5" x2="104.1" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="103.7" y1="22.5" x2="103.7" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="104.1" y1="22.5" x2="104.1" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="103.9" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">3.7</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>fq: 100 Mbit/s, 20 ms, TCP Reno: 3.8 ± 0.2 %, runs: 3.8 4.1 3.7 3.9 3.7 3.9</title>
+<circle cx="104.0" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.6" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.0" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.2" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.9" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.2" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="103.9" y1="42.5" x2="104.4" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="103.9" y1="39.5" x2="103.9" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="104.4" y1="39.5" x2="104.4" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="104.2" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">3.8</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>fq: 100 Mbit/s, 20 ms, TCP BBR: 70 ± 1 %, runs: 70 69 71 70 71 70</title>
+<circle cx="210.4" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="208.7" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="211.1" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="209.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="211.7" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="209.7" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="209.1" y1="59.5" x2="211.3" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="209.1" y1="56.5" x2="209.1" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="211.3" y1="56.5" x2="211.3" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="210.2" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">70</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>fq: 100 Mbit/s, 20 ms, quic-go (Reno): 6.3 ± 0.2 %, runs: 6.2 6.5 6.0 6.3 6.1 6.5</title>
+<circle cx="107.9" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.4" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.6" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.8" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.4" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="107.7" y1="76.5" x2="108.4" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="107.7" y1="73.5" x2="107.7" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="108.4" y1="73.5" x2="108.4" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="108.0" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">6.3</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>fq: 100 Mbit/s, 20 ms, quinn (CUBIC): 4.6 ± 0.2 %, runs: 4.5 4.9 4.5 4.6 4.4 4.5</title>
+<circle cx="105.3" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.9" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.2" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.4" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.0" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.2" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="105.0" y1="93.5" x2="105.7" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="105.0" y1="90.5" x2="105.0" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="105.7" y1="90.5" x2="105.7" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="105.3" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">4.6</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>fq: 100 Mbit/s, 20 ms, quiche (CUBIC): 5.8 ± 0.2 %, runs: 5.8 5.9 5.5 6.0 5.6 6.0</title>
+<circle cx="107.4" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.4" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.8" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.5" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.5" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="106.9" y1="110.5" x2="107.6" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="106.9" y1="107.5" x2="106.9" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="107.6" y1="107.5" x2="107.6" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="107.3" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">5.8</text>
+</g>
+</g>
+<g transform="translate(982.0 341.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">fa: 100 Mbit/s, 20 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >small buffer 60 kB (0.24 BDP)</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>fa: 100 Mbit/s, 20 ms, QOTP: 9.1 ± 0.3 %, runs: 9.7 9.0 8.9 8.9 9.0 8.8</title>
+<circle cx="113.5" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="112.4" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="112.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="112.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="112.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="112.1" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="112.0" y1="8.5" x2="113.0" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="112.0" y1="5.5" x2="112.0" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="113.0" y1="5.5" x2="113.0" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="112.5" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">9.1</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>fa: 100 Mbit/s, 20 ms, TCP CUBIC: 2.8 ± 0.2 %, runs: 3.0 2.6 2.8 2.8 2.8 3.0</title>
+<circle cx="102.8" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.2" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.5" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.4" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.4" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.9" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="102.3" y1="25.5" x2="102.8" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="102.3" y1="22.5" x2="102.3" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="102.8" y1="22.5" x2="102.8" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="102.5" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">2.8</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>fa: 100 Mbit/s, 20 ms, TCP Reno: 3.1 ± 0.1 %, runs: 3.2 3.2 3.2 3.2 3.0 3.1</title>
+<circle cx="103.1" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.2" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.1" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.1" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.8" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.0" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="102.9" y1="42.5" x2="103.2" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="102.9" y1="39.5" x2="102.9" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="103.2" y1="39.5" x2="103.2" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="103.0" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">3.1</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>fa: 100 Mbit/s, 20 ms, TCP BBR: 72 ± 0 %, runs: 71 72 72 72 72 72</title>
+<circle cx="211.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="212.9" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="212.7" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="213.4" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="213.2" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="213.2" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="212.2" y1="59.5" x2="213.5" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="212.2" y1="56.5" x2="212.2" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="213.5" y1="56.5" x2="213.5" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="212.8" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">72</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>fa: 100 Mbit/s, 20 ms, quic-go (Reno): 4.9 ± 0.2 %, runs: 4.9 5.1 4.9 4.8 5.1 4.7</title>
+<circle cx="105.8" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.9" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.7" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="106.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="105.6" y1="76.5" x2="106.2" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="105.6" y1="73.5" x2="105.6" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="106.2" y1="73.5" x2="106.2" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="105.9" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">4.9</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>fa: 100 Mbit/s, 20 ms, quinn (CUBIC): 3.7 ± 0.1 %, runs: 3.8 3.6 3.8 3.6 3.6 3.7</title>
+<circle cx="104.1" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.8" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="104.1" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.7" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.8" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.9" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="103.7" y1="93.5" x2="104.1" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="103.7" y1="90.5" x2="103.7" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="104.1" y1="90.5" x2="104.1" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="103.9" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">3.7</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>fa: 100 Mbit/s, 20 ms, quiche (CUBIC): 4.6 ± 0.1 %, runs: 4.5 4.6 4.6 4.6 4.5 4.6</title>
+<circle cx="105.2" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.3" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.4" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.3" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.3" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="105.4" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="105.2" y1="110.5" x2="105.4" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="105.2" y1="107.5" x2="105.2" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="105.4" y1="107.5" x2="105.4" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="105.3" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">4.6</text>
+</g>
+</g>
+<g transform="translate(28.0 552.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">f: 100 Mbit/s, 20 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >tiny buffer 30 kB (0.12 BDP)</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>f: 100 Mbit/s, 20 ms, QOTP: 24 ± 9 %, runs: 31 16 32 32 17 18</title>
+<circle cx="148.0" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="123.9" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="149.8" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="149.6" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="124.7" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="126.2" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="123.1" y1="8.5" x2="151.0" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="123.1" y1="5.5" x2="123.1" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="151.0" y1="5.5" x2="151.0" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="137.0" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">24</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>f: 100 Mbit/s, 20 ms, TCP CUBIC: 1.8 ± 0.4 %, runs: 1.4 2.2 1.4 1.5 1.9 2.1</title>
+<circle cx="100.3" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.5" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.3" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.4" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.0" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.3" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="100.2" y1="25.5" x2="101.4" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="100.2" y1="22.5" x2="100.2" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="101.4" y1="22.5" x2="101.4" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="100.8" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">1.8</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>f: 100 Mbit/s, 20 ms, TCP Reno: 2.0 ± 0.4 %, runs: 1.7 2.6 1.5 1.7 2.3 2.2</title>
+<circle cx="100.7" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.2" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.5" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.8" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.6" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.5" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="100.5" y1="42.5" x2="101.9" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="100.5" y1="39.5" x2="100.5" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="101.9" y1="39.5" x2="101.9" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="101.2" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">2.0</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>f: 100 Mbit/s, 20 ms, TCP BBR: 64 ± 6 %, runs: 59 69 58 58 70 69</title>
+<circle cx="192.4" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="208.7" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="190.7" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="190.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="210.0" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="207.8" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="189.9" y1="59.5" x2="210.2" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="189.9" y1="56.5" x2="189.9" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="210.2" y1="56.5" x2="210.2" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="200.0" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">64</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>f: 100 Mbit/s, 20 ms, quic-go (Reno): 2.8 ± 0.7 %, runs: 2.2 3.5 2.2 2.2 3.2 3.4</title>
+<circle cx="101.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.6" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.1" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.4" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="101.4" y1="76.5" x2="103.5" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="101.4" y1="73.5" x2="101.4" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="103.5" y1="73.5" x2="103.5" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="102.5" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">2.8</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>f: 100 Mbit/s, 20 ms, quinn (CUBIC): 2.4 ± 0.4 %, runs: 2.0 2.8 2.0 2.0 2.7 2.7</title>
+<circle cx="101.1" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.5" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.2" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.1" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.4" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.3" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="101.1" y1="93.5" x2="102.5" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="101.1" y1="90.5" x2="101.1" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="102.5" y1="90.5" x2="102.5" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="101.8" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">2.4</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>f: 100 Mbit/s, 20 ms, quiche (CUBIC): 2.9 ± 0.5 %, runs: 2.4 3.5 2.5 2.5 3.3 3.4</title>
+<circle cx="101.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.7" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="102.0" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.2" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="103.4" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="101.8" y1="110.5" x2="103.6" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="101.8" y1="107.5" x2="101.8" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="103.6" y1="107.5" x2="103.6" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="102.7" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">2.9</text>
+</g>
+</g>
+<g transform="translate(346.0 552.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">ff: 50 Mbit/s, 100 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >tiny buffer 30 kB (0.05 BDP)</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>ff: 50 Mbit/s, 100 ms, QOTP: 16 ± 0 %, runs: 16 16 16 16 16 17</title>
+<circle cx="124.1" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="124.0" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="124.4" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="123.4" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="124.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="125.0" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="123.6" y1="8.5" x2="124.7" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="123.6" y1="5.5" x2="123.6" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="124.7" y1="5.5" x2="124.7" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="124.2" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">16</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>ff: 50 Mbit/s, 100 ms, TCP CUBIC: 0.77 ± 0.09 %, runs: 0.80 0.85 0.64 0.85 0.80 0.71</title>
+<circle cx="99.3" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.4" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.0" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.4" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.3" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.1" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.1" y1="25.5" x2="99.4" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.1" y1="22.5" x2="99.1" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="99.4" y1="22.5" x2="99.4" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.2" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">0.77</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>ff: 50 Mbit/s, 100 ms, TCP Reno: 0.83 ± 0.06 %, runs: 0.91 0.78 0.85 0.75 0.85 0.83</title>
+<circle cx="99.5" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.4" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.2" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.4" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.2" y1="42.5" x2="99.4" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.2" y1="39.5" x2="99.2" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="99.4" y1="39.5" x2="99.4" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.3" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">0.83</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>ff: 50 Mbit/s, 100 ms, TCP BBR: 78 ± 0 %, runs: 78 78 79 79 79 78</title>
+<circle cx="223.2" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="223.5" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="223.8" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="224.1" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="223.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="223.2" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="223.2" y1="59.5" x2="223.9" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="223.2" y1="56.5" x2="223.2" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="223.9" y1="56.5" x2="223.9" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="223.6" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">78</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>ff: 50 Mbit/s, 100 ms, quic-go (Reno): 1.3 ± 0.0 %, runs: 1.4 1.4 1.3 1.3 1.3 1.3</title>
+<circle cx="100.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.1" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.1" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.1" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.1" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="100.1" y1="76.5" x2="100.2" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="100.1" y1="73.5" x2="100.1" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="100.2" y1="73.5" x2="100.2" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="100.1" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">1.3</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>ff: 50 Mbit/s, 100 ms, quinn (CUBIC): 1.1 ± 0.1 %, runs: 1.1 1.2 0.99 1.2 1.0 0.92</title>
+<circle cx="99.8" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.9" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.6" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.9" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.6" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.5" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.5" y1="93.5" x2="99.9" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.5" y1="90.5" x2="99.5" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="99.9" y1="90.5" x2="99.9" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.7" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">1.1</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>ff: 50 Mbit/s, 100 ms, quiche (CUBIC): 1.2 ± 0.1 %, runs: 1.3 1.2 1.1 1.2 1.1 1.1</title>
+<circle cx="100.1" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.8" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.0" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.7" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.8" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.7" y1="110.5" x2="100.0" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.7" y1="107.5" x2="99.7" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="100.0" y1="107.5" x2="100.0" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.9" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">1.2</text>
+</g>
+</g>
+<g transform="translate(664.0 552.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">lb: 1 Mbit/s, 50 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >buffer 15 kB (10 packets)</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>lb: 1 Mbit/s, 50 ms, QOTP: 9.6 ± 1.7 %, runs: 12 9.1 9.1 10 10 7.1</title>
+<circle cx="116.8" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="112.6" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="112.5" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="114.6" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="114.5" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="109.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="110.7" y1="8.5" x2="116.0" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="110.7" y1="5.5" x2="110.7" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="116.0" y1="5.5" x2="116.0" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="113.4" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">9.6</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>lb: 1 Mbit/s, 50 ms, TCP CUBIC: 8.8 ± 2.3 %, runs: 12 8.9 6.9 6.1 8.7 11</title>
+<circle cx="116.6" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="112.3" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="109.1" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.7" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="112.0" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="115.2" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="108.6" y1="25.5" x2="115.8" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="108.6" y1="22.5" x2="108.6" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="115.8" y1="22.5" x2="115.8" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="112.2" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">8.8</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>lb: 1 Mbit/s, 50 ms, TCP Reno: 8.8 ± 2.8 %, runs: 11 8.1 8.3 13 6.6 5.9</title>
+<circle cx="116.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="110.9" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="111.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="118.1" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="108.6" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="107.5" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="107.7" y1="42.5" x2="116.5" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="107.7" y1="39.5" x2="107.7" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="116.5" y1="39.5" x2="116.5" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="112.1" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">8.8</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>lb: 1 Mbit/s, 50 ms, TCP BBR: 26 ± 5 %, runs: 17 28 31 26 27 25</title>
+<circle cx="125.4" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="142.1" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="147.3" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="138.8" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="141.7" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="138.3" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="131.2" y1="59.5" x2="146.6" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="131.2" y1="56.5" x2="131.2" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="146.6" y1="56.5" x2="146.6" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="138.9" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">26</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>lb: 1 Mbit/s, 50 ms, quic-go (Reno): 15 ± 1 %, runs: 15 16 14 13 14 16</title>
+<circle cx="121.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="123.3" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="120.8" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="118.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="120.2" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="124.3" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="119.2" y1="76.5" x2="123.6" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="119.2" y1="73.5" x2="119.2" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="123.6" y1="73.5" x2="123.6" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="121.4" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">15</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>lb: 1 Mbit/s, 50 ms, quinn (CUBIC): 13 ± 1 %, runs: 15 12 11 13 14 13</title>
+<circle cx="121.4" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="117.5" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="115.8" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="119.5" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="120.7" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="119.1" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="116.8" y1="93.5" x2="121.2" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="116.8" y1="90.5" x2="116.8" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="121.2" y1="90.5" x2="121.2" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="119.0" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">13</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>lb: 1 Mbit/s, 50 ms, quiche (CUBIC): 19 ± 1 %, runs: 19 18 20 19 19 21</title>
+<circle cx="128.3" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="127.3" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="129.3" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="128.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="128.3" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="132.2" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="127.3" y1="110.5" x2="130.8" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="127.3" y1="107.5" x2="127.3" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="130.8" y1="107.5" x2="130.8" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="129.0" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">19</text>
+</g>
+</g>
+<g transform="translate(982.0 552.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">xb: 100 Mbit/s, 20 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >delay varies by up to 20 ms</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>xb: 100 Mbit/s, 20 ms, QOTP: 0.42 ± 0.10 %, runs: 0.37 0.59 0.35 0.46 0.44 0.34</title>
+<circle cx="98.6" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="98.9" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="98.6" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="98.7" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="98.7" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="98.5" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="98.5" y1="8.5" x2="98.8" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="98.5" y1="5.5" x2="98.5" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="98.8" y1="5.5" x2="98.8" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="98.7" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">0.42</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>xb: 100 Mbit/s, 20 ms, TCP CUBIC: 0.81 ± 0.06 %, runs: 0.74 0.82 0.84 0.87 0.74 0.84</title>
+<circle cx="99.2" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.3" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.3" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.4" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.2" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.3" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.2" y1="25.5" x2="99.4" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.2" y1="22.5" x2="99.2" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="99.4" y1="22.5" x2="99.4" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.3" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">0.81</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>xb: 100 Mbit/s, 20 ms, TCP Reno: 0.99 ± 0.10 %, runs: 0.90 1.0 1.1 0.97 1.0 0.90</title>
+<circle cx="99.4" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.6" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.8" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.6" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.7" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.4" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.4" y1="42.5" x2="99.7" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.4" y1="39.5" x2="99.4" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="99.7" y1="39.5" x2="99.7" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.6" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">0.99</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>xb: 100 Mbit/s, 20 ms, TCP BBR: 95 ± 0 %, runs: 95 94 94 95 95 95</title>
+<circle cx="250.4" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="248.9" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="248.9" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="249.2" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="249.8" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="249.6" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="248.9" y1="59.5" x2="250.1" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="248.9" y1="56.5" x2="248.9" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="250.1" y1="56.5" x2="250.1" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="249.5" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">95</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>xb: 100 Mbit/s, 20 ms, quic-go (Reno): 1.2 ± 0.1 %, runs: 1.0 1.2 1.3 1.2 1.1 1.2</title>
+<circle cx="99.6" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.0" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.0" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.0" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.7" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.9" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.7" y1="76.5" x2="100.1" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.7" y1="73.5" x2="99.7" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="100.1" y1="73.5" x2="100.1" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.9" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">1.2</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>xb: 100 Mbit/s, 20 ms, quinn (CUBIC): 0.90 ± 0.06 %, runs: 0.84 0.92 1.00 0.92 0.85 0.87</title>
+<circle cx="99.3" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.5" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.6" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.5" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.4" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.4" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.3" y1="93.5" x2="99.5" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.3" y1="90.5" x2="99.3" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="99.5" y1="90.5" x2="99.5" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.4" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">0.90</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>xb: 100 Mbit/s, 20 ms, quiche (CUBIC): 1.0 ± 0.1 %, runs: 0.91 1.1 1.1 1.0 0.97 1.1</title>
+<circle cx="99.5" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.7" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.8" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.6" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.5" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.8" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.5" y1="110.5" x2="99.8" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.5" y1="107.5" x2="99.5" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="99.8" y1="107.5" x2="99.8" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.7" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">1.0</text>
+</g>
+</g>
+<g transform="translate(28.0 763.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">oa: 100 Mbit/s, 20 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >policer, no queue, bucket 125 kB</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>oa: 100 Mbit/s, 20 ms, QOTP: 48 ± 3 %, runs: 48 52 46 46 51 47</title>
+<circle cx="174.0" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="181.1" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="172.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="172.2" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="180.0" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="173.2" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="171.3" y1="8.5" x2="179.7" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="171.3" y1="5.5" x2="171.3" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="179.7" y1="5.5" x2="179.7" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="175.5" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">48</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>oa: 100 Mbit/s, 20 ms, TCP CUBIC: 1.2 ± 0.1 %, runs: 1.2 1.1 1.1 1.1 1.2 1.3</title>
+<circle cx="99.9" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.7" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.8" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.8" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.0" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.1" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.7" y1="25.5" x2="100.0" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.7" y1="22.5" x2="99.7" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="100.0" y1="22.5" x2="100.0" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="99.9" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">1.2</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>oa: 100 Mbit/s, 20 ms, TCP Reno: 1.3 ± 0.1 %, runs: 1.1 1.3 1.2 1.4 1.5 1.4</title>
+<circle cx="99.8" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.2" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.0" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.2" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.4" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.2" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="99.9" y1="42.5" x2="100.3" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="99.9" y1="39.5" x2="99.9" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="100.3" y1="39.5" x2="100.3" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="100.1" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">1.3</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>oa: 100 Mbit/s, 20 ms, TCP BBR: 44 ± 3 %, runs: 45 41 46 46 41 45</title>
+<circle cx="170.2" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="163.3" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="172.2" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="171.7" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="163.2" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="170.3" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="164.1" y1="59.5" x2="172.8" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="164.1" y1="56.5" x2="164.1" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="172.8" y1="56.5" x2="172.8" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="168.5" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">44</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>oa: 100 Mbit/s, 20 ms, quic-go (Reno): 1.6 ± 0.1 %, runs: 1.5 1.5 1.5 1.5 1.7 1.6</title>
+<circle cx="100.4" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.4" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.4" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.5" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.7" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.6" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="100.4" y1="76.5" x2="100.7" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="100.4" y1="73.5" x2="100.4" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="100.7" y1="73.5" x2="100.7" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="100.5" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">1.6</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>oa: 100 Mbit/s, 20 ms, quinn (CUBIC): 1.4 ± 0.1 %, runs: 1.4 1.4 1.3 1.4 1.5 1.3</title>
+<circle cx="100.2" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.2" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.0" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.2" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.4" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="100.2" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="100.1" y1="93.5" x2="100.3" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="100.1" y1="90.5" x2="100.1" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="100.3" y1="90.5" x2="100.3" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="100.2" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">1.4</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>oa: 100 Mbit/s, 20 ms, quiche (CUBIC): 2.1 ± 0.1 %, runs: 2.2 2.0 2.1 2.1 2.1 2.2</title>
+<circle cx="101.5" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.2" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.3" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.4" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.4" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="101.5" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="101.2" y1="110.5" x2="101.5" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="101.2" y1="107.5" x2="101.2" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="101.5" y1="107.5" x2="101.5" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="101.4" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">2.1</text>
+</g>
+</g>
+<g transform="translate(346.0 763.0)">
+<text x="0.0" y="12.0" font-size="13.0" fill="#191919" font-weight="600">od: 100 Mbit/s, 100 ms</text>
+<text x="0.0" y="27.0" font-size="11.5" fill="#666666" >policer, no queue, bucket 625 kB</text>
+<g transform="translate(0 38.0)">
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#e7e7e7" />
+<text x="98.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">0</text>
+<line x1="138.0" y1="0.0" x2="138.0" y2="119.0" stroke="#e7e7e7" />
+<text x="138.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">25</text>
+<line x1="178.0" y1="0.0" x2="178.0" y2="119.0" stroke="#e7e7e7" />
+<text x="178.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">50</text>
+<line x1="218.0" y1="0.0" x2="218.0" y2="119.0" stroke="#e7e7e7" />
+<text x="218.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">75</text>
+<line x1="258.0" y1="0.0" x2="258.0" y2="119.0" stroke="#e7e7e7" />
+<text x="258.0" y="133.0" font-size="10.5" fill="#666666" text-anchor="middle">100</text>
+<text x="258.0" y="145.0" font-size="10.5" fill="#666666" text-anchor="end">%</text>
+<line x1="98.0" y1="0.0" x2="98.0" y2="119.0" stroke="#c2c2c2" />
+<line x1="120.9" y1="0.0" x2="120.9" y2="119.0" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="91.0" y="12.5" font-size="11.5" fill="#191919" text-anchor="end">QOTP</text>
+<g><title>od: 100 Mbit/s, 100 ms, QOTP: 21 ± 8 %, runs: 26 11 33 17 22 18</title>
+<circle cx="140.0" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="116.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="150.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="126.0" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="133.4" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<circle cx="126.3" cy="8.5" r="2" fill="#257de0" opacity="0.35"/>
+<line x1="119.5" y1="8.5" x2="144.6" y2="8.5" stroke="#257de0" stroke-width="2"/>
+<line x1="119.5" y1="5.5" x2="119.5" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<line x1="144.6" y1="5.5" x2="144.6" y2="11.5" stroke="#257de0" stroke-width="1.5"/>
+<circle cx="132.0" cy="8.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="12.5" font-size="11.0" fill="#191919" text-anchor="end">21</text>
+<text x="91.0" y="29.5" font-size="11.5" fill="#191919" text-anchor="end">TCP CUBIC</text>
+<g><title>od: 100 Mbit/s, 100 ms, TCP CUBIC: 0.39 ± 0.16 %, runs: 0.20 0.65 0.35 0.44 0.35 0.36</title>
+<circle cx="98.3" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.0" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.6" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.7" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.6" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.6" cy="25.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="98.4" y1="25.5" x2="98.9" y2="25.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="98.4" y1="22.5" x2="98.4" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="98.9" y1="22.5" x2="98.9" y2="28.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="98.6" cy="25.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="29.5" font-size="11.0" fill="#191919" text-anchor="end">0.39</text>
+<text x="91.0" y="46.5" font-size="11.5" fill="#191919" text-anchor="end">TCP Reno</text>
+<g><title>od: 100 Mbit/s, 100 ms, TCP Reno: 0.44 ± 0.19 %, runs: 0.34 0.70 0.17 0.54 0.35 0.51</title>
+<circle cx="98.5" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.1" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.3" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.9" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.6" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.8" cy="42.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="98.4" y1="42.5" x2="99.0" y2="42.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="98.4" y1="39.5" x2="98.4" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="99.0" y1="39.5" x2="99.0" y2="45.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="98.7" cy="42.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="46.5" font-size="11.0" fill="#191919" text-anchor="end">0.44</text>
+<text x="91.0" y="63.5" font-size="11.5" fill="#191919" text-anchor="end">TCP BBR</text>
+<g><title>od: 100 Mbit/s, 100 ms, TCP BBR: 76 ± 7 %, runs: 72 85 66 80 76 80</title>
+<circle cx="213.1" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="234.2" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="203.0" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="226.0" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="219.4" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="225.8" cy="59.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="208.7" y1="59.5" x2="231.8" y2="59.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="208.7" y1="56.5" x2="208.7" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="231.8" y1="56.5" x2="231.8" y2="62.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="220.3" cy="59.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="63.5" font-size="11.0" fill="#191919" text-anchor="end">76</text>
+<text x="91.0" y="80.5" font-size="11.5" fill="#191919" text-anchor="end">quic-go (Reno)</text>
+<g><title>od: 100 Mbit/s, 100 ms, quic-go (Reno): 0.55 ± 0.14 %, runs: 0.48 0.79 0.44 0.58 0.43 0.57</title>
+<circle cx="98.8" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.3" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.7" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.9" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.7" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.9" cy="76.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="98.7" y1="76.5" x2="99.1" y2="76.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="98.7" y1="73.5" x2="98.7" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="99.1" y1="73.5" x2="99.1" y2="79.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="98.9" cy="76.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="80.5" font-size="11.0" fill="#191919" text-anchor="end">0.55</text>
+<text x="91.0" y="97.5" font-size="11.5" fill="#191919" text-anchor="end">quinn (CUBIC)</text>
+<g><title>od: 100 Mbit/s, 100 ms, quinn (CUBIC): 0.39 ± 0.11 %, runs: 0.30 0.58 0.30 0.39 0.32 0.41</title>
+<circle cx="98.5" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.9" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.5" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.6" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.5" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.7" cy="93.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="98.4" y1="93.5" x2="98.8" y2="93.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="98.4" y1="90.5" x2="98.4" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="98.8" y1="90.5" x2="98.8" y2="96.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="98.6" cy="93.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="97.5" font-size="11.0" fill="#191919" text-anchor="end">0.39</text>
+<text x="91.0" y="114.5" font-size="11.5" fill="#191919" text-anchor="end">quiche (CUBIC)</text>
+<g><title>od: 100 Mbit/s, 100 ms, quiche (CUBIC): 0.55 ± 0.10 %, runs: 0.47 0.71 0.44 0.56 0.55 0.56</title>
+<circle cx="98.8" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="99.1" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.7" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<circle cx="98.9" cy="110.5" r="2" fill="#8a8a8a" opacity="0.35"/>
+<line x1="98.7" y1="110.5" x2="99.0" y2="110.5" stroke="#8a8a8a" stroke-width="2"/>
+<line x1="98.7" y1="107.5" x2="98.7" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<line x1="99.0" y1="107.5" x2="99.0" y2="113.5" stroke="#8a8a8a" stroke-width="1.5"/>
+<circle cx="98.9" cy="110.5" r="4" fill="#8a8a8a" stroke="#ffffff" stroke-width="1.2"/></g>
+<text x="292.0" y="114.5" font-size="11.0" fill="#191919" text-anchor="end">0.55</text>
+</g>
+</g>
+<text x="28.0" y="974.0" font-size="11.5" fill="#666666" >6 runs of each test, 60 s long; the first fifth of each run is left out. QOTP commit 08b9cfd, quic-go 0.62.0, quinn 0.11.12, quiche 0.30.2, Linux 7.3.11-arch1-2, 31 December 2026 (tests without QOTP:</text>
+<text x="28.0" y="990.0" font-size="11.5" fill="#666666" >taken from baseline, 31 December 2026). Emulated links on one machine (AMD Ryzen 7 8745HS w/ Radeon 780M Graphics, 8 cores), 4 at a time. Links: see links.go in experiments/compare.</text>
+</svg>
